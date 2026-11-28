@@ -332,6 +332,13 @@ and for *every commit that can become `origin/master`'s tip*, because that is wh
   `servicesNeedingShaTag` in `.github/scripts/detect-changes/src/lib/build-strategy.ts`.
 - Stage 5C (`Verify SHA Tag Coverage`) re-reads `docker-compose.yml` and fails the run if
   any service has no manifest at the commit SHA. It trusts neither list.
+- Stages 5D-5F (`Record`, `Sign`, `Publish Image Digests`, #2031) then write
+  `image-digests.json` (each service → `IMAGE@sha256:…` at the SHA tag, with
+  `scripts/ci/image-digests.sh`), sign it with an artifact attestation and publish both as
+  the assets of the pre-release `image-digests-<SHA>`. `deploy.sh --digests` deploys exactly
+  those digests. These jobs need `id-token`/`attestations: write` (5E) and `contents: write`
+  (5F, master only). On a same-repo pull request 5D and 5E are a dry run that publishes
+  nothing. Details: "Deploy by digests" in `docs/DEPLOYMENT.md`.
 
 #### Issue #1544: two independent causes, not one
 

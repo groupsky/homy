@@ -95,6 +95,7 @@ jobs:
             "docker-compose.yml"
             ".github/workflows/ci-unified.yml"
             ".github/scripts/detect-changes"
+            "scripts/ci/image-digests.sh"
           )
 
           CHANGED=false
@@ -1564,6 +1565,226 @@ jobs:
           echo "✅ All ${#IMAGES[@]} images covering $SERVICE_COUNT compose services resolve at $SHA"
 
   # ============================================================================
+  # Stage 5D: Record Image Digests (#2031)
+  # ============================================================================
+  # Writes image-digests.json: each compose service and the exact image
+  # (IMAGE@sha256:...) its SHA tag points to, for built (5A) and re-tagged (5B)
+  # services alike. Runs after 5C has checked that every service has an image
+  # at the SHA. Stages 5E and 5F sign and publish the file, and
+  # `scripts/deploy.sh --digests` deploys exactly those digests, so a tag that
+  # is pushed again later (by anyone who can push to the registry) does not
+  # change what a deploy of this commit runs. See docs/DEPLOYMENT.md.
+  #
+  # On a pull request from this repository it is a dry run: it records the
+  # digests of the newest master commit with a green push run (which has every
+  # SHA tag), and 5E signs and checks the file. Nothing is published.
+  # ============================================================================
+  record-image-digests:
+    name: Record Image Digests
+    timeout-minutes: 10
+    needs: [check-relevant-paths, verify-sha-tag-coverage]
+    if: |
+      always() &&
+      (((github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
+        github.ref == 'refs/heads/master' &&
+        needs.verify-sha-tag-coverage.result == 'success') ||
+       (github.event_name == 'pull_request' &&
+        needs.check-relevant-paths.outputs.should_run == 'true' &&
+        github.event.pull_request.head.repo.full_name == github.repository &&
+        github.event.pull_request.user.login != 'dependabot[bot]'))
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: read
+      actions: read
+    outputs:
+      commit: ${{ steps.record.outputs.commit }}
+      file_b64: ${{ steps.record.outputs.file_b64 }}
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@0c366fd6a839edf440554fa01a7085ccba70ac98 # v6.0.1
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Login to GHCR
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Write image-digests.json
+        id: record
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT" = "pull_request" ]; then
+            COMMIT=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci-unified.yml/runs?branch=master&event=push&status=success&per_page=1" \
+              --jq '.workflow_runs[0].head_sha')
+            echo "Dry run: recording the digests of $COMMIT, the newest master commit with a green push run"
+            git fetch --quiet --depth=1 origin "$COMMIT"
+            git show "$COMMIT:docker-compose.yml" > "$RUNNER_TEMP/docker-compose.yml"
+            COMPOSE="$RUNNER_TEMP/docker-compose.yml"
+          else
+            COMMIT="$SHA"
+            COMPOSE=docker-compose.yml
+          fi
+
+          scripts/ci/image-digests.sh "$COMPOSE" "$COMMIT" > image-digests.json
+          jq . image-digests.json
+          echo "sha256 of the file: $(sha256sum image-digests.json | cut -d' ' -f1)"
+          echo "commit=$COMMIT" >> "$GITHUB_OUTPUT"
+          echo "file_b64=$(base64 -w0 image-digests.json)" >> "$GITHUB_OUTPUT"
+          {
+            echo "### Image digests of $COMMIT"
+            echo ""
+            echo "$(jq '.services | length' image-digests.json) services, $(jq '[.services[]] | unique | length' image-digests.json) distinct images."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  # ============================================================================
+  # Stage 5E: Sign Image Digests (#2031)
+  # ============================================================================
+  # A GitHub artifact attestation (Sigstore) of image-digests.json. Its
+  # certificate names this workflow, the ref and the commit it ran from, so
+  # `gh attestation verify` can tell a file signed by ci-unified.yml on master
+  # for commit X from any other. The job checks the bundle the way deploy.sh
+  # does, offline from the bundle file, before anything is published.
+  # On a pull request (the dry run) it also checks that the same bundle is
+  # refused for master: deploy.sh would not accept a file signed on a branch.
+  # ============================================================================
+  sign-image-digests:
+    name: Sign Image Digests
+    timeout-minutes: 10
+    needs: [record-image-digests]
+    if: always() && needs.record-image-digests.result == 'success'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write      # the OIDC token Sigstore signs with
+      attestations: write  # stores the attestation with the repository
+    outputs:
+      bundle_b64: ${{ steps.bundle.outputs.bundle_b64 }}
+
+    steps:
+      - name: Write the file from stage 5D
+        env:
+          FILE_B64: ${{ needs.record-image-digests.outputs.file_b64 }}
+        run: |
+          echo "$FILE_B64" | base64 -d > image-digests.json
+          jq -e '.services | length > 0' image-digests.json > /dev/null
+          echo "sha256 of the file: $(sha256sum image-digests.json | cut -d' ' -f1)"
+
+      - name: Sign image-digests.json
+        id: attest
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: image-digests.json
+
+      - name: Check the signature as deploy.sh does
+        env:
+          BUNDLE: ${{ steps.attest.outputs.bundle-path }}
+          EVENT: ${{ github.event_name }}
+          SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          cp "$BUNDLE" image-digests.sigstore.json
+          verify() {
+            gh attestation verify image-digests.json --bundle image-digests.sigstore.json \
+              --repo "$GITHUB_REPOSITORY" \
+              --cert-identity "https://github.com/$GITHUB_REPOSITORY/.github/workflows/ci-unified.yml@$1" \
+              --cert-oidc-issuer https://token.actions.githubusercontent.com \
+              --source-ref "$1" --source-digest "$SHA" --deny-self-hosted-runners
+          }
+          if [ "$EVENT" = "pull_request" ]; then
+            echo "Dry run: the bundle checks out for this run's ref ($GITHUB_REF)..."
+            verify "$GITHUB_REF"
+            echo "...and is refused for master, as deploy.sh asks for:"
+            if verify refs/heads/master; then
+              echo "::error::A bundle signed on $GITHUB_REF passed the check for refs/heads/master"
+              exit 1
+            fi
+            echo "Refused, as it should be."
+          else
+            verify refs/heads/master
+          fi
+
+      - name: Pass the bundle on
+        id: bundle
+        run: echo "bundle_b64=$(base64 -w0 image-digests.sigstore.json)" >> "$GITHUB_OUTPUT"
+
+  # ============================================================================
+  # Stage 5F: Publish Image Digests (#2031)
+  # ============================================================================
+  # Master only. The file and its bundle become the assets of the release
+  # image-digests-<commit SHA> (a pre-release, never "latest"). Release assets
+  # do not expire, unlike Actions artifacts, and the repository is public, so
+  # deploy.sh downloads them without a token. A re-run of the commit (for
+  # example force_rebuild) replaces the assets with the new signed pair.
+  # The last step downloads them as deploy.sh does, without a token, and
+  # checks them again.
+  # ============================================================================
+  publish-image-digests:
+    name: Publish Image Digests
+    timeout-minutes: 10
+    needs: [record-image-digests, sign-image-digests]
+    if: |
+      always() &&
+      needs.sign-image-digests.result == 'success' &&
+      (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
+      github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write  # create the release and upload its assets
+
+    steps:
+      - name: Write the file and its bundle
+        env:
+          FILE_B64: ${{ needs.record-image-digests.outputs.file_b64 }}
+          BUNDLE_B64: ${{ needs.sign-image-digests.outputs.bundle_b64 }}
+        run: |
+          echo "$FILE_B64" | base64 -d > image-digests.json
+          echo "$BUNDLE_B64" | base64 -d > image-digests.sigstore.json
+
+      - name: Publish as release image-digests-${{ github.sha }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          TAG="image-digests-$SHA"
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            echo "Release $TAG exists (a re-run): replacing its assets"
+            gh release upload "$TAG" image-digests.json image-digests.sigstore.json --clobber --repo "$GITHUB_REPOSITORY"
+          else
+            gh release create "$TAG" image-digests.json image-digests.sigstore.json \
+              --repo "$GITHUB_REPOSITORY" --target "$SHA" --prerelease --latest=false \
+              --title "Image digests of ${SHA:0:7}" \
+              --notes "The image of each service at commit $SHA, signed by ci-unified.yml. Used by scripts/deploy.sh --digests; see docs/DEPLOYMENT.md."
+          fi
+
+      - name: Download without a token and check, as deploy.sh does
+        env:
+          SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          mkdir check && cd check
+          for name in image-digests.json image-digests.sigstore.json; do
+            curl -sfL --retry 5 --retry-all-errors --max-time 60 -o "$name" \
+              "https://github.com/$GITHUB_REPOSITORY/releases/download/image-digests-$SHA/$name"
+          done
+          cmp image-digests.json ../image-digests.json
+          GH_TOKEN= gh attestation verify image-digests.json --bundle image-digests.sigstore.json \
+            --repo "$GITHUB_REPOSITORY" \
+            --cert-identity "https://github.com/$GITHUB_REPOSITORY/.github/workflows/ci-unified.yml@refs/heads/master" \
+            --cert-oidc-issuer https://token.actions.githubusercontent.com \
+            --source-ref refs/heads/master --source-digest "$SHA" --deny-self-hosted-runners
+
+  # ============================================================================
   # Stage 6: Workflow Summary
   # ============================================================================
   # Final job that always runs to provide comprehensive workflow status.
@@ -1588,6 +1809,9 @@ jobs:
       - push-built-images
       - retag-unchanged-images
       - verify-sha-tag-coverage
+      - record-image-digests
+      - sign-image-digests
+      - publish-image-digests
     if: always()  # Always run to provide summary even on failure
     runs-on: ubuntu-latest
     permissions:
@@ -1618,6 +1842,7 @@ jobs:
             echo "push=skipped" >> $GITHUB_OUTPUT
             echo "retag=skipped" >> $GITHUB_OUTPUT
             echo "verify=skipped" >> $GITHUB_OUTPUT
+            echo "digests=skipped" >> $GITHUB_OUTPUT
             exit 0
           fi
 
@@ -1632,6 +1857,11 @@ jobs:
           PUSH_STATUS="${{ needs.push-built-images.result }}"
           RETAG_STATUS="${{ needs.retag-unchanged-images.result }}"
           VERIFY_STATUS="${{ needs.verify-sha-tag-coverage.result }}"
+          # Stages 5D-5F as one: record, sign, publish the image digests
+          DIGESTS_STATUS="${{ needs.record-image-digests.result }}"
+          for r in "${{ needs.sign-image-digests.result }}" "${{ needs.publish-image-digests.result }}"; do
+            if [[ "$r" == "failure" || "$r" == "cancelled" ]]; then DIGESTS_STATUS="$r"; fi
+          done
 
           echo "detect=$DETECT_STATUS" >> $GITHUB_OUTPUT
           echo "validate=$VALIDATE_STATUS" >> $GITHUB_OUTPUT
@@ -1643,6 +1873,7 @@ jobs:
           echo "push=$PUSH_STATUS" >> $GITHUB_OUTPUT
           echo "retag=$RETAG_STATUS" >> $GITHUB_OUTPUT
           echo "verify=$VERIFY_STATUS" >> $GITHUB_OUTPUT
+          echo "digests=$DIGESTS_STATUS" >> $GITHUB_OUTPUT
 
           # Determine overall status
           if [[ "$DETECT_STATUS" == "failure" || "$VALIDATE_STATUS" == "failure" || \
@@ -1650,7 +1881,7 @@ jobs:
                 "$VERSION_STATUS" == "failure" || \
                 "$HEALTH_STATUS" == "failure" || "$LIGHTS_STATUS" == "failure" || \
                 "$PUSH_STATUS" == "failure" || "$RETAG_STATUS" == "failure" || \
-                "$VERIFY_STATUS" == "failure" ]]; then
+                "$VERIFY_STATUS" == "failure" || "$DIGESTS_STATUS" == "failure" ]]; then
             echo "overall=failure" >> $GITHUB_OUTPUT
             exit 1
           elif [[ "$DETECT_STATUS" == "cancelled" || "$VALIDATE_STATUS" == "cancelled" || \
@@ -1658,7 +1889,7 @@ jobs:
                   "$VERSION_STATUS" == "cancelled" || \
                   "$HEALTH_STATUS" == "cancelled" || "$LIGHTS_STATUS" == "cancelled" || \
                   "$PUSH_STATUS" == "cancelled" || "$RETAG_STATUS" == "cancelled" || \
-                  "$VERIFY_STATUS" == "cancelled" ]]; then
+                  "$VERIFY_STATUS" == "cancelled" || "$DIGESTS_STATUS" == "cancelled" ]]; then
             echo "overall=cancelled" >> $GITHUB_OUTPUT
             exit 1
           else
@@ -1690,6 +1921,7 @@ jobs:
           | 5️⃣A Push Images | ${{ steps.status.outputs.push }} |
           | 5️⃣B Retag Images | ${{ steps.status.outputs.retag }} |
           | 5️⃣C Verify SHA Tag Coverage | ${{ steps.status.outputs.verify }} |
+          | 5️⃣D-F Record, Sign, Publish Image Digests | ${{ steps.status.outputs.digests }} |
 
           EOF
 
