@@ -417,8 +417,8 @@ Tests: `docker/automations/lib/boiler-tank.test.js` (the table above, the senten
 - **Загрей целия бойлер** (button, "Загрей до 55 °C" before #1976): sends `{"mode": "boost"}` to the mode
   topic. The entity id stays `button.boiler_boost`.
 - **Готова вода** (sensor, #1984): `bathText` from the status, for example "Готови: 2 бани. С „Загрей
-  целия бойлер“ още една след ~35 мин." (element off, a boost would start it), "Готови: 1,5 бани. Още
-  една след ~40 мин." (element on) or "Готови: 3,5 бани." (element off, a boost would be refused). It
+  целия бойлер“ още една след ~75 мин." (element off, a boost would start it), "Готови: 1,5 бани. Още
+  една след ~90 мин." (element on) or "Готови: 3,5 бани." (element off, a boost would be refused). It
   is unknown while the readings are old or missing. Its attributes are the numbers; see
   [Baths ready](#baths-ready-1984).
 - **Последна команда** (sensor, #1975): the `lastCommand` result as a short Bulgarian sentence, for example

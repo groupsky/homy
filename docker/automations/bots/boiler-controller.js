@@ -638,7 +638,7 @@ module.exports = (name, {
           bottom,
           cold,
           heating,
-          boostAllowed: boostLimitReason(top, bottom) === null,
+          boostAllowed: boostLimitReason('boost', top, bottom) === null,
           bathLitres,
           bathTempC,
           elementPowerByTempKw,
