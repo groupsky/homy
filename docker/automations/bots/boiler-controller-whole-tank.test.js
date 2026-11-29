@@ -97,7 +97,7 @@ describe('boiler-controller: heat on a draw in the night hold and the whole tank
       expect(boiler.relay()).toMatchObject({ state: false, reason: 'night_tariff_hold' })
     })
 
-    // A draw skips the dishwasher gate (#1986): the 2026-11-16 case.
+    // A draw skips the dishwasher gate (#1986).
     test('starts while the dishwasher runs', () => {
       const boiler = startAt(IN_HOLD)
       boiler.dishwasher(1200)

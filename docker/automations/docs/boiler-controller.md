@@ -415,8 +415,8 @@ and off.
 
 **A draw skips the dishwasher gate** (#1986). `draw_heating` starts the element while the
 dishwasher runs, also in the night hold. The house-load cap still applies to it. Why: a draw empties
-the tank now, and waiting for the dishwasher let the top fall far (2026-11-14: 29.7 °C, the top-cold
-emergency fired; 2026-11-16: 19.8 °C, while the draw waited for the dishwasher in the hold). The
+the tank now, and waiting for the dishwasher let the top fall far (once to 29.7 °C, so the top-cold
+emergency fired; once to 19.8 °C, while a draw waited for the dishwasher in the hold). The
 element and the dishwasher are on different phases, so the dishwasher gate does not protect a
 phase; the cap still limits the whole house load. Every other gated rule keeps the dishwasher gate.
 
