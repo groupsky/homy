@@ -240,14 +240,14 @@ describe('boiler-controller load stagger', () => {
     test('the bottom-cold start waits', () => {
       const boiler = startAt(AFTER_HOLD)
       boiler.dishwasher(1200)
-      boiler.temperatures({ top: 60, bottom: 25 })
+      boiler.temperatures({ top: 58, bottom: 25 })
       expect(boiler.relay()).toMatchObject({ state: false, reason: 'load_wait_dishwasher' })
     })
 
     test('the bottom-cold start waits for the cap too', () => {
       const boiler = startAt(AFTER_HOLD)
       boiler.run(5 * MIN, { main: 8000 })
-      boiler.temperatures({ top: 60, bottom: 25 })
+      boiler.temperatures({ top: 58, bottom: 25 })
       expect(boiler.relay()).toMatchObject({ state: false, reason: 'load_wait_main_power' })
     })
 

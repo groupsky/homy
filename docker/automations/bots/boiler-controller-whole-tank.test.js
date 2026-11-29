@@ -53,6 +53,7 @@ const startAt = (localIso, { config = CONFIG, controlMode = 'automatic' } = {}) 
         boiler.temperatures(temperatures)
       }
     },
+    top: (state) => deliver(config.temperatureTopTopic, { state, _tz: Date.now() }),
     mainPower: (total_p) => deliver(config.mainPowerTopic, { total_p, _tz: Date.now() }),
     dishwasher: (p) => deliver(config.dishwasherTopic, { p, _tz: Date.now() }),
     at: (localIso) => jest.setSystemTime(new Date(localIso)),
@@ -64,7 +65,7 @@ const startAt = (localIso, { config = CONFIG, controlMode = 'automatic' } = {}) 
   return boiler
 }
 
-describe('boiler-controller: heat during the evening baths and the whole tank (#1976)', () => {
+describe('boiler-controller: heat on a draw in the night hold and the whole tank (#1976)', () => {
   afterEach(() => {
     jest.useRealTimers()
   })
@@ -149,8 +150,43 @@ describe('boiler-controller: heat during the evening baths and the whole tank (#
       boiler.temperatures({ top: 59.9, bottom: 45 })
       expect(boiler.relay()).toMatchObject({ state: true, reason: 'manual_boost' })
       boiler.temperatures({ top: 60, bottom: 45 })
-      expect(boiler.relay()).toMatchObject({ state: false, reason: 'temperature_sufficient' })
+      expect(boiler.relay()).toMatchObject({ state: false, reason: 'top_at_limit' })
       expect(boiler.modeStatus().mode).toBe('automatic')
+    })
+
+    test('60 °C at the top is a hard stop, also with a cold bottom', () => {
+      const boiler = startAt(DAY)
+      boiler.temperatures({ top: 50, bottom: 29 })
+      boiler.mode('boost')
+      expect(boiler.relay()).toMatchObject({ state: true, reason: 'manual_boost' })
+      boiler.temperatures({ top: 60, bottom: 29 })
+      expect(boiler.relay()).toMatchObject({ state: false, reason: 'top_at_limit' })
+      expect(boiler.modeStatus().mode).toBe('automatic')
+      // The automatic rules (the cold bottom) do not start it again at the limit
+      boiler.run(5 * MIN, { top: 60, bottom: 29 })
+      expect(boiler.relay()).toMatchObject({ state: false, reason: 'top_at_limit' })
+    })
+
+    test('the automatic rules never heat with the top at 60 °C', () => {
+      const boiler = startAt(IN_HOLD)
+      boiler.temperatures({ top: 61, bottom: 45 })
+      // A draw that takes the bottom under emergencyMin (30 °C): neither the
+      // cold-bottom rule nor the draw rule heats
+      boiler.at('2026-11-05T21:32:00+02:00')
+      boiler.temperatures({ top: 61, bottom: 29 })
+      expect(boiler.relay()).toMatchObject({ state: false, reason: 'top_at_limit' })
+    })
+
+    test('does not heat before both temperatures have come', () => {
+      const boiler = startAt(DAY)
+      boiler.mode('boost')
+      expect(boiler.relay()).toMatchObject({ state: false, reason: 'input_missing' })
+      // Only the top: still off
+      boiler.top(50)
+      expect(boiler.relay()).toMatchObject({ state: false, reason: 'input_missing' })
+      boiler.temperatures({ top: 50, bottom: 40 })
+      expect(boiler.relay()).toMatchObject({ state: true, reason: 'manual_boost' })
+      expect(boiler.modeStatus().mode).toBe('boost')
     })
 
     test('stops after 2 h', () => {
@@ -214,7 +250,7 @@ describe('boiler-controller: heat during the evening baths and the whole tank (#
       })
     })
 
-    test('is applied with the top at 56.2 °C and the bottom at 43 °C (2026-11-19)', () => {
+    test('is applied with the top at 56.2 °C and the bottom at 43 °C', () => {
       const boiler = startAt(DAY)
       boiler.temperatures({ top: 56.2, bottom: 43 })
       boiler.mode('boost')

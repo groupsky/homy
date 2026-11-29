@@ -351,10 +351,15 @@ module.exports = (name, {
     // Keeps the result of a mode command for the mode status (#1975), so
     // any client that sends a command can see what became of it and why.
     // result: 'applied' or 'refused'. reason: 'ok', 'top_at_limit' (the top
-    // is at or above the top limit of the mode: boostTopLimit, or
-    // manualOnTopLimit for manual_on), 'bottom_at_target' (the bottom is at or
+    // is at or above the top limit of the mode: boostTopLimit for boost,
+    // manualOnTopLimit for manual_on, hotWaterLimit for the other modes),
+    // 'bottom_at_target' (the bottom is at or
     // above boostBottomTarget), 'invalid_until' or 'unknown_mode'.
-    const topLimitOf = (mode) => mode === 'manual_on' ? manualOnTopLimit : boostTopLimit
+    const topLimitOf = (mode) => {
+      if (mode === 'boost') return boostTopLimit
+      if (mode === 'manual_on') return manualOnTopLimit
+      return hotWaterLimit
+    }
     const commandResult = (mode, result, reason) => {
       currentState.lastCommand = {
         // A mode that is not a text is not kept; a long one is cut
@@ -443,12 +448,17 @@ module.exports = (name, {
       // boost: heat the whole tank now, whatever the night hold and the load
       // gates say (#1976): until the bottom reaches boostBottomTarget, but
       // never the top to boostTopLimit; then go back to automatic. Old
-      // readings and maxSafe stop it first.
+      // readings and maxSafe stop it first. It heats only on a recent reading
+      // of both the top and the bottom: before the first reading the limits
+      // cannot be checked.
       if (mode === 'boost') {
         if (stale) return { decision: false, reason: 'input_stale' }
+        if (!temperatures.isFresh()) return { decision: false, reason: 'input_missing' }
         const done = overheated ? 'top_at_max_safe' : boostLimitReason('boost', top, bottom)
         if (!done) return { decision: true, reason: 'manual_boost' }
         backToAutomatic(`boost done (${done}): top ${top}°C, bottom ${bottom}°C`)
+        // boostTopLimit is a hard stop: the automatic rules do not run on.
+        if (done === 'top_at_limit') return { decision: false, reason: 'top_at_limit' }
       }
 
       if (mode === 'manual_on') {
@@ -503,6 +513,12 @@ module.exports = (name, {
         return { decision: false, reason: 'safety_shutoff_overheated' }
       }
 
+      // No rule heats the top to boostTopLimit, also not the cold-bottom and
+      // draw rules below, so a boost that ended there is not started again.
+      if (temperatureTop !== null && temperatureTop >= boostTopLimit) {
+        return { decision: false, reason: 'top_at_limit' }
+      }
+
       // Emergency heating - temperature too low
       if (temperatureTop !== null && temperatureTop < emergencyMin) {
         return { decision: true, reason: 'emergency_heating_top_cold' }
@@ -528,8 +544,8 @@ module.exports = (name, {
       // Night tariff: no heating in the last part of the day zone, so the
       // element tops the tank up in the cheaper night zone instead. A top
       // under the floor still heats, up to the floor plus the hysteresis.
-      // A draw in the hold still starts the element (#1976): the evening
-      // baths fall in the hold. The load gates apply to it.
+      // A draw in the hold still starts the element (#1976): large draws
+      // can come in the hold. The load gates apply to it.
       const holdFrom = nightTariff && nightTariff.floor + (heaterOn() ? hysteresis : 0)
       if (temperatureTop !== null && periodsAt(now).hold && temperatureTop >= holdFrom) {
         if (drawStart) return { decision: true, reason: 'draw_heating' }
