@@ -624,13 +624,21 @@ image_repo() {
 
 # Check digest pins given per service (deploy.sh --digests: the services of
 # image-digests.json; a rollback: the pins of the running version) against a
-# compose config: every service with an image needs a pin, and the pin must be
+# compose config: every service needs an image and a pin (a service with no
+# image is refused), and the pin must be
 # REPO@sha256:<64 hex> of that service's own image repository. Prints every
 # problem; returns 1 when there is one.
 # Usage: check_service_pins <compose config json file> <pins json file> <name of the pins for messages>
 check_service_pins() {
     local config="$1" pins_file="$2" source="$3" svc image want repo bad=0
     while IFS=$'\t' read -r svc image; do
+        # A build-only service (compose config gives image: null), for example
+        # added by a host override, would run an image CI did not sign
+        if [ -z "$image" ]; then
+            error "$svc has no image (built on this host?): $source pins only images CI built"
+            bad=1
+            continue
+        fi
         want=$(jq -r --arg s "$svc" '.[$s] // empty | strings' "$pins_file")
         if [ -z "$want" ]; then
             error "$svc has no digest in $source"
@@ -642,7 +650,7 @@ check_service_pins() {
             error "$svc: $source has $want, not an image of $repo by digest"
             bad=1
         fi
-    done < <(jq -r '.services | to_entries[] | select(.value.image) | [.key, .value.image] | @tsv' "$config")
+    done < <(jq -r '.services | to_entries[] | [.key, (.value.image // "")] | @tsv' "$config")
     return "$bad"
 }
 

@@ -134,3 +134,107 @@ EOF
     want=$(python3 -c 'import sys, yaml; print(len(yaml.safe_load(open(sys.argv[1]))["services"]))' "${BATS_TEST_DIRNAME}/../../docker-compose.yml")
     assert_equal "$(jq '.services | length' <<<"$output")" "$want"
 }
+
+# --- where each digest comes from: build, signed base list, tag (#2031) ---
+
+BASE=4444444444444444444444444444444444444444
+D_OTHER="sha256:$(printf 'e%.0s' {1..64})"
+
+# The release of the base commit: image-digests.json with services $1 (JSON)
+# about commit $2 (default BASE). curl answers from $TEST_DIR/release (a
+# missing file is a 404, "down" a network error); gh passes unless gh-fail.
+base_release() {
+    mkdir -p "$TEST_DIR/release"
+    jq -n --arg c "${2:-$BASE}" --argjson s "$1" '{schema: 1, commit: $c, services: $s}' > "$TEST_DIR/release/image-digests.json"
+    echo '{}' > "$TEST_DIR/release/image-digests.sigstore.json"
+}
+mock_release() {
+    cat > "$MOCK_BIN/curl" <<'MOCK'
+#!/bin/bash
+echo "curl $*" >> "$REGISTRY/calls.log"
+[ -e "$TEST_DIR/release-down" ] && { printf 000; exit 7; }
+out=""; url=""
+while [ $# -gt 0 ]; do case "$1" in -o) out="$2"; shift 2 ;; http*) url="$1"; shift ;; *) shift ;; esac; done
+[ -f "$TEST_DIR/release/${url##*/}" ] || { printf 404; exit 22; }
+cp "$TEST_DIR/release/${url##*/}" "$out"; printf 200
+MOCK
+    cat > "$MOCK_BIN/gh" <<'MOCK'
+#!/bin/bash
+echo "gh $*" >> "$REGISTRY/calls.log"
+[ -e "$TEST_DIR/gh-fail" ] && { echo "Error: failed to verify signature" >&2; exit 1; }
+exit 0
+MOCK
+    chmod +x "$MOCK_BIN/curl" "$MOCK_BIN/gh"
+    export TEST_DIR
+}
+
+@test "image-digests: a built image gets the digest from the build, not from its tag" {
+    echo "{\"automations\": \"$D_OTHER\"}" > "$TEST_DIR/built.json"
+    run --separate-stderr "$SCRIPT" "$TEST_DIR/compose.yml" "$SHA" --built "$TEST_DIR/built.json"
+    assert_success
+    assert_equal "$(jq -r .services.automations <<<"$output")" "ghcr.io/groupsky/homy/automations@$D_OTHER"
+    assert_equal "$(jq -c .sources <<<"$output")" '{"automations":"build","modbus-serial":"tag"}'
+    # the tag points elsewhere: said, so a re-pointed tag is seen
+    [[ "$stderr" == *"warning: automations: ghcr.io/groupsky/homy/automations:$SHA points to $D_AUTO, not to $D_OTHER from the build"* ]]
+    [[ "$stderr" == *"warning: modbus-serial: no digest from the build or from a signed base list"* ]]
+}
+
+@test "image-digests: a re-tagged image gets the digest of the base commit's signed list, checked as deploy.sh does" {
+    mock_release
+    base_release "{\"modbus-a\": \"ghcr.io/groupsky/homy/modbus-serial@$D_OTHER\", \"automations\": \"ghcr.io/groupsky/homy/automations@$D_OTHER\"}"
+    echo "{\"automations\": \"$D_AUTO\"}" > "$TEST_DIR/built.json"
+    run --separate-stderr "$SCRIPT" "$TEST_DIR/compose.yml" "$SHA" --built "$TEST_DIR/built.json" --base "$BASE"
+    assert_success
+    # the build wins over the base list
+    assert_equal "$(jq -r .services.automations <<<"$output")" "ghcr.io/groupsky/homy/automations@$D_AUTO"
+    assert_equal "$(jq -r '.services["modbus-b"]' <<<"$output")" "ghcr.io/groupsky/homy/modbus-serial@$D_OTHER"
+    assert_equal "$(jq -c .sources <<<"$output")" '{"automations":"build","modbus-serial":"base"}'
+
+    run cat "$REGISTRY/calls.log"
+    assert_output --partial "releases/download/image-digests-$BASE/image-digests.json"
+    assert_output --partial "--cert-identity https://github.com/groupsky/homy/.github/workflows/ci-unified.yml@refs/heads/master"
+    assert_output --partial "--source-ref refs/heads/master --source-digest $BASE --deny-self-hosted-runners"
+}
+
+@test "image-digests: a base commit without a published list falls back to the tag, with a warning" {
+    mock_release
+    run --separate-stderr "$SCRIPT" "$TEST_DIR/compose.yml" "$SHA" --base "$BASE"
+    assert_success
+    assert_equal "$(jq -r '.services["modbus-a"]' <<<"$output")" "ghcr.io/groupsky/homy/modbus-serial@$D_MODBUS"
+    assert_equal "$(jq -c .sources <<<"$output")" '{"automations":"tag","modbus-serial":"tag"}'
+    [[ "$stderr" == *"warning: the base commit $BASE has no published image-digests.json"* ]]
+    ! grep -q '^gh ' "$REGISTRY/calls.log"
+}
+
+@test "image-digests: a base list with a bad signature fails, it does not fall back to the tag" {
+    mock_release
+    base_release "{\"modbus-a\": \"ghcr.io/groupsky/homy/modbus-serial@$D_OTHER\"}"
+    touch "$TEST_DIR/gh-fail"
+    run --separate-stderr "$SCRIPT" "$TEST_DIR/compose.yml" "$SHA" --base "$BASE"
+    assert_failure
+    assert_equal "$output" ""
+    [[ "$stderr" == *"signature of image-digests.json of the base commit $BASE does not check out"* ]]
+}
+
+@test "image-digests: a base list about another commit fails" {
+    mock_release
+    base_release "{\"modbus-a\": \"ghcr.io/groupsky/homy/modbus-serial@$D_OTHER\"}" "$SHA"
+    run --separate-stderr "$SCRIPT" "$TEST_DIR/compose.yml" "$SHA" --base "$BASE"
+    assert_failure
+    [[ "$stderr" == *"about another commit"* ]]
+}
+
+@test "image-digests: a base list GitHub does not answer for fails, it does not fall back to the tag" {
+    mock_release
+    touch "$TEST_DIR/release-down"
+    run --separate-stderr "$SCRIPT" "$TEST_DIR/compose.yml" "$SHA" --base "$BASE"
+    assert_failure
+    [[ "$stderr" == *"could not download image-digests.json of the base commit $BASE"* ]]
+}
+
+@test "image-digests: a built digest that is not sha256 fails" {
+    echo '{"automations": "latest"}' > "$TEST_DIR/built.json"
+    run --separate-stderr "$SCRIPT" "$TEST_DIR/compose.yml" "$SHA" --built "$TEST_DIR/built.json"
+    assert_failure
+    [[ "$stderr" == *"automations: the build digest 'latest' is not sha256"* ]]
+}

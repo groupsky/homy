@@ -333,12 +333,15 @@ and for *every commit that can become `origin/master`'s tip*, because that is wh
 - Stage 5C (`Verify SHA Tag Coverage`) re-reads `docker-compose.yml` and fails the run if
   any service has no manifest at the commit SHA. It trusts neither list.
 - Stages 5D-5F (`Record`, `Sign`, `Publish Image Digests`, #2031) then write
-  `image-digests.json` (each service → `IMAGE@sha256:…` at the SHA tag, with
-  `scripts/ci/image-digests.sh`), sign it with an artifact attestation and publish both as
+  `image-digests.json` (each service → `IMAGE@sha256:…`, with
+  `scripts/ci/image-digests.sh`: the digest from stage 3's build output, else from the
+  base commit's signed list, else from the SHA tag with a warning), sign it with an artifact attestation and publish both as
   the assets of the pre-release `image-digests-<SHA>`. `deploy.sh --digests` deploys exactly
   those digests. These jobs need `id-token`/`attestations: write` (5E) and `contents: write`
   (5F, master only). On a same-repo pull request 5D and 5E are a dry run that publishes
-  nothing. Details: "Deploy by digests" in `docs/DEPLOYMENT.md`.
+  nothing. They are `continue-on-error`: a failure there shows as a warning in the summary
+  and does not make the run red (plain `deploy.sh` needs a green run). Details: "Deploy by
+  digests" in `docs/DEPLOYMENT.md`.
 
 #### Issue #1544: two independent causes, not one
 

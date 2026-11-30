@@ -218,6 +218,12 @@ NEW_VERSION="${IMAGE_TAG:-$(git rev-parse origin/master)}"
 # one. It is then checked out exactly (as --tag SHA is), not pulled from
 # origin/master, which may have moved on since the fetch.
 if [ "$FROM_DIGESTS" -eq 1 ]; then
+    # A (short or full) commit SHA only: a branch name such as master would
+    # resolve to the local branch, which may not be the commit CI signed
+    if [ -n "${IMAGE_TAG:-}" ] && ! [[ "$IMAGE_TAG" =~ ^[0-9a-f]{7,40}$ ]]; then
+        error "--digests needs a commit: '$IMAGE_TAG' is not a commit SHA (a branch name or latest is refused). Nothing was changed."
+        exit 1
+    fi
     if ! sha=$(git rev-parse --verify -q "${NEW_VERSION}^{commit}" 2>/dev/null) || \
        ! [[ "$sha" =~ ^[0-9a-f]{40}$ ]]; then
         error "--digests needs a commit: '$NEW_VERSION' is not a commit this repository knows. Nothing was changed."
@@ -343,12 +349,28 @@ DIGESTS_DIR="$WORK_DIR/digests"
 DIGESTS_FILE="$DIGESTS_DIR/image-digests.json"
 DIGESTS_BUNDLE="$DIGESTS_DIR/image-digests.sigstore.json"
 DIGESTS_PINS="$DIGESTS_DIR/pins.json"
+# Returns 2 when GitHub answers 404 (not published), 1 on any other failure.
 fetch_digests() {
-    local name
+    local name code
     mkdir -p "$DIGESTS_DIR"
     for name in image-digests.json image-digests.sigstore.json; do
-        curl -sfL --max-time 60 -o "$DIGESTS_DIR/$name" "$DIGESTS_RELEASE_URL/image-digests-$1/$name" || return 1
+        if ! code=$(curl -sfL --max-time 60 -w '%{http_code}' -o "$DIGESTS_DIR/$name" \
+                "$DIGESTS_RELEASE_URL/image-digests-$1/$name"); then
+            [ "$code" = 404 ] && return 2
+            return 1
+        fi
     done
+}
+
+# --digests: succeeds when commit $1 has ci-unified push runs and none of them
+# is still running, so no run can still publish its image-digests.json. Fails
+# while one runs, when there is none yet, or when GitHub does not answer.
+ci_runs_over() {
+    local json
+    json=$(curl -sf --max-time 30 -H 'Accept: application/vnd.github+json' \
+        "$CI_RUNS_URL?head_sha=$1&per_page=100") || return 1
+    jq -e '[.workflow_runs[] | select(.event != "pull_request")]
+        | length > 0 and all(.[]; .status == "completed")' <<<"$json" > /dev/null
 }
 
 # Refuse (exit) with a reason; nothing has been changed yet
@@ -361,7 +383,27 @@ refuse_digests() {
 if [ "$FROM_DIGESTS" -eq 1 ]; then
     log "Getting image-digests.json of $(format_version_short "$PULL_TAG") from the release image-digests-$PULL_TAG..."
     WAIT_DEADLINE=$((SECONDS + DIGESTS_WAIT_SECONDS))
-    until fetch_digests "$PULL_TAG"; do
+    # A commit without the script that writes the file is older than #2031:
+    # CI never recorded its digests, so there is nothing to wait for
+    if ! git cat-file -e "$PULL_TAG:scripts/ci/image-digests.sh" 2>/dev/null; then
+        refuse_digests "$(format_version_short "$PULL_TAG") is older than signed image digests (#2031): CI never published image-digests.json for it. Deploy it without --digests."
+    fi
+    # GitHub allows 60 unauthenticated API calls an hour: ask about CI at
+    # most every CI_WAIT_INTERVAL
+    CI_ASKED_AT=""
+    while :; do
+        FETCH_RC=0
+        fetch_digests "$PULL_TAG" || FETCH_RC=$?
+        [ "$FETCH_RC" -eq 0 ] && break
+        # Not published (404) and every ci-unified run of the commit is over:
+        # it will not appear by waiting. A failed publish stage does not make
+        # the run red (it is continue-on-error), so a green run can end here.
+        if [ "$FETCH_RC" -eq 2 ] && { [ -z "$CI_ASKED_AT" ] || [ $((SECONDS - CI_ASKED_AT)) -ge "$CI_WAIT_INTERVAL" ]; }; then
+            CI_ASKED_AT=$SECONDS
+            if ci_runs_over "$PULL_TAG"; then
+                refuse_digests "image-digests.json of $PULL_TAG is not published, and its ci-unified runs are over. See the run's Record, Sign or Publish Image Digests job; re-run it, or deploy without --digests."
+            fi
+        fi
         if [ "$SECONDS" -ge "$WAIT_DEADLINE" ]; then
             refuse_digests "image-digests.json of $PULL_TAG is not published (or GitHub did not answer) after ${DIGESTS_WAIT_SECONDS} s. Check that CI finished for this commit."
         fi
@@ -875,13 +917,17 @@ mapfile -t BLOCKERS < <(comm -12 <(printf '%s\n' "${STATEFUL[@]}" | LC_ALL=C sor
 
 if [ "${#BLOCKERS[@]}" -gt 0 ]; then
     error "Not rolling back: the image of stateful service(s) ${BLOCKERS[*]} changed"
+    # The same mode as this deploy: with --digests, the signed digests of the
+    # old version, not its tags
+    REDEPLOY="scripts/deploy.sh --tag $CURRENT_VERSION --force"
+    [ "$FROM_DIGESTS" -eq 1 ] && REDEPLOY="scripts/deploy.sh --digests --tag $CURRENT_VERSION --force"
     if [ -n "$SNAPSHOT_NAME" ]; then
         RECOVERY="Either fix forward, or go back to $CURRENT_VERSION with its data from before this deploy:
   1. sudo scripts/restore-snapshot.sh --no-start --snapshot $SNAPSHOT_NAME ${BLOCKERS[*]}
      (restores their data and leaves them stopped, so the new image does not migrate it again)
   2. git -c submodule.recurse=false checkout $CURRENT_VERSION && git submodule update --init --recursive
   3. rm $DEPLOY_BLOCK_FILE
-  4. scripts/deploy.sh --tag $CURRENT_VERSION --force
+  4. $REDEPLOY
      (recreates every service the failed deploy changed on the old images)"
     else
         RECOVERY="No snapshot was taken (--skip-snapshot): their data cannot be restored from this deploy. Fix forward."

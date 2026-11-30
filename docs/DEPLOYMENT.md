@@ -399,8 +399,23 @@ the exact images CI recorded for the commit, and never looks a tag up.
 **What CI does (stages 5D-5F of `ci-unified.yml`, master only):**
 
 1. After stage 5C, `scripts/ci/image-digests.sh` writes `image-digests.json`:
-   each compose service and its image by digest, for built and re-tagged
-   services alike (a re-tag keeps the digest of the base commit's image).
+   each compose service and its image by digest. The digests are not read
+   back from the SHA tags, which anyone who can push to the registry could
+   re-point before this stage runs. Each one comes from, in this order:
+   - **build**: the digest stage 3 got back from its own push, for an image
+     this commit built;
+   - **base**: the signed `image-digests.json` of the base commit, checked
+     exactly as `deploy.sh --digests` checks it, for an image stage 5B
+     re-tagged from that commit. A bad signature or a file about another
+     commit fails the stage; only a 404 (never published) falls back;
+   - **tag**: `<image>:<SHA>` in the registry, only when neither has it: the
+     first master commit after this feature, a base whose list was not
+     published, or a base CI compared against the empty tree. Every such
+     image is named in a warning and in the file's `sources`.
+
+   The SHA tag is still looked up for every image; when it points somewhere
+   else than the build or the base list, a warning says so (plain `deploy.sh`
+   would pull what the tag points to).
 
    ```json
    {
@@ -409,7 +424,8 @@ the exact images CI recorded for the commit, and never looks a tag up.
      "schema": 1,
      "services": {
        "automations": "ghcr.io/groupsky/homy/automations@sha256:<64 hex>"
-     }
+     },
+     "sources": {"automations": "build"}
    }
    ```
 
@@ -423,25 +439,46 @@ the exact images CI recorded for the commit, and never looks a tag up.
    needed to read them. A re-run of the commit replaces both assets with a new
    signed pair.
 
+Stages 5D-5F are `continue-on-error`: when Sigstore, the attestation API or
+the release API fails, the run stays green, so plain `deploy.sh` still
+accepts the commit. The workflow summary then shows the digests as
+"failure (not blocking)" with a warning; re-run the failed jobs to publish the
+list. `deploy.sh --digests` refuses a commit without a valid list by itself.
+
+**What is still trusted:** GitHub-hosted runners and the `GITHUB_TOKEN` of
+the run (they push the images and sign the file); GHCR to store a pushed
+manifest under its digest (a digest is a hash of the content, so it cannot
+be re-pointed); the Sigstore signature and GitHub's OIDC identity; and, for
+images with source `tag`, the SHA tag between stage 3/5B and 5D. Every later
+commit that re-tags such an image inherits that digest through the signed
+chain of base lists.
+
 On a pull request from this repository, stages 5D and 5E are a dry run: they
-record the digests of the newest master commit with a green push run, sign
+record the digests of the newest master commit with a green push run (with
+that commit's own signed list as the base, so the base check runs), sign
 the file and check that the signature is refused for `refs/heads/master`.
 Nothing is published.
 
 **What `deploy.sh --digests` does:**
 
-1. Resolves the target to a full commit SHA. A branch name or `latest` is refused.
+1. Resolves the target to a full commit SHA. Only a commit SHA (7 to 40 hex
+   characters) is taken: a branch name or `latest` is refused. A commit
+   without `scripts/ci/image-digests.sh` is older than this feature and never
+   gets a file: it is refused at once.
 2. Downloads the two assets. If they are not there yet, it waits up to
    `DIGESTS_WAIT_SECONDS` (default 3600: CI publishes them in its last
-   stages), then refuses.
+   stages), then refuses. A 404 while no ci-unified push run of the commit
+   is still running (the run is over, so the file will not come) is refused
+   at once.
 3. Checks the signature with `gh attestation verify` (below). It refuses when
    the check fails, when the file is for another commit, or when a value is not
    `ghcr.io/groupsky/homy/IMAGE@sha256:<digest>`.
 4. Checks that every digest is in the registry (`docker manifest inspect`).
 5. Steps 1-4 happen before the snapshot; a refusal there changes nothing.
 6. After the code checkout it pins each compose service to its digest. A
-   service with an image but no digest in the file, or a digest of another
-   image, is refused before anything is pulled (the code goes back).
+   service with no digest in the file, a digest of another image, or a
+   service with no image at all (a build-only service, for example from a
+   host override), is refused before anything is pulled (the code goes back).
 7. Pulls with that override on top, so compose pulls digests, not tags, and
    checks that every digest is on the host after the pull.
 8. A failed deploy rolls back to the digests that were running (the deploy

@@ -46,6 +46,8 @@ case "\$*" in
         case "\$*" in *$OLD*|*$NEW*) echo "$NEW" ;; *) exit 1 ;; esac ;;
     *rev-parse*) echo "$NEW" ;;
     show\ *) cat "\$MOCK_DIR/compose-at-commit" 2>/dev/null || exit 128 ;;
+    # a commit from before #2031 has no scripts/ci/image-digests.sh
+    cat-file\ *) [ ! -e "\$MOCK_DIR/pre-digests" ] || exit 128 ;;
     # provision.json differs between the two commits when the file is there.
     # With changed-files, real git runs the same diff on a scratch repository
     # where OLD to NEW changes the files listed there, so the pathspec is tested.
@@ -73,13 +75,15 @@ EOF
     cat > "$MOCK_BIN/curl" <<'EOF'
 #!/bin/bash
 # Release assets (deploy.sh --digests) come from $MOCK_DIR/release/<name>;
-# a missing file is a 404
+# a missing file is a 404, and with $MOCK_DIR/release-down GitHub does not
+# answer. -w '%{http_code}' gets the status, as from curl.
 case "$*" in *releases/download/*)
     echo "$*" >> "$MOCK_DIR/release.log"
     out=""; url=""
     while [ $# -gt 0 ]; do case "$1" in -o) out="$2"; shift 2 ;; http*) url="$1"; shift ;; *) shift ;; esac; done
-    [ -f "$MOCK_DIR/release/${url##*/}" ] || exit 22
-    cp "$MOCK_DIR/release/${url##*/}" "$out"; exit 0 ;;
+    [ -e "$MOCK_DIR/release-down" ] && { printf 000; exit 7; }
+    [ -f "$MOCK_DIR/release/${url##*/}" ] || { printf 404; exit 22; }
+    cp "$MOCK_DIR/release/${url##*/}" "$out"; printf 200; exit 0 ;;
 esac
 case "$*" in *api.github.com*)
     echo "$*" >> "$MOCK_DIR/github.log"
@@ -1255,6 +1259,8 @@ lookups() { grep -E 'docker (manifest|image|pull)' "$MOCK_DIR/calls.log" || true
 
 @test "deploy.sh --digests: a file CI has not published is waited for, then refused" {
     export DIGESTS_WAIT_SECONDS=0
+    # CI is still running: the file may still come
+    echo '{"workflow_runs":[{"event":"push","status":"in_progress","conclusion":null}]}' > "$MOCK_DIR/ci-runs"
 
     run deploy --digests
     assert_failure
@@ -1277,10 +1283,65 @@ lookups() { grep -E 'docker (manifest|image|pull)' "$MOCK_DIR/calls.log" || true
 exit 0
 SLEEP
     chmod +x "$MOCK_BIN/sleep"
+    # CI is running while it waits, then green
+    printf '%s\n' '{"workflow_runs":[{"event":"push","status":"in_progress","conclusion":null}]}' \
+        '{"workflow_runs":[{"event":"push","status":"completed","conclusion":"success"}]}' > "$MOCK_DIR/ci-runs"
 
     run deploy --digests
     assert_success
     assert_output --partial "Waiting for CI to publish image-digests.json"
+}
+
+@test "deploy.sh --digests: a file that is a 404 after CI finished is refused at once" {
+    export IMAGE_WAIT_INTERVAL=0
+    printf '#!/bin/bash\necho sleep >> "$MOCK_DIR/sleep.log"\n' > "$MOCK_BIN/sleep"
+    chmod +x "$MOCK_BIN/sleep"
+    # green, but its publish stage failed (continue-on-error): no release
+
+    run deploy --digests
+    assert_failure
+    assert_output --partial "image-digests.json of $NEW is not published, and its ci-unified runs are over"
+    [ ! -e "$MOCK_DIR/sleep.log" ]
+    [ ! -s "$MOCK_DIR/gh.log" ]
+    assert_equal "$(wc -l < "$MOCK_DIR/zfs/snapshots")" "0"
+}
+
+@test "deploy.sh --digests: a 404 while one run of the commit still runs is waited for, even when an older one is green" {
+    export DIGESTS_WAIT_SECONDS=0
+    echo '{"workflow_runs":[{"event":"push","status":"completed","conclusion":"success"},{"event":"workflow_dispatch","status":"in_progress","conclusion":null}]}' > "$MOCK_DIR/ci-runs"
+
+    run deploy --digests
+    assert_failure
+    assert_output --partial "is not published (or GitHub did not answer) after 0 s"
+}
+
+@test "deploy.sh --digests: a file GitHub does not answer for is waited for, not refused at once" {
+    export DIGESTS_WAIT_SECONDS=0
+    touch "$MOCK_DIR/release-down"
+
+    run deploy --digests
+    assert_failure
+    assert_output --partial "is not published (or GitHub did not answer) after 0 s"
+    # a network error says nothing about CI: it was not asked
+    [ ! -s "$MOCK_DIR/github.log" ]
+}
+
+@test "deploy.sh --digests: a commit from before signed digests is refused at once" {
+    touch "$MOCK_DIR/pre-digests"
+
+    run deploy --digests
+    assert_failure
+    assert_output --partial "is older than signed image digests (#2031)"
+    assert_output --partial "Deploy it without --digests"
+    [ ! -s "$MOCK_DIR/release.log" ]
+    assert_equal "$(wc -l < "$MOCK_DIR/zfs/snapshots")" "0"
+}
+
+@test "deploy.sh --digests: a branch name is refused, even one git knows" {
+    run deploy --digests --tag master
+    assert_failure
+    assert_output --partial "'master' is not a commit SHA"
+    [ ! -s "$MOCK_DIR/release.log" ]
 }
 
 @test "deploy.sh --digests: a --tag that is not a commit is refused" {
@@ -1328,4 +1389,29 @@ SLEEP
     assert_success
     [ ! -s "$MOCK_DIR/release.log" ]
     [ ! -s "$MOCK_DIR/gh.log" ]
+}
+
+@test "deploy.sh --digests: a stateful block prints the --digests recovery command" {
+    digests_release
+    recreate_on_up 1 ha img-h2 running unhealthy
+
+    run deploy --digests
+    assert_failure
+    assert_output --partial "scripts/deploy.sh --digests --tag $OLD --force"
+    run cat "$PROJECT_DIR/.deploy-blocked"
+    assert_output --partial "scripts/deploy.sh --digests --tag $OLD --force"
+}
+
+@test "deploy.sh --digests: a build-only service (image: null, e.g. from a host override) is refused before the pull" {
+    digests_release
+    jq '.services.local = {image: null, build: {context: "/srv/local"}}' "$MOCK_DIR/config.json" > "$MOCK_DIR/config.tmp"
+    mv "$MOCK_DIR/config.tmp" "$MOCK_DIR/config.json"
+
+    run deploy --digests
+    assert_failure
+    assert_output --partial "local has no image (built on this host?)"
+    run calls
+    refute_output --partial "compose pull"
+    refute_output --partial "compose up"
+    assert_equal "$(cat "$MOCK_DIR/head")" "$OLD"
 }
