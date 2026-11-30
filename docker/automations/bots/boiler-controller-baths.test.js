@@ -112,6 +112,16 @@ describe('boiler-controller baths ready (#1984)', () => {
     expect(s.bathText).toMatch(/^Готови: [\d,]+ бани\.$/)
   })
 
+  test('exactly one bath: the sentence uses the singular "баня"', () => {
+    const c = startAt(MIDDAY)
+    c.temperatures({ top: 49, bottom: 25 }) // the model gives exactly 1 bath here
+    jest.advanceTimersByTime(STARTUP)
+    const s = c.status()
+    expect(s.bathsReady).toBe(1)
+    expect(s.bathText).toMatch(/^Готови: 1 баня\./)
+    expect(s.bathText).not.toContain('1 бани')
+  })
+
   const NONE = {
     bathsReady: null,
     usableLitres: null,
