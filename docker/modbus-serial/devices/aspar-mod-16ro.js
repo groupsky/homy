@@ -245,7 +245,7 @@ async function restoreOutputs (client, name, state) {
     if (restoreWithinMs != null && goneMs <= restoreWithinMs) {
       if (key in commands) {
         value = commands[key]
-        why = 'last written value'
+        why = 'last command'
       } else if (state.reported != null) {
         value = bitOf(state.reported, bit)
         why = 'last report'
@@ -388,15 +388,16 @@ const REGISTERS_MAP = {
  * @returns {Promise<void>}
  */
 async function write (client, values, config, state = {}) {
-  // Only a value that was written with success is kept for a restore: a
-  // command whose write failed is never written back later.
+  // The command is the wanted value: it is recorded before the write, so a
+  // command whose write failed (the board was down) is still written back
+  // after the restart. A later full report replaces it.
   const restore = !!config?.options?.restore
   const commands = restore ? (state.commands = state.commands || {}) : null
 
   for (const key in COIL_MAP) {
     if (key in values) {
-      await client.writeCoil(COIL_MAP[key], !!values[key])
       if (restore && OUTPUT_NAMES.includes(key)) commands[key] = !!values[key]
+      await client.writeCoil(COIL_MAP[key], !!values[key])
       // force new report
       state.lastReport = 0
     }
@@ -412,10 +413,10 @@ async function write (client, values, config, state = {}) {
 
   for (const key in REGISTERS_MAP) {
     if (key in values) {
-      await client.writeRegister(REGISTERS_MAP[key], values[key])
       if (restore && key === 'outputs') {
         for (const [bit, name] of OUTPUT_NAMES.entries()) commands[name] = bitOf(values.outputs, bit)
       }
+      await client.writeRegister(REGISTERS_MAP[key], values[key])
       // force new report
       state.lastReport = 0
     }
