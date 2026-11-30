@@ -465,7 +465,7 @@ if [ "$FROM_DIGESTS" -eq 1 ]; then
         | .key' "$DIGESTS_FILE")
     if [ -n "$TAG_SOURCED" ]; then
         if [ "$ALLOW_TAG_SOURCES" -eq 0 ]; then
-            refuse_digests "In image-digests.json, CI read the digest of $(wc -l <<<"$TAG_SOURCED") service(s) from the SHA tag, not from the build or a signed base list: $(paste -sd, <<<"$TAG_SOURCED" | sed 's/,/, /g'). This happens on the first commit after signed image digests (#2031), or when the image-digests.json of the base commit was not published. Deploy a later commit, or check those images and deploy again with --allow-tag-sources."
+            refuse_digests "In image-digests.json, CI read the digest of $(wc -l <<<"$TAG_SOURCED") service(s) from the SHA tag, not from the build or a signed base list: $(paste -sd, <<<"$TAG_SOURCED" | sed 's/,/, /g'). This happens on the first commit after signed image digests (#2031), or when the image-digests.json of the base commit was not published. Check those images (see docs/DEPLOYMENT.md), then deploy again with --allow-tag-sources."
         fi
         while IFS= read -r svc; do
             warn "$svc: its digest came from the SHA tag, not from the build or the base list (source \"tag\" in image-digests.json; --allow-tag-sources)"

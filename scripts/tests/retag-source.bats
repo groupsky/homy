@@ -160,3 +160,18 @@ list_with_modbus() {
     [ ! -f "$REGISTRY/calls.log" ]
 }
 
+
+@test "retag-source: a signature check that hangs is stopped and falls back to the tag with a warning" {
+    list_with_modbus
+    cat > "$MOCK_BIN/gh" <<'MOCK'
+#!/bin/bash
+sleep 10
+MOCK
+    chmod +x "$MOCK_BIN/gh"
+    SECONDS=0
+    BASE_LIST_VERIFY_TIMEOUT=1 run --separate-stderr "$SCRIPT" modbus-serial "$BASE"
+    assert_success
+    [ "$SECONDS" -lt 8 ]
+    assert_equal "$output" "$P/modbus-serial:$BASE"
+    [[ "$stderr" == *"warning: modbus-serial: the image-digests.json of the base commit $BASE did not check out"* ]]
+}

@@ -11,7 +11,9 @@
 #           1 when it cannot be downloaded, its signature does not check out
 #             or it is about another commit. The reason goes to stderr as a
 #             line that starts with "error: ".
-# Needs curl, gh and jq (1.5 is enough).
+# Each download and the signature check have a time limit, so a slow GitHub
+# ends in an error, not a hang: about 3 minutes in the worst case.
+# Needs curl, gh, timeout (coreutils) and jq (1.5 is enough).
 
 BASE_LIST_RELEASE_URL="${DIGESTS_RELEASE_URL:-https://github.com/groupsky/homy/releases/download}"
 BASE_LIST_REPO=groupsky/homy
@@ -22,7 +24,7 @@ BASE_LIST_PREFIX='ghcr.io/groupsky/homy/'
 base_list_digests() {
     local base="$1" dir="$2" name code out
     for name in image-digests.json image-digests.sigstore.json; do
-        if ! code=$(curl -sfL --retry 5 --max-time 60 -w '%{http_code}' -o "$dir/$name" \
+        if ! code=$(curl -sfL --retry 3 --max-time 30 --retry-max-time 60 -w '%{http_code}' -o "$dir/$name" \
                 "$BASE_LIST_RELEASE_URL/image-digests-$base/$name"); then
             if [ "$code" = 404 ]; then
                 return 2
@@ -31,7 +33,7 @@ base_list_digests() {
             return 1
         fi
     done
-    if ! out=$(gh attestation verify "$dir/image-digests.json" --bundle "$dir/image-digests.sigstore.json" \
+    if ! out=$(timeout "${BASE_LIST_VERIFY_TIMEOUT:-60}" gh attestation verify "$dir/image-digests.json" --bundle "$dir/image-digests.sigstore.json" \
             --repo "$BASE_LIST_REPO" --cert-identity "$BASE_LIST_SIGNER" --cert-oidc-issuer "$BASE_LIST_ISSUER" \
             --source-ref refs/heads/master --source-digest "$base" --deny-self-hosted-runners 2>&1); then
         printf '%s\n' "$out" >&2

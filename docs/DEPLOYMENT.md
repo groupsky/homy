@@ -535,12 +535,21 @@ digest for an image it re-tagged:
   base failed or were not re-run), or whose base list did not check out;
 - a commit CI compared against the empty tree while some image was re-tagged.
 
-The next master commit after one of these normally has no `"tag"` source
-again: stage 5B copies from the signed list of its base. So the usual answer
-is to deploy a later commit. Use the flag only after you checked the named
-images some other way (for example that the digest in the file is the one
-the build of that commit pushed); it trusts the SHA tag as it was when CI read
-it. Check the sources of a commit with:
+Use the flag only after you checked the named images some other way, for
+example that each digest is the one the build of that image pushed (the
+"Retag" or "Tag Built Images" log of the run that built it). The flag trusts
+the SHA tag as it was when CI read it.
+
+**The refusal covers only that commit.** The next master commit that does
+not rebuild such an image copies its digest from the signed list of its base
+(stage 5B) and records it with the source `base`, not `tag`. So a later
+commit is deployed without the flag, and it runs the same digest. A deploy of
+a later commit is therefore no check of these images: check them as above,
+or rebuild them (`force_rebuild=true`, see `.github/workflows/CLAUDE.md`).
+Marking such digests `tag` again in each later list would make every deploy
+need the flag until a full rebuild; that is not done.
+
+Check the sources of a commit with:
 
 ```bash
 curl -sfL https://github.com/groupsky/homy/releases/download/image-digests-<SHA>/image-digests.json | jq .sources
