@@ -537,7 +537,8 @@ digest for an image it re-tagged:
 
 Use the flag only after you checked the named images some other way, for
 example that each digest is the one the build of that image pushed (the
-"Retag" or "Tag Built Images" log of the run that built it). The flag trusts
+stage 3 "Build App Images" log of the run that built it shows the digest of
+its push; a "Retag" log only shows the tag it copied). The flag trusts
 the SHA tag as it was when CI read it.
 
 **The refusal covers only that commit.** The next master commit that does
