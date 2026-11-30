@@ -736,19 +736,25 @@ jobs:
 
           # The digest the registry gave back for this push, kept for stage 5D
           # (#2031): the signed list records what was built, not what the tag
-          # points to later
-          DIGEST=$(jq -r '."containerimage.digest" // empty' "$RUNNER_TEMP/build-metadata.json")
-          if ! [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]; then
-            echo "::error::The build gave no sha256 digest for $IMAGE_NAME (got '$DIGEST')"
-            exit 1
+          # points to later. A missing digest only warns: the image is pushed,
+          # and a red run would make plain deploy.sh refuse the commit. Stage
+          # 5D (continue-on-error) then fails on the missing digest, so the
+          # commit gets no signed list and deploy.sh --digests refuses it.
+          DIGEST=$(jq -r '."containerimage.digest" // empty' "$RUNNER_TEMP/build-metadata.json" 2>/dev/null || true)
+          if [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+            mkdir -p "$RUNNER_TEMP/built-digest"
+            jq -n --arg i "$IMAGE_NAME" --arg d "$DIGEST" '{($i): $d}' > "$RUNNER_TEMP/built-digest/$IMAGE_NAME.json"
+            echo "Digest of $IMAGE_NAME: $DIGEST"
+          else
+            echo "::warning::The build gave no sha256 digest for $IMAGE_NAME (got '$DIGEST'); this commit will have no signed image-digests.json"
           fi
-          mkdir -p "$RUNNER_TEMP/built-digest"
-          jq -n --arg i "$IMAGE_NAME" --arg d "$DIGEST" '{($i): $d}' > "$RUNNER_TEMP/built-digest/$IMAGE_NAME.json"
-          echo "Digest of $IMAGE_NAME: $DIGEST"
 
           echo "✅ Build and push successful for all services"
 
       - name: Keep the built digest for stage 5D
+        # an upload failure (or no digest file) must not make the run red;
+        # stage 5D reports the missing digest without blocking
+        continue-on-error: true
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: built-digest-${{ matrix.build.image_name }}

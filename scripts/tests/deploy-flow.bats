@@ -1082,13 +1082,16 @@ D_HA="ghcr.io/groupsky/homy/homeassistant@sha256:$(H64 c)"
 D_VOLMAN="ghcr.io/groupsky/homy/volman@sha256:$(H64 d)"
 
 # The release assets of commit $1 (default NEW): image-digests.json with the
-# services JSON $2 (default: all three services) and its signature bundle
+# services JSON $2 (default: all three services), the sources JSON $3 (default:
+# none) and its signature bundle
 digests_release() {
     local commit="${1:-$NEW}"
     local services="${2:-$(jq -n --arg a "$D_AUTO" --arg h "$D_HA" --arg v "$D_VOLMAN" '{automations: $a, ha: $h, volman: $v}')}"
+    local sources="${3:-null}"
     mkdir -p "$MOCK_DIR/release"
-    jq -n --arg c "$commit" --argjson s "$services" \
-        '{schema: 1, repository: "groupsky/homy", commit: $c, services: $s}' > "$MOCK_DIR/release/image-digests.json"
+    jq -n --arg c "$commit" --argjson s "$services" --argjson src "$sources" \
+        '{schema: 1, repository: "groupsky/homy", commit: $c, services: $s}
+         + (if $src == null then {} else {sources: $src} end)' > "$MOCK_DIR/release/image-digests.json"
     echo '{"mediaType": "application/vnd.dev.sigstore.bundle.v0.3+json"}' > "$MOCK_DIR/release/image-digests.sigstore.json"
     # what the pull by digest leaves on the host
     jq --argjson s "$services" '. + [$s[] | {RepoTags: [], RepoDigests: [.]}]' "$MOCK_DIR/images.json" > "$MOCK_DIR/images.tmp"
@@ -1160,6 +1163,51 @@ lookups() { grep -E 'docker (manifest|image|pull)' "$MOCK_DIR/calls.log" || true
     # and ha-provision's tool image is never pulled by tag
     run grep -E 'docker run ' "$MOCK_DIR/calls.log"
     assert_output --partial "--pull never"
+}
+
+@test "deploy.sh --digests: a digest read from the SHA tag is shown before the pull, not refused" {
+    digests_release "$NEW" "" '{"automations": "tag", "homeassistant": "base", "volman": "build"}'
+    mark_changed automations
+
+    run deploy --digests
+    assert_success
+    assert_output --partial "Deployment successful"
+    # one line for the one service whose source is "tag", none for the others
+    assert_line --partial "WARNING: automations: its digest came from the SHA tag"
+    local deploy_output="$output"
+    run grep -c 'its digest came from the SHA tag' <<<"$deploy_output"
+    assert_output "1"
+    # shown before the pull
+    run grep -m1 -E 'its digest came from the SHA tag|Pulling the images by digest' <<<"$deploy_output"
+    assert_output --partial "its digest came from the SHA tag"
+}
+
+@test "deploy.sh --digests: each service whose digest was read from the SHA tag gets its own line" {
+    digests_release "$NEW" "" '{"automations": "tag", "homeassistant": "tag", "volman": "base"}'
+    mark_changed automations
+
+    run deploy --digests
+    assert_success
+    assert_line --partial "WARNING: automations: its digest came from the SHA tag"
+    assert_line --partial "WARNING: ha: its digest came from the SHA tag"
+    refute_line --partial "WARNING: volman: its digest came from the SHA tag"
+}
+
+@test "deploy.sh --digests: sources without \"tag\" show no tag warning" {
+    digests_release "$NEW" "" '{"automations": "build", "homeassistant": "base", "volman": "base"}'
+    mark_changed automations
+    run deploy --digests
+    assert_success
+    refute_output --partial "its digest came from the SHA tag"
+}
+
+@test "deploy.sh --digests: a file without a sources field shows no tag warning" {
+    digests_release
+    mark_changed automations
+    run deploy --digests
+    assert_success
+    assert_output --partial "services have a signed digest that is in the registry"
+    refute_output --partial "its digest came from the SHA tag"
 }
 
 @test "deploy.sh --digests: a bad signature is refused, nothing is pulled or changed" {

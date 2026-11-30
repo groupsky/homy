@@ -411,7 +411,9 @@ the exact images CI recorded for the commit, and never looks a tag up.
    - **tag**: `<image>:<SHA>` in the registry, only when neither has it: the
      first master commit after this feature, a base whose list was not
      published, or a base CI compared against the empty tree. Every such
-     image is named in a warning and in the file's `sources`.
+     image is named in a warning and in the file's `sources`, and
+     `deploy.sh --digests` prints a warning line for each service of such an
+     image before the pull (it does not refuse it).
 
    The SHA tag is still looked up for every image; when it points somewhere
    else than the build or the base list, a warning says so (plain `deploy.sh`

@@ -446,6 +446,17 @@ if [ "$FROM_DIGESTS" -eq 1 ]; then
         refuse_digests "$(head -n 1 <<<"$MISSING") is not in the registry (or the registry did not answer); $(wc -l <<<"$MISSING") digest(s) missing."
     fi
     log "All $(jq '.services | length' "$DIGESTS_FILE") services have a signed digest that is in the registry"
+    # CI read these digests from the SHA tag (no build output and no base list
+    # had them): signed, but only as trusted as the tag was then. Shown, not
+    # refused
+    while IFS= read -r svc; do
+        if [ -n "$svc" ]; then
+            warn "$svc: its digest came from the SHA tag, not from the build or the base list (source \"tag\" in image-digests.json)"
+        fi
+    done < <(jq -r '(.sources | if type == "object" then . else {} end) as $s
+        | .services | to_entries[]
+        | select($s[.value | split("@")[0] | ltrimstr("ghcr.io/groupsky/homy/")] == "tag")
+        | .key' "$DIGESTS_FILE")
 else
     # The images CI pushes with that tag: every homy image named with ${IMAGE_TAG}
     # in the new commit's docker-compose.yml (the file on disk when the tag is not
