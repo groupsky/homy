@@ -91,6 +91,7 @@ All bridges below run in the one `mqtt-influx` container. Each name is a bridge'
 - **mqtt-influx-oven**: `homeconnect/+/state/+`, `homeconnect/+/event/+`, `homeconnect/+/LWT` → InfluxDB (`oven` measurement; the kitchen oven via the Home Connect bridge, tag `device`)
 - **energy-report**: `ioniq_charges`, one point per Ioniq charge with home/away and the home cost (below)
 - **ev-journal** (its own repo, not in this compose file): `ev_trips`, `ev_journeys`, `ev_outings`, `ev_month` and `ev_track`, the Ioniq trips merged into journeys, with GPS km, places and the price. Fields: [ev-journal outputs](https://github.com/groupsky/ev-journal/blob/main/docs/outputs.md). Dashboard: **Ioniq EV – Пътувания** (`ioniq-journeys`)
+- **mqtt-influx-features**: `homy/features/{light,relay,open,lock,switch}/+/status` → InfluxDB (`feature` measurement; the named state of lights, relays, doors, locks and switches, tags `type`/`name`; retained copies skipped)
 - **automation-events-processor**: `homy/automation/+/status` → InfluxDB (dedicated service for automation decision events)
 
 ### Specialized Monitoring
@@ -766,6 +767,48 @@ SELECT "cooking_oven_status_cavity_001_currenttemperature", "cooking_oven_option
 SELECT "bsh_common_status_operationstate" FROM "oven" WHERE time > now() - 7d
 ```
 
+### Feature State (lights, relays, doors, locks)
+
+#### `feature` Measurement
+**Source**: `mqtt-influx-features` bridge, converter `features` (#1969). The automations publish the
+named state of the house on `homy/features/<type>/<name>/status`, payload `{"state": <value>}`. One
+point per message. This gives a history by feature name, for example "the kitchen light", without
+knowing which relay bit drives it (that map is in `config/automations/features.js`).
+
+**Tags**: `type` and `name`, both from the topic.
+
+**Feature types recorded**: `light`, `relay`, `open` (doors and windows), `lock`, `switch`.
+Not recorded:
+- `sensor`: temperatures and meters already have their own measurements, and they publish often.
+- `button`: no state worth a history.
+
+To add a type, add it to `RECORDED_TYPES` in `converters/features.js` and to the bridge's topic list
+in `docker-compose.yml`.
+
+**Fields**: the type of the state decides the field name, so a field never changes type in
+InfluxDB (it would break the week's shard), whatever feature type sends it:
+| Field | Type | When |
+|---|---|---|
+| `state_on` | boolean | the state is `true`/`false` (lights, relays, doors, locks) |
+| `value` | float | the state is a number (whole numbers too) |
+| `state` | string | the state is text |
+
+A payload with no `state`, a `null` state, a non-finite number, an object or a bad topic is dropped.
+
+**Retained messages**: the status topics are retained, so the broker sends the last value again each
+time the bridge connects. The bridge has `"skipRetained": true` and ignores those copies. The value
+was already written when it was first published, and a restart would otherwise write every feature
+again with a new time, which looks like a change that never happened. The cost: a change published
+while the bridge was down is not recorded; the next change is.
+
+**Queries**:
+```sql
+-- when was the kitchen light on, last night
+SELECT "state_on" FROM "feature" WHERE "type" = 'light' AND "name" = 'kitchen' AND time > now() - 12h
+-- every light that changed in the last day
+SELECT "state_on" FROM "feature" WHERE "type" = 'light' AND time > now() - 1d GROUP BY "name"
+```
+
 ### Automation System Monitoring
 
 #### `automation_status` Measurement
@@ -981,7 +1024,7 @@ the cut-over in #1622; MongoDB is being retired, not kept — see
 
 ### Planned Additions
 - ✅ **Automation system status data** - Added `automation_status` measurement for controller decisions and modes
-- Feature state tracking (relay states, sensor readings via `homy/features/+/status` topics)
+- ✅ **Feature state tracking** - Added `feature` measurement for lights, relays, doors, locks and switches (`homy/features/<type>/<name>/status`, #1969). Sensor features are not recorded: they have their own measurements
 - Enhanced monitoring for new devices and systems
 
 ### Schema Evolution
