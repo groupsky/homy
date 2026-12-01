@@ -31,6 +31,7 @@ const converters = {
     dds024mr: require('./converters/dds024mr'),
     dds519mr: require('./converters/dds519mr'),
     ex9em: require('./converters/ex9em'),
+    features: require('./converters/features'),
     homeconnect: require('./converters/homeconnect'),
     ioniq: require('./converters/ioniq'),
     'ioniq-session': require('./converters/ioniq-session'),
@@ -75,7 +76,7 @@ const bridges = []
  * its tags. Any MQTT connection problem exits the whole process, so Docker
  * restarts every bridge together and none is left silently disconnected.
  */
-function startBridge({clientId, topics, converter, tags}) {
+function startBridge({clientId, topics, converter, tags, skipRetained}) {
     const log = `[${clientId}]`
     const forcedConverterFn = converter ? resolveConverter(converter) : null
     const writeApi = influx.getWriteApi(influxOrg, influxBucket, 'ms', {
@@ -119,8 +120,11 @@ function startBridge({clientId, topics, converter, tags}) {
         process.exit(1)
     })
 
-    client.on('message', function (topic, message) {
+    client.on('message', function (topic, message, packet) {
         if (stopping) return
+        // A retained message is the broker replaying the last value, not a new
+        // event (see skipRetained in instances.js).
+        if (skipRetained && packet && packet.retain) return
         try {
             // Some producers (the Home Connect bridge) send plain text such as
             // `Inactive` or `True`. Only a named converter that says it takes

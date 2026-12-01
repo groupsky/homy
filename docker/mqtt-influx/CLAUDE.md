@@ -19,6 +19,7 @@ Each name below is the bridge's MQTT client id in `INSTANCES`:
 - **mqtt-influx-ioniq-sessions**: Ioniq session records from the `ioniq-sessions` automations bot (`ioniq/derived/#`) → `ioniq_sessions` measurement (one record per closed trip/charge/park session)
 - **mqtt-influx-zigbee**: Zigbee mesh via zigbee2mqtt (`z2m/house1/+` and `z2m/house1/+/availability`) → `zigbee` measurement. Uses `"converter": "zigbee"` rather than payload dispatch, because zigbee2mqtt does not stamp a `_type` into its payloads
 - **mqtt-influx-oven**: Kitchen oven via the Home Connect bridge hcpy (`homeconnect/+/state/+`, `homeconnect/+/event/+`, `homeconnect/+/LWT`) → `oven` measurement. Uses `"converter": "homeconnect"`: the state values are plain text, not JSON
+- **mqtt-influx-features**: The named state of the house (`homy/features/{light,relay,open,lock,switch}/+/status`) → `feature` measurement. Uses `"converter": "features"` and `"skipRetained": true`: the topics are retained, and the broker's replay at each start is not a new event
 - **Water System Integration**: See `docs/water_system_spec.md` for complete MQTT topic mappings for pumps, boiler, and heat pump energy monitoring
 
 ### Data Flow
@@ -61,6 +62,7 @@ module.exports = (data) => {
 - **mbsl32di**: MBSL32DI digital-input module — raw word + per-input boolean fields (`dry_switch_input`)
 - **or-we-514**: OR-WE-514 energy meter data
 - **sdm630**: SDM630 three-phase energy meter data
+- **features**: `homy/features/<type>/<name>/status` with `{"state": v}` → `feature` measurement (tags `type`, `name` from the topic). One field name per JS type so a field never changes type: boolean → `state_on`, number → float `value`, string → `state`. Only `light`, `relay`, `open`, `lock`, `switch` are recorded; sensors have their own measurements. Anything else is dropped
 - **zigbee**: zigbee2mqtt device state and availability → `zigbee` measurement (tag `device` = friendly name from the topic, plus `mesh` from `TAGS`). Flattens attributes like `ioniq` does; adds boolean `state_on` for ON/OFF devices and numeric `last_seen_ms`. **Drops any message whose device segment is an IEEE address** — see the privacy note below
 
 ## Adding New Converters
@@ -134,6 +136,7 @@ For comprehensive InfluxDB schema documentation including all measurements, fiel
 
 ### Environment Variables
 - **INSTANCES**: JSON array of bridges, each `{clientId, topic, converter?, tags?}`. `topic` is a comma-separated string or an array. When set, `TOPIC`, `CONVERTER`, `MQTT_CLIENT_ID` and `TAGS` are ignored. Startup fails on a missing `clientId` or `topic`, a repeated `clientId`, or an unknown converter. If any bridge loses MQTT, the process exits so Docker restarts all of them
+  Optional `skipRetained: true` on an entry makes that bridge ignore retained messages (the broker's replay at connect). Use it for retained state topics, so a restart does not write every value again with a new time
 - **BROKER**: MQTT broker URL (e.g., `mqtt://broker`)
 - **TOPIC** (single bridge, no `INSTANCES`): MQTT topic pattern(s) to subscribe to (supports wildcards). **Comma-separated for more than one** — needed when a producer splits a device across topics, as zigbee2mqtt does with state and availability
 - **CONVERTER**: optional. When set, every message on `TOPIC` goes to this one converter, which receives `(payload, topic)`. Required for producers that do not stamp `_type` into the payload — anything not written by this project. Unset keeps the original `data._type` dispatch, which is what the five Modbus/Ioniq instances use
