@@ -54,6 +54,8 @@ This dashboard provides comprehensive monitoring and analysis of the boiler cont
 - `temperature_sufficient` - No heating needed
 - `night_tariff_hold` - Held off in the hour before the night tariff zone (#1740)
 - `input_stale` - Boiler temperatures older than 10 min, element off (#1743)
+- `input_missing` - Boost asked before a first reading of both boiler temperatures, element off (#1976)
+- `top_at_limit` - Top at `boostTopLimit` (60 °C), element off, also after a boost (#1976)
 - `day_top_up` / `day_top_up_reached` - Heating the top to 55 °C before the hold / target reached (#1911)
 - `night_boost` / `night_boost_reached` - Heating the top to 55 °C in the night zone / target reached (#1911)
 - `draw_heating` - Started early on a hot-water draw (bottom fell 3 K in 10 min, #1911)

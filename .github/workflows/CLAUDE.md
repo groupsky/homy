@@ -332,6 +332,16 @@ and for *every commit that can become `origin/master`'s tip*, because that is wh
   `servicesNeedingShaTag` in `.github/scripts/detect-changes/src/lib/build-strategy.ts`.
 - Stage 5C (`Verify SHA Tag Coverage`) re-reads `docker-compose.yml` and fails the run if
   any service has no manifest at the commit SHA. It trusts neither list.
+- Stages 5D-5F (`Record`, `Sign`, `Publish Image Digests`, #2031) then write
+  `image-digests.json` (each service → `IMAGE@sha256:…`, with
+  `scripts/ci/image-digests.sh`: the digest from stage 3's build output, else from the
+  base commit's signed list, else from the SHA tag with a warning), sign it with an artifact attestation and publish both as
+  the assets of the pre-release `image-digests-<SHA>`. `deploy.sh --digests` deploys exactly
+  those digests. These jobs need `id-token`/`attestations: write` (5E) and `contents: write`
+  (5F, master only). On a same-repo pull request 5D and 5E are a dry run that publishes
+  nothing. They are `continue-on-error`: a failure there shows as a warning in the summary
+  and does not make the run red (plain `deploy.sh` needs a green run). Details: "Deploy by
+  digests" in `docs/DEPLOYMENT.md`.
 
 #### Issue #1544: two independent causes, not one
 
@@ -463,6 +473,10 @@ This is enough for a few merges close together. A long burst (like the 49 merges
 can still go past 55 minutes or the account's limit of parallel jobs; then 5B fails
 loudly, as before. Recovery is `force_rebuild=true` on the tip (above). Still merge large
 batches one at a time.
+
+To test the wait: merge two small doc-only PRs within 30 s. A master push always runs,
+so both runs reach 5B. The second run's `wait-for-base-run` job must wait for the first
+run, and both runs must end green.
 
 Decision: a wait, not a queue-by-branch concurrency group. With `cancel-in-progress:
 false` GitHub keeps only one *pending* run per group and cancels the others. A cancelled

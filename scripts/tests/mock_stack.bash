@@ -181,7 +181,7 @@ case "$1" in
         shift
         fmt=""
         if [ "$1" = "--format" ]; then fmt="$2"; shift 2; fi
-        img=$(jq -c --arg i "$1" '.[] | select((.RepoTags // []) | index($i))' "$MOCK_DIR/images.json" | head -n1)
+        img=$(jq -c --arg i "$1" '.[] | select(((.RepoTags // []) + (.RepoDigests // [])) | index($i))' "$MOCK_DIR/images.json" | head -n1)
         if [ -z "$img" ]; then
             echo "Error: No such image: $1" >&2
             exit 1
