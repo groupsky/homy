@@ -172,13 +172,16 @@ module.exports = (name, {
       // ({ 'YYYY-MM-DD': baths }) and the "Бани довечера" value
       // ({ date, baths } or null).
       eveningBaths: {},
-      eveningOverride: null
+      eveningOverride: null,
+      // The evening being measured, kept so a restart does not lose it
+      eveningRun: null
     },
     migrate: ({ version, defaultState, state }) => {
       return {
         ...state,
         eveningBaths: state.eveningBaths ?? defaultState.eveningBaths,
-        eveningOverride: state.eveningOverride ?? defaultState.eveningOverride
+        eveningOverride: state.eveningOverride ?? defaultState.eveningOverride,
+        eveningRun: state.eveningRun ?? defaultState.eveningRun
       }
     }
   },
@@ -324,6 +327,9 @@ module.exports = (name, {
     const eveningStartMin = boilerPlan.minutesOfDay(eveningStart)
     const measureFromMin = boilerPlan.minutesOfDay(measureFrom)
     const startLitres = startBaths * bathLitres
+    // The stored history is kept for historyDays + this many days, and the
+    // last sameWeekdays evenings are taken from all of it
+    const HISTORY_EXTRA_DAYS = 14
     const round1 = (x) => Math.round(x * 10) / 10
     const round2 = (x) => Math.round(x * 100) / 100
 
@@ -342,7 +348,7 @@ module.exports = (name, {
     const needFor = (clock) => {
       const override = overrideFor(clock.date)
       if (override !== null) return { need: override, source: 'override' }
-      const learned = boilerPlan.learnedNeed(history(), clock.date, { count: sameWeekdays, maxDays: historyDays, maxBaths })
+      const learned = boilerPlan.learnedNeed(history(), clock.date, { count: sameWeekdays, maxDays: historyDays + HISTORY_EXTRA_DAYS, maxBaths })
       if (learned !== null) return { need: learned, source: 'history' }
       const season = boilerPlan.seasonNeed(bathsBySeason, clock.month, clock.weekday)
       if (season !== null) return { need: season, source: 'season' }
@@ -361,7 +367,8 @@ module.exports = (name, {
       const bottom = currentState.temperatureBottom
       if (temperatures.isStale() || !Number.isFinite(top) || !Number.isFinite(bottom)) return null
       const { need, source } = needFor(clock)
-      const key = [clock.date, top, bottom, need, source].join('|')
+      const usedBaths = eveningUsedBaths(ms, clock)
+      const key = [clock.date, top, bottom, need, source, usedBaths].join('|')
       if (planMemo.key !== key) {
         const cold = boilerTank.coldWaterAt(coldWaterByMonth, ms, timeZone)
         const profile = boilerTank.gradualProfile(bottom, top, cold, tankModel)
@@ -369,7 +376,8 @@ module.exports = (name, {
         // What the tank holds when the top is at the day limit all the way down
         const capacity = boilerTank.usableLitres(boilerTank.gradualProfile(planDayLimit, planDayLimit, cold, tankModel), cold, bathTempC, tankModel)
         // Without any need (a broken table) the plan fills the tank
-        const targetLitres = need === null ? capacity : (need + marginBaths) * bathLitres
+        // The baths already taken this evening are not planned again
+        const targetLitres = need === null ? capacity : Math.max(0, need + marginBaths - usedBaths) * bathLitres
         const shortfallLitres = Math.max(0, targetLitres - usable)
         // The day-price heating stores at most what the tank can hold; the
         // rest is heated during the baths.
@@ -652,8 +660,11 @@ module.exports = (name, {
       return gateStart(decideAutomatic())
     }
 
+    // True while the running element was started by the evening plan
+    let planRun = false
     const decideAutomatic = () => {
       const now = Date.now()
+      if (!heaterOn()) planRun = false
 
       const heatWindow = heatWindowAt(now)
       if ((heatWindow?.reason ?? null) !== lastWindowReason) {
@@ -687,10 +698,12 @@ module.exports = (name, {
 
       // Emergency heating - temperature too low
       if (temperatureTop !== null && temperatureTop < emergencyMin) {
+        planRun = false
         return { decision: true, reason: 'emergency_heating_top_cold' }
       }
 
       if (temperatureBottom !== null && temperatureBottom < emergencyMin) {
+        planRun = false
         return { decision: true, reason: 'emergency_heating_bottom_cold' }
       }
 
@@ -720,6 +733,7 @@ module.exports = (name, {
 
       // Comfort heating
       if (temperatureTop !== null && temperatureTop < comfortMin) {
+        planRun = false
         return { decision: true, reason: 'comfort_heating_insufficient' }
       }
 
@@ -734,6 +748,7 @@ module.exports = (name, {
 
         // Solar heating is insufficient
         if (solarAdvantage <= solarDisadvantageMax) {
+          planRun = false
           return { decision: true, reason: 'solar_insufficient_boost_needed' }
         }
       }
@@ -755,12 +770,15 @@ module.exports = (name, {
       // heats to its limit as before. When nothing is missing, the comfort
       // band below decides under comfortMin + hysteresis, so a run started
       // by the comfort rule still goes on to 50 °C.
+      // Without the readings the plan needs there is no plan run at all.
+      // A plan run ends when its target is met; the comfort hysteresis keeps
+      // only a run that the comfort rule started.
       let planMet = false
       if (planOn && heatWindow && temperatureTop !== null && temperatureTop < heatWindow.target) {
         const plan = planAt(now)
-        const shortfall = plan ? plan.shortfallLitres : Infinity
-        planMet = !(shortfall > 0) || (!heaterOn() && shortfall < startLitres)
-        if (planMet && temperatureTop >= comfortMin + hysteresis) {
+        planMet = plan === null || !(plan.shortfallLitres > 0) || (!heaterOn() && plan.shortfallLitres < startLitres)
+        if (planMet && (temperatureTop >= comfortMin + hysteresis || (heaterOn() && planRun))) {
+          planRun = false
           return { decision: false, reason: `${heatWindow.reason}_met` }
         }
       }
@@ -769,6 +787,7 @@ module.exports = (name, {
           return { decision: false, reason: `${heatWindow.reason}_reached` }
         }
         if (heaterOn() || windowArmed || temperatureTop < heatWindow.target - hysteresis) {
+          if (planOn) planRun = true
           return { decision: true, reason: heatWindow.reason }
         }
         return { decision: false, reason: `${heatWindow.reason}_reached` }
@@ -832,7 +851,8 @@ module.exports = (name, {
       if (plan.shortfallLitres >= startLitres) {
         const periods = periodsAt(now)
         const window = heatWindowAt(now)
-        if (window) nextStart = now
+        // At the window's limit the tank cannot take heat now: no start
+        if (window) nextStart = currentState.temperatureTop >= window.target ? null : now
         else if (periods.hold && Number.isFinite(periods.minutesToNightBoost)) nextStart = now + periods.minutesToNightBoost * 60 * 1000
         else if (plan.plannedStartMin !== null) nextStart = now + Math.max(0, plan.plannedStartMin - clock.minutes) * 60 * 1000
       }
@@ -854,10 +874,11 @@ module.exports = (name, {
     // balance on the tank model. The element energy is the boiler meter's
     // counter, or the model's element power while the element runs. An
     // evening with a gap (a restart, a stop of over 5 min), no fresh
-    // readings at either end, or a result out of range is not stored. Only
-    // the result is kept across restarts.
+    // readings at either end, or a result out of range is not stored. The
+    // evening under measurement is kept in the cache, so a restart does not
+    // lose it; a gap in the element energy matters only without the meter.
     const MAX_TICK_GAP_MS = 5 * 60 * 1000
-    let evening = null // { date, startAt, start, cold, meterStart, estKwh, lastAt, broken }
+    let evening = null // { date, startAt, start, cold, meterStart, estKwh, lastAt, broken, unmeasured }
     let lastEvening = null // { date, baths, elementKwh, energySource } of the last stored evening
     let meter = null // { tot, at }: the last boiler meter reading
     const meterFresh = () => meter !== null && Date.now() - meter.at <= maxLoadInputAgeMs
@@ -879,8 +900,48 @@ module.exports = (name, {
         meterStart: meterFresh() ? meter.tot : null,
         estKwh: 0,
         lastAt: now,
-        broken: freshTemps() ? null : 'no fresh temperature at the start'
+        broken: freshTemps() ? null : 'no fresh temperature at the start',
+        // Why the model's element energy is not complete, or null
+        unmeasured: null
       }
+      saveEvening()
+    }
+
+    // A copy, so the cache sees one whole new value
+    const saveEvening = () => { persistedCache.eveningRun = evening ? { ...evening, start: { ...evening.start } } : null }
+    const restoreEvening = () => {
+      const r = persistedCache.eveningRun
+      const valid = r && typeof r === 'object' && typeof r.date === 'string' &&
+        [r.startAt, r.cold, r.estKwh, r.lastAt].every(Number.isFinite) &&
+        Number.isFinite(r.start?.top) && Number.isFinite(r.start?.bottom)
+      evening = valid ? { ...r, start: { ...r.start }, meterStart: Number.isFinite(r.meterStart) ? r.meterStart : null } : null
+      if (!valid) persistedCache.eveningRun = null
+    }
+
+    // The element energy of an evening so far: the meter counter, or the
+    // model's estimate
+    const eveningEnergy = (rec) => {
+      const metered = Number.isFinite(rec.meterStart) && meterFresh() &&
+        meter.tot >= rec.meterStart && meter.tot - rec.meterStart < 24
+      return { metered, kwh: metered ? meter.tot - rec.meterStart : rec.estKwh }
+    }
+
+    // The baths taken so far this evening, for the plan: 0 without a
+    // measurement or fresh readings
+    const eveningUsedBaths = (now, clock) => {
+      if (!evening || evening.date !== clock.date || evening.broken || !freshTemps()) return 0
+      const baths = boilerPlan.eveningBaths({
+        start: evening.start,
+        end: { top: currentState.temperatureTop, bottom: currentState.temperatureBottom },
+        elementKwh: eveningEnergy(evening).kwh,
+        hours: (now - evening.startAt) / 3600000,
+        standbyW,
+        cold: evening.cold,
+        bathLitres,
+        bathTempC,
+        model: tankModel
+      })
+      return Number.isFinite(baths) ? round1(Math.max(0, baths)) : 0
     }
 
     const finishEvening = (rec, now, clock) => {
@@ -888,9 +949,10 @@ module.exports = (name, {
       if (rec.broken) return skip(rec.broken)
       if (now - rec.lastAt > MAX_TICK_GAP_MS || clock.minutes > 10) return skip('no reading at midnight')
       if (!freshTemps()) return skip('no fresh temperature at the end')
-      const metered = Number.isFinite(rec.meterStart) && meterFresh() &&
-        meter.tot >= rec.meterStart && meter.tot - rec.meterStart < 24
-      const elementKwh = metered ? meter.tot - rec.meterStart : rec.estKwh
+      const { metered, kwh: elementKwh } = eveningEnergy(rec)
+      // Without the meter, an element that ran with no energy data would
+      // give a too small use
+      if (rec.unmeasured && !metered) return skip(rec.unmeasured)
       const baths = boilerPlan.eveningBaths({
         start: rec.start,
         end: { top: currentState.temperatureTop, bottom: currentState.temperatureBottom },
@@ -906,7 +968,7 @@ module.exports = (name, {
       if (!Number.isFinite(baths) || baths < -0.5 || baths > maxBaths) return skip(`result out of range (${baths})`)
       const value = round2(Math.max(0, baths))
       // Keep the evenings the need can still use, and a little more
-      const keepFrom = boilerPlan.dayNumber(rec.date) - historyDays - 14
+      const keepFrom = boilerPlan.dayNumber(rec.date) - historyDays - HISTORY_EXTRA_DAYS
       const kept = Object.fromEntries(Object.entries(history())
         .filter(([date]) => (boilerPlan.dayNumber(date) ?? -Infinity) >= keepFrom))
       persistedCache.eveningBaths = { ...kept, [rec.date]: value }
@@ -915,8 +977,15 @@ module.exports = (name, {
     }
 
     // "Бани довечера": the value and its date, retained for Home Assistant
+    // A publish that a disabled bot cannot make is sent again once enabled
+    let overrideUnsent = false
     const publishOverride = () => {
       if (!overrideStatusTopic) return
+      if (isEnabled && !isEnabled()) {
+        overrideUnsent = true
+        return
+      }
+      overrideUnsent = false
       const o = persistedCache.eveningOverride
       mqtt.publish(overrideStatusTopic, { value: o ? o.baths : null, date: o ? o.date : null }, { retain: true })
     }
@@ -938,17 +1007,21 @@ module.exports = (name, {
       if (evening && evening.date !== clock.date) {
         finishEvening(evening, now, clock)
         evening = null
+        saveEvening()
       }
       if (evening) {
         const dt = now - evening.lastAt
-        if (dt > MAX_TICK_GAP_MS) evening.broken = evening.broken || 'a gap in the measurement'
+        if (dt > MAX_TICK_GAP_MS) evening.unmeasured = evening.unmeasured || 'a gap in the measurement'
         else if (heaterOn() && freshTemps()) evening.estKwh += elementKwNow(evening.cold) * dt / 3600000
+        else if (heaterOn()) evening.unmeasured = evening.unmeasured || 'the element ran without fresh readings'
         evening.lastAt = now
+        saveEvening()
       } else if (clock.minutes >= measureFromMin && clock.minutes < measureFromMin + 5) {
         // Only at the start of the evening: one started later would miss use
         startEvening(now, clock)
       }
       clearOldOverride(clock)
+      if (overrideUnsent) publishOverride()
     }
 
     // The status for monitoring: heaterState is the real state of the element
@@ -1328,6 +1401,7 @@ module.exports = (name, {
     // Initial decision and status
     lastGateKey = gateKey()
     if (planOn) {
+      restoreEvening()
       clearOldOverride(localAt(Date.now()))
       publishOverride()
       // A plan window opens on time without a new reading

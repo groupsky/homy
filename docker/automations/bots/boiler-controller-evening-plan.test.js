@@ -11,11 +11,11 @@ const MIN = 60 * 1000
 const HOUR = 60 * MIN
 
 // Local wall-clock times with their offset: +02:00 is winter time in Sofia.
-// 2026-11-23 is a Monday (winter table: 2.4 baths), 2026-11-28 a Saturday
+// 2031-11-24 is a Monday (winter table: 2.4 baths), 2031-11-29 a Saturday
 // (1.5 baths). Cold water in November: 14.6 °C. The winter night zone is
 // 22:00-06:00; the hold 21:00-22:15.
-const MONDAY = '2026-11-23'
-const SATURDAY = '2026-11-28'
+const MONDAY = '2031-11-24'
+const SATURDAY = '2031-11-29'
 const at = (date, hhmm) => `${date}T${hhmm}:00+02:00`
 
 const startAt = (localIso, { config = CONFIG, persisted = {} } = {}) => {
@@ -53,6 +53,7 @@ const startAt = (localIso, { config = CONFIG, persisted = {} } = {}) => {
       deliver(config.temperatureBottomTopic, { state: bottom })
       deliver(config.temperatureTopTopic, { state: top })
     },
+    top: (value) => deliver(config.temperatureTopTopic, { state: value }),
     meter: (tot) => deliver(PLAN.boilerMeterTopic, { tot, _tz: Date.now() }),
     dishwasher: (p) => deliver(config.dishwasherTopic, { p, _tz: Date.now() }),
     override: (value) => deliver(PLAN.overrideSetTopic, value),
@@ -76,11 +77,12 @@ const startAt = (localIso, { config = CONFIG, persisted = {} } = {}) => {
       return boiler.status()
     }
   }
+  boiler.deliver = deliver
   return boiler
 }
 
 // Four Mondays before MONDAY with these baths
-const mondays = (values) => Object.fromEntries(['2026-10-26', '2026-11-02', '2026-11-09', '2026-11-16']
+const mondays = (values) => Object.fromEntries(['2031-10-27', '2031-11-03', '2031-11-10', '2031-11-17']
   .map((date, i) => [date, values[i]]))
 
 describe('boiler-controller evening plan (#1985)', () => {
@@ -160,12 +162,12 @@ describe('boiler-controller evening plan (#1985)', () => {
     })
 
     test('the history is kept across a restart and old evenings are dropped', () => {
-      const history = { ...mondays([3, 3, 4, 4]), '2026-08-01': 2 }
+      const history = { ...mondays([3, 3, 4, 4]), '2031-08-02': 2 }
       const boiler = startAt(at(MONDAY, '17:55'), { persisted: { eveningBaths: history } })
       boiler.temperatures({ top: 55, bottom: 50 })
       boiler.run(6 * HOUR + 10 * MIN)
       const kept = boiler.persistedCache.eveningBaths
-      expect(Object.keys(kept).sort()).toEqual(['2026-10-26', '2026-11-02', '2026-11-09', '2026-11-16', MONDAY])
+      expect(Object.keys(kept).sort()).toEqual(['2031-10-27', '2031-11-03', '2031-11-10', '2031-11-17', MONDAY])
     })
   })
 
@@ -179,7 +181,7 @@ describe('boiler-controller evening plan (#1985)', () => {
 
     test('until 4 are stored: the season table', () => {
       const three = mondays([3, 3.5, 4, 3.5])
-      delete three['2026-10-26']
+      delete three['2031-10-27']
       const boiler = startAt(at(MONDAY, '12:00'), { persisted: { eveningBaths: three } })
       boiler.temperatures({ top: 55, bottom: 40 })
       expect(boiler.statusNow().plan).toMatchObject({ need: 2.4, needSource: 'season', targetBaths: 3.4 })
@@ -331,7 +333,7 @@ describe('boiler-controller evening plan (#1985)', () => {
       boiler.run(12 * HOUR + 2 * MIN)
       expect(boiler.persistedCache.eveningOverride).toBeNull()
       expect(boiler.overrideStatus()).toMatchObject({ payload: { value: null }, options: { retain: true } })
-      expect(boiler.statusNow().plan).toMatchObject({ date: '2026-11-24', needSource: 'season', override: null })
+      expect(boiler.statusNow().plan).toMatchObject({ date: '2031-11-25', needSource: 'season', override: null })
     })
 
     test('a value kept over a restart: still in force the same day, cleared on a later day', () => {
@@ -341,7 +343,7 @@ describe('boiler-controller evening plan (#1985)', () => {
       expect(same.statusNow().plan).toMatchObject({ need: 4, needSource: 'override' })
       jest.clearAllTimers()
 
-      const later = startAt(at('2026-11-24', '09:00'), { persisted: { eveningOverride: { date: MONDAY, baths: 4 } } })
+      const later = startAt(at('2031-11-25', '09:00'), { persisted: { eveningOverride: { date: MONDAY, baths: 4 } } })
       expect(later.persistedCache.eveningOverride).toBeNull()
       expect(later.overrideStatus().payload).toEqual({ value: null, date: null })
     })
@@ -429,6 +431,137 @@ describe('boiler-controller evening plan (#1985)', () => {
       main.mainPower(7000)
       main.temperatures({ top: 50, bottom: 30 })
       expect(main.relay()).toMatchObject({ state: false, reason: 'load_wait_main_power' })
+    })
+  })
+
+  describe('review fixes', () => {
+    test('no plan run without the bottom reading (a start with only the top)', () => {
+      const boiler = startAt(at(MONDAY, '03:00'))
+      boiler.top(54)
+      expect(boiler.relay()?.reason).not.toBe('plan_night')
+      expect(boiler.relay()?.state ?? false).toBe(false)
+      boiler.temperatures({ top: 54, bottom: 52 })
+      expect(boiler.relay()?.reason).not.toBe('plan_night')
+    })
+
+    test('the shortfall leaves out the baths already taken this evening', () => {
+      const boiler = startAt(at(MONDAY, '17:55'))
+      boiler.override(1.5) // target 2.5 baths
+      boiler.temperatures({ top: 55, bottom: 50 })
+      // Some baths later, no heating: the tank is partly used
+      boiler.run(2 * HOUR, (t) => t > 90 * MIN ? { top: 52, bottom: 20 } : null)
+      const plan = boiler.statusNow().plan
+      const used = boilerPlan.eveningBaths({
+        start: { top: 55, bottom: 50 },
+        end: { top: 52, bottom: 20 },
+        elementKwh: 0,
+        hours: 2,
+        standbyW: 40,
+        cold: 14.6,
+        bathLitres: 65,
+        bathTempC: 40
+      })
+      expect(used).toBeGreaterThan(1)
+      const expected = Math.max(0, 2.5 - used - plan.bathsReady)
+      expect(plan.shortfallBaths).toBeCloseTo(expected, 0)
+      expect(plan.shortfallBaths).toBeLessThan(2.5 - plan.bathsReady - 0.5)
+    })
+
+    test('a plan run stops when the target is met, though the comfort band is not over', () => {
+      const boiler = startAt(at(SATURDAY, '03:00'))
+      boiler.temperatures({ top: 50, bottom: 30 })
+      expect(boiler.relay()).toMatchObject({ state: true, reason: 'plan_night' })
+      // Inside the comfort band (47-50 °C), but the plan target is met
+      boiler.top(49)
+      expect(boiler.relay()).toMatchObject({ state: true })
+      boiler.temperatures({ top: 49, bottom: 49 })
+      expect(boiler.statusNow().plan.shortfallBaths).toBe(0)
+      expect(boiler.relay().state).toBe(false)
+    })
+
+    test('a restart in the evening keeps the measurement', () => {
+      const first = startAt(at(MONDAY, '17:55'))
+      first.temperatures({ top: 55, bottom: 50 })
+      first.meter(1000)
+      first.run(2 * HOUR, (t) => t > 60 * MIN ? { top: 50, bottom: 35 } : null)
+      const saved = JSON.parse(JSON.stringify(first.persistedCache))
+      expect(saved.eveningRun).toMatchObject({ date: MONDAY, start: { top: 55, bottom: 50 }, meterStart: 1000 })
+      jest.clearAllTimers()
+
+      // The bot starts again at 20:00 and finishes the evening at midnight
+      const second = startAt(at(MONDAY, '20:00'), { persisted: saved })
+      second.temperatures({ top: 50, bottom: 35 })
+      second.meter(1002)
+      second.run(4 * HOUR + 10 * MIN, (t) => {
+        if (t % (5 * MIN) === 0) second.meter(1002 + Math.min(2, t / (2 * HOUR)))
+        return t >= 3 * HOUR ? { top: 40, bottom: 20 } : null
+      })
+      const expected = boilerPlan.eveningBaths({
+        start: { top: 55, bottom: 50 },
+        end: { top: 40, bottom: 20 },
+        elementKwh: 4,
+        hours: 6,
+        standbyW: 40,
+        cold: 14.6,
+        bathLitres: 65,
+        bathTempC: 40
+      })
+      expect(second.persistedCache.eveningBaths[MONDAY]).toBeCloseTo(expected, 1)
+      expect(second.persistedCache.eveningRun).toBeNull()
+    })
+
+    test('the last 4 same weekdays within the kept history count, even 63 days back', () => {
+      const history = Object.fromEntries(['2031-09-22', '2031-09-29', '2031-10-06', '2031-10-13']
+        .map((date, i) => [date, [4, 4, 4, 4][i]]))
+      const boiler = startAt(at(MONDAY, '12:00'), { persisted: { eveningBaths: history } })
+      boiler.temperatures({ top: 55, bottom: 40 })
+      expect(boiler.statusNow().plan).toMatchObject({ need: 4, needSource: 'history' })
+    })
+
+    test('manual_on through old readings with no meter: the evening is not stored', () => {
+      const boiler = startAt(at(MONDAY, '17:55'))
+      boiler.temperatures({ top: 40, bottom: 30 })
+      boiler.deliver(CONFIG.controlModeTopic, 'manual_on')
+      expect(boiler.relay()).toMatchObject({ state: true })
+      boiler.run(2 * HOUR)
+      // The readings stop for an hour, the element keeps running
+      jest.advanceTimersByTime(HOUR)
+      boiler.run(3 * HOUR + 10 * MIN, (t) => t > 3 * HOUR ? { top: 50, bottom: 45 } : null)
+      expect(boiler.persistedCache.eveningBaths?.[MONDAY]).toBeUndefined()
+    })
+
+    test('at the top limit the plan reports no next start', () => {
+      const boiler = startAt(at(MONDAY, '03:00'))
+      boiler.override(8)
+      boiler.temperatures({ top: 55, bottom: 30 })
+      const plan = boiler.statusNow().plan
+      expect(plan.shortfallBaths).toBeGreaterThan(0)
+      expect(plan.nextStart).toBeNull()
+    })
+
+    test('an override cleared at midnight while the bot is disabled is published when it is enabled again', () => {
+      jest.useFakeTimers({ now: new Date(at(MONDAY, '20:00')) })
+      let enabled = true
+      const published = []
+      const subscriptions = new Map()
+      const persistedCache = { controlMode: 'automatic', manualOverrideExpires: null }
+      require('./boiler-controller')('boilerController', { ...CONFIG, verbose: false })
+        .start({
+          mqtt: {
+            subscribe: (topic, callback) => { subscriptions.set(topic, callback) },
+            publish: (topic, payload, options) => { if (enabled) published.push({ topic, payload, options }) }
+          },
+          persistedCache,
+          isEnabled: () => enabled
+        })
+      subscriptions.get(PLAN.overrideSetTopic)(3)
+      expect(published.filter(m => m.topic === PLAN.overrideStatusTopic).at(-1).payload).toMatchObject({ value: 3 })
+      enabled = false
+      jest.advanceTimersByTime(5 * HOUR)
+      expect(persistedCache.eveningOverride).toBeNull()
+      enabled = true
+      jest.advanceTimersByTime(2 * MIN)
+      expect(published.filter(m => m.topic === PLAN.overrideStatusTopic).at(-1).payload).toEqual({ value: null, date: null })
     })
   })
 })

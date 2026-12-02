@@ -149,9 +149,9 @@ dishwasher gate (#1986).
 
 ### Evening plan (#1985)
 
-Fixed targets at fixed times did not match the use. On 5 of 14 evenings from 2026-11-06 to
-2026-11-19 the water at the tap fell under 40 °C: on 4 of them the tank held about 3 baths at 21:00
-and the evening used 4–7. Use changes by weekday, by season and with the number of people at home.
+Fixed targets at fixed times did not match the use: on some evenings the tank held too little at
+21:00 and the water at the tap fell under 40 °C. Use changes by weekday, by season and with the
+number of people at home.
 So the controller now learns the use of each evening and heats only what is missing. A bath is one
 shower, 65 L of 40 °C water (see [Baths ready](#baths-ready-1984)).
 
@@ -159,11 +159,11 @@ shower, 65 L of 40 °C water (see [Baths ready](#baths-ready-1984)).
 midnight: the night after midnight already heats for the coming evening.
 
 1. **Need** (baths): the value of "Бани довечера" when set; else the mean of the last `sameWeekdays`
-   (4) stored evenings on the same weekday within `historyDays` (56); else the season table
+   (4) stored evenings on the same weekday within the kept history (`historyDays` + 14 days); else the season table
    `bathsBySeason`. A history that is missing or broken falls back to the table. If the table is
    broken too, the plan fills the tank. It never falls back to "no heating".
-2. **Target** = need + `marginBaths` (1). A back-test over 2024-01 → 2026-11: +1 bath was short on 1
-   evening in 5, by more than half a bath on 1 in 7; +1.5 baths on 1 in 7 and 1 in 11.
+2. **Target** = need + `marginBaths` (1), less the baths already taken this evening (measured from 18:00). One extra bath covers most of the evenings that are
+   above the mean; raise `marginBaths` for more safety.
 3. **Shortfall** = target − the baths ready now (the tank model).
 
 **Heating** (only in the automatic mode, and only through the usual rules and gates):
@@ -191,9 +191,15 @@ before: old readings (`input_stale`), `maxSafe`, the night hold, `hotWaterLimit`
 are capped by it), and the load gates. Tests check each of them. The modes, the emergency, comfort
 and draw rules are unchanged.
 
-**Limit:** the automatic rules stop when the top is at 55 °C. A tank with a hot top and a cold
-bottom (after a draw, before the bottom is heated) therefore gets no plan heating until the top
-falls; the draw rule or the boost button fill it.
+**Limit:** the plan and the other automatic rules do not heat when the top is at 55 °C. A tank with
+a hot top and a cold bottom (after a draw, before the bottom is heated) therefore gets no plan
+heating until the top falls; the draw rule or the boost button fill it. The one exception is the
+existing emergency rule `emergency_heating_bottom_cold`: it runs first and heats when the bottom is
+under `emergencyMin`, also with a top over 55 °C (up to `boostTopLimit`). The plan does not change it.
+
+**Plan runs.** A plan run needs fresh top and bottom readings; with one of them missing (for
+example just after a start) no plan run starts. A plan run stops as soon as the plan target is met.
+The comfort band keeps only a run that the comfort rule started.
 
 **Measured use.** Each evening from `measureFrom` (18:00) to midnight:
 
@@ -207,9 +213,12 @@ value of `coldWaterByMonth`; `standbyW` is 40 W. The element energy is the `tot`
 the boiler meter (`boilerMeterTopic`), or, without fresh meter readings, the model's element power
 for each minute the element runs. The result is stored per date in the persistent cache
 (`eveningBaths`), so it is kept across restarts; evenings older than `historyDays` + 14 days are
-dropped. An evening is not stored when the bot started after 18:05, a minute check was missed by
-more than 5 min (a restart), the readings are old at 18:00 or at midnight, or the result is out of
-range (under −0.5 or over `maxBaths`). When the flow meter on the cold inlet comes, its litres can
+dropped. The evening under measurement (18:00 readings, meter counter, element energy so far) is
+kept in the cache too (`eveningRun`), so a restart does not lose it. An evening is not stored when
+the bot started after 18:05, the readings are old at 18:00 or at midnight, or the result is out of
+range (under −0.5 or over `maxBaths`). Without the meter it is also not stored when the element ran while
+the readings were old, or when a minute check was missed by more than 5 min (the model energy is then
+incomplete). When the flow meter on the cold inlet comes, its litres can
 replace this balance.
 
 **"Бани довечера"** (Home Assistant number on the boiler device, 0–10 in steps of 0.5): a value
@@ -229,7 +238,7 @@ range is refused and the old one stays.
 | `bathsReady`, `capacityBaths` | baths in the tank now, and with the top at the day limit all the way down |
 | `shortfallBaths` | target − ready, at least 0 |
 | `heatMinutes` | the model's minutes to store the day part of the shortfall |
-| `nextStart` | ms time the plan lets the element heat next: now in a window, the end of the hold, or the planned day start; null when nothing is missing |
+| `nextStart` | ms time the plan lets the element heat next: now in a window, the end of the hold, or the planned day start; null when nothing is missing or the top is at the window limit (no heat now) |
 | `override` | the "Бани довечера" value for this evening, or null |
 | `lastEvening` | the last stored evening: `{ date, baths, elementKwh, energySource }` (since the last start) |
 
@@ -241,7 +250,7 @@ The plan fields are null while the boiler readings are old or missing.
 `maxBaths` 15, `bathsBySeason`, `overrideSetTopic`, `overrideStatusTopic`, `overrideMaxBaths` 10.
 The plan needs `nightTariff`; without it, or without both limits, the plan is off.
 
-Season table (mean baths per evening 18:00–24:00, 2023-11 → 2026-11):
+Default season table (baths per evening 18:00–24:00), set in `bathsBySeason`:
 
 | season | Mon | Tue | Wed | Thu | Fri | Sat | Sun |
 |---|---|---|---|---|---|---|---|
@@ -249,8 +258,8 @@ Season table (mean baths per evening 18:00–24:00, 2023-11 → 2026-11):
 | spring, autumn | 2.8 | 2.8 | 2.8 | 2.8 | 2.0 | 2.1 | 3.5 |
 | summer (Jun–Aug) | 2.1 | 2.0 | 2.2 | 1.9 | 1.3 | 1.7 | 2.2 |
 
-The table is only the start: recent weeks may be higher (Mon–Thu in November 2026: 3.5), and the
-learned mean follows a change by a quarter each week. Weekend daytime baths are not in the evening
+The table is only the start: once 4 evenings of a weekday are stored, their mean replaces it, and
+the learned mean follows a change by a quarter each week. Weekend daytime baths are not in the evening
 need; the day-price heating covers them before the evening.
 
 Code: `docker/automations/lib/boiler-plan.js` (balance, need, minutes) and the bot. Tests:

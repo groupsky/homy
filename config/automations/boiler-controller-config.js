@@ -47,9 +47,7 @@ module.exports = {
       // is missing. It replaces the fixed day top-up and night boost of #1911.
       // See docker/automations/docs/boiler-controller.md, "Evening plan".
       eveningPlan: {
-        // The plan = the need of the evening + this many baths (a back-test
-        // over 2024-01 to 2026-11: +1 bath was short on 1 evening in 5, by
-        // more than half a bath on 1 in 7).
+        // The plan = the need of the evening + this many baths.
         marginBaths: 1,
         // The evening baths usually start soon after this time. The day-price
         // heating starts late enough to be done by then.
@@ -80,8 +78,8 @@ module.exports = {
         sameWeekdays: 4,
         historyDays: 56,
         maxBaths: 15,
-        // Mean baths per evening (18:00-24:00) by season, Monday first, from
-        // 3 years of history (2023-11 to 2026-11).
+        // Default baths per evening (18:00-24:00) by season, Monday first,
+        // used until enough evenings are stored.
         bathsBySeason: [
           { months: [11, 12, 1, 2, 3], baths: [2.4, 2.5, 2.6, 2.5, 1.8, 1.5, 2.8] }, // winter
           { months: [4, 5, 9, 10], baths: [2.8, 2.8, 2.8, 2.8, 2.0, 2.1, 3.5] }, // spring, autumn
