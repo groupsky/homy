@@ -105,9 +105,7 @@ module.exports = function createIoniqSessions (name, userConfig = {}) {
   const config = { ...DEFAULTS, ...userConfig }
   const log = (...args) => { if (config.verbose) console.log(`[${name}]`, ...args) }
 
-  // lastTs / lastAct: the newest meter reading, used to bound a charge that is
-  // still on (or not yet confirmed off) when its rest closes.
-  const emptyMeterState = () => ({ on: false, aboveSince: null, aboveAct: null, belowSince: null, belowAct: null, lastTs: null, lastAct: null })
+  const emptyMeterState = () => ({ on: false, aboveSince: null, aboveAct: null, belowSince: null, belowAct: null })
 
   // A monotonic-counter delta that refuses to fabricate. Returns null when a
   // boundary is missing (incomplete), the delta is negative (a counter reset or
@@ -571,15 +569,13 @@ module.exports = function createIoniqSessions (name, userConfig = {}) {
         // This happens when the car drives away soon after the charge ends: the
         // OFF edge needs chargerMeterOffMinMs of low readings, and the logger,
         // asleep during the charge, wakes only when the driver comes (#1915).
-        // Bound the charge by the first low reading (a pending OFF edge), or by
-        // the newest reading when the meter still shows load.
+        // Bound the charge by the first low reading (a pending OFF edge). A
+        // reading that still shows load is not an end, so it is never used.
         const ms = persistedCache.meterState
         const later = edges.some((e) => e.ts > onEdge.ts)
-        if (!ms || !ms.on || later) return null
-        const pending = isFiniteNum(ms.belowSince)
-          ? { type: 'off', ts: ms.belowSince, act: ms.belowAct }
-          : { type: 'off', ts: ms.lastTs, act: ms.lastAct }
-        if (!isFiniteNum(pending.ts) || pending.ts <= onEdge.ts || pending.ts > endTs + tol) return null
+        if (!ms || !ms.on || later || !isFiniteNum(ms.belowSince)) return null
+        const pending = { type: 'off', ts: ms.belowSince, act: ms.belowAct }
+        if (pending.ts <= onEdge.ts || pending.ts > endTs + tol) return null
         if (pending.ts < endTs - config.meterEndpointMaxAgeMs) return null
         return { onEdge, offEdge: pending }
       }
@@ -720,13 +716,17 @@ module.exports = function createIoniqSessions (name, userConfig = {}) {
           (isFiniteNum(dAh.value) && dAh.value >= config.chargeMinAh) ||
           (isFiniteNum(dSoc) && dSoc >= config.chargeMinSocPct)
 
+        // A charge uses up the meter interval it matched, so the next rest
+        // cannot claim the same ON edge again.
+        const used = isCharge ? findMeterInterval(rest.start_ts, rest.end_ts) : null
         if (isCharge) {
           emit('charge', buildCharge(rest, closedBy))
         } else {
           emit('park', buildPark(rest, closedBy))
         }
         // Consume the meter edges that belong to this closed rest.
-        persistedCache.meterEdges = persistedCache.meterEdges.filter((e) => e.ts > rest.end_ts)
+        persistedCache.meterEdges = persistedCache.meterEdges.filter((e) =>
+          e.ts > rest.end_ts && !(used && (e === used.onEdge || e === used.offEdge)))
       }
 
       const closeRestOpenTrip = (rest, ts, rxTs, closedBy, pre) => {
@@ -989,8 +989,6 @@ module.exports = function createIoniqSessions (name, userConfig = {}) {
             ms.belowSince = null
           }
         }
-        ms.lastTs = ts
-        ms.lastAct = act
         // Persist the mutated meterState (reactivity tracks the assignment).
         persistedCache.meterState = ms
 
