@@ -486,7 +486,7 @@ dc_base() {
 # when a pull fails. GHCR sometimes answers a burst of parallel requests with a
 # TLS handshake timeout; one pull of ~40 started together then fails the whole
 # deploy (#1698). COMPOSE_PARALLEL_LIMIT=1 worked on the host, 4 did not.
-# Set by the caller or the environment: COMPOSE_PARALLEL_LIMIT (default 1),
+# Set by the caller, the environment or .env: COMPOSE_PARALLEL_LIMIT (default 1, -1 = unlimited),
 # PULL_ATTEMPTS (default 4, at least 1), PULL_RETRY_DELAY seconds (default 10,
 # 0 or more). Invalid values stop the pull before anything is pulled.
 # An attempt only counts when compose exits 0, the log is written, and every
@@ -495,7 +495,7 @@ dc_base() {
 # Usage: pull_images <log file> [extra compose file, e.g. the digest override]
 pull_images() {
     local log_file="$1" extra="${2:-}"
-    local attempts="${PULL_ATTEMPTS:-4}" delay="${PULL_RETRY_DELAY:-10}" limit="${COMPOSE_PARALLEL_LIMIT:-1}"
+    local attempts="${PULL_ATTEMPTS:-4}" delay="${PULL_RETRY_DELAY:-10}" limit="${COMPOSE_PARALLEL_LIMIT:-}"
     local n=1 rc tee_rc st files missing ref refs
     if ! [[ "$attempts" =~ ^[1-9][0-9]*$ ]]; then
         error "PULL_ATTEMPTS must be a positive whole number, got '$attempts'"
@@ -505,8 +505,11 @@ pull_images() {
         error "PULL_RETRY_DELAY must be a whole number of seconds, got '$delay'"
         return 2
     fi
-    if ! [[ "$limit" =~ ^[1-9][0-9]*$ ]]; then
-        error "COMPOSE_PARALLEL_LIMIT must be a positive whole number, got '$limit'"
+    # the shell, then the project's .env (what compose itself reads), else 1
+    [ -n "$limit" ] || limit=$(dotenv_value COMPOSE_PARALLEL_LIMIT)
+    [ -n "$limit" ] || limit=1
+    if ! [[ "$limit" =~ ^([1-9][0-9]*|-1)$ ]]; then
+        error "COMPOSE_PARALLEL_LIMIT must be a positive whole number or -1 (unlimited), got '$limit'"
         return 2
     fi
     files="$(compose_base_files)"

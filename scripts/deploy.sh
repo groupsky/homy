@@ -337,10 +337,25 @@ fi
 # Prints the images of $1 (one per line) that are not in the registry. A check
 # takes about 2.5 s from routy, so they run in parallel; the timeout keeps a
 # registry that stops answering (#1698) from holding the deploy forever.
+# With a second argument (a number of attempts) a failed lookup is tried again
+# that many times in all, PULL_RETRY_DELAY seconds apart, before the image
+# counts as missing: one TLS timeout is not a missing digest.
 missing_images() {
-    local img
+    local img tries="${2:-1}" delay="${PULL_RETRY_DELAY:-10}"
+    [[ "$tries" =~ ^[1-9][0-9]*$ ]] || tries=1
+    [[ "$delay" =~ ^[0-9]+$ ]] || delay=10
     for img in $1; do
-        timeout -k 5 60 docker manifest inspect "$img" > /dev/null 2>&1 || echo "$img" &
+        (
+            n=1
+            while ! timeout -k 5 60 docker manifest inspect "$img" > /dev/null 2>&1; do
+                if [ "$n" -ge "$tries" ]; then
+                    echo "$img"
+                    break
+                fi
+                n=$((n + 1))
+                sleep "$delay"
+            done
+        ) &
     done
     wait
 }
@@ -443,7 +458,7 @@ if [ "$FROM_DIGESTS" -eq 1 ]; then
 
     # A digest is never re-pointed, so one that is missing will not appear later
     log "Checking that every digest is in the registry..."
-    MISSING=$(missing_images "$(jq -r '[.services[]] | unique[]' "$DIGESTS_FILE")" | LC_ALL=C sort)
+    MISSING=$(missing_images "$(jq -r '[.services[]] | unique[]' "$DIGESTS_FILE")" "${PULL_ATTEMPTS:-4}" | LC_ALL=C sort)
     if [ -n "$MISSING" ]; then
         refuse_digests "$(head -n 1 <<<"$MISSING") is not in the registry (or the registry did not answer); $(wc -l <<<"$MISSING") digest(s) missing."
     fi
@@ -671,8 +686,19 @@ fi
 #    as it was before anything is restarted.
 SNAPSHOT_NAME=""
 if [ "$SKIP_SNAPSHOT" -eq 0 ]; then
+    # The new revision's snapshot.sh may be older (a rollback by --tag) and not
+    # know newer options, so the dataset is compared here, from its --check
+    # output; an old --check that prints no dataset is not compared.
     log "Taking the pre-deploy snapshot..."
-    if ! SNAPSHOT_NAME=$("$SCRIPT_DIR/snapshot.sh" --sha "$(deploy_short_sha "$NEW_VERSION")" --expect-dataset "$RUNNING_DATASET"); then
+    NEW_DATASET=$("$SCRIPT_DIR/snapshot.sh" --check) || NEW_DATASET=""
+    SNAP_RC=0
+    if [ -n "$NEW_DATASET" ] && [ "$NEW_DATASET" != "$RUNNING_DATASET" ]; then
+        error "The data mounts are on dataset $NEW_DATASET now, but the running stack's data is on $RUNNING_DATASET; a snapshot of $NEW_DATASET would not protect it"
+        SNAP_RC=1
+    else
+        SNAPSHOT_NAME=$("$SCRIPT_DIR/snapshot.sh" --sha "$(deploy_short_sha "$NEW_VERSION")") || SNAP_RC=1
+    fi
+    if [ "$SNAP_RC" -ne 0 ]; then
         error "Snapshot failed; nothing was restarted (the new code may keep the data on another dataset than the running stack). Fix it, or deploy with --skip-snapshot."
         restore_previous_code || true
         notify "Deployment of $(format_version_short "$NEW_VERSION") stopped: the pre-deploy snapshot failed. Nothing was restarted."

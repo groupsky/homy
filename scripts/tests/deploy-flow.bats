@@ -1273,6 +1273,66 @@ lookups() { grep -E 'docker (manifest|image|pull)' "$MOCK_DIR/calls.log" || true
     assert_output "1"
 }
 
+@test "deploy.sh --digests: one failed digest lookup is tried again before the digest counts as missing" {
+    digests_release
+    mark_changed automations
+    export PULL_RETRY_DELAY=0
+    registry_misses "$D_AUTO" 2
+
+    run deploy --digests
+    assert_success
+    run grep -c "docker manifest inspect $D_AUTO" "$MOCK_DIR/calls.log"
+    assert_output "3"
+}
+
+@test "deploy.sh --digests: a digest that stays missing stops the deploy after PULL_ATTEMPTS lookups" {
+    digests_release
+    export PULL_RETRY_DELAY=0 PULL_ATTEMPTS=2
+    registry_misses "$D_AUTO" always
+
+    run deploy --digests
+    assert_failure
+    assert_output --partial "is not in the registry"
+    run grep -c "docker manifest inspect $D_AUTO" "$MOCK_DIR/calls.log"
+    assert_output "2"
+    run grep -c "compose pull" "$MOCK_DIR/calls.log"
+    assert_output "0"
+}
+
+@test "deploy.sh: a snapshot.sh of the target revision that does not know --expect-dataset still works (rollback by --tag)" {
+    # an older revision's snapshot.sh: unknown options are refused
+    mv "$PROJECT_DIR/scripts/snapshot.sh" "$PROJECT_DIR/scripts/snapshot-real.sh"
+    cat > "$PROJECT_DIR/scripts/snapshot.sh" <<'OLDSNAP'
+#!/bin/bash
+for a in "$@"; do
+    [ "$a" != "--expect-dataset" ] || { echo "Unknown option: --expect-dataset" >&2; exit 1; }
+done
+exec "$(dirname "$0")/snapshot-real.sh" "$@"
+OLDSNAP
+    chmod +x "$PROJECT_DIR/scripts/snapshot.sh"
+
+    run deploy
+    assert_success
+    assert_equal "$(wc -l < "$MOCK_DIR/zfs/snapshots")" "1"
+}
+
+@test "deploy.sh: keeps a COMPOSE_PARALLEL_LIMIT from the project's .env" {
+    unset COMPOSE_PARALLEL_LIMIT
+    echo "COMPOSE_PARALLEL_LIMIT=3" >> "$PROJECT_DIR/.env"
+    run deploy
+    assert_success
+    run head -n 1 "$MOCK_DIR/pull-limit.log"
+    assert_output "3"
+}
+
+@test "deploy.sh: COMPOSE_PARALLEL_LIMIT=-1 (unlimited) is accepted" {
+    export COMPOSE_PARALLEL_LIMIT=-1
+    run deploy
+    assert_success
+    run head -n 1 "$MOCK_DIR/pull-limit.log"
+    assert_output "-1"
+}
+
 @test "deploy.sh --digests: no tag is looked up" {
     digests_release
     compose_at_commit automations homeassistant volman

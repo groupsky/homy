@@ -38,7 +38,6 @@ SNAPSHOT_PREFIX="homy-deploy-"
 MIN_FREE_GB="${SNAPSHOT_MIN_FREE_GB:-20}"
 SHORT_SHA=""
 CHECK_ONLY=0
-EXPECT_DATASET=""
 
 usage() {
     cat <<EOF
@@ -53,9 +52,6 @@ Options:
   -h, --help            Show this help message and exit
   --sha SHORT_SHA       Short git SHA of the version being deployed
   --check               Check that a snapshot can be taken; take none
-  --expect-dataset DS   Refuse when the data is not on dataset DS (the deploy
-                        passes the dataset of the running stack, so a commit
-                        that moves the data mounts cannot leave it unprotected)
   --min-free-gb N       Refuse when the pool has less than N GiB free
                         (default: \$SNAPSHOT_MIN_FREE_GB or 20)
 
@@ -76,10 +72,6 @@ while [[ $# -gt 0 ]]; do
         --check)
             CHECK_ONLY=1
             shift
-            ;;
-        --expect-dataset)
-            EXPECT_DATASET="${2:-}"
-            shift 2
             ;;
         --min-free-gb)
             MIN_FREE_GB="${2:-}"
@@ -176,10 +168,6 @@ if [ "$(wc -l <<<"$unique")" -ne 1 ]; then
 fi
 DATASET="$unique"
 log "All ${#mounts[@]} data mounts are on dataset $DATASET"
-if [ -n "$EXPECT_DATASET" ] && [ "$DATASET" != "$EXPECT_DATASET" ]; then
-    error "The data mounts are on dataset $DATASET now, but the running stack's data is on $EXPECT_DATASET; a snapshot of $DATASET would not protect it"
-    exit 1
-fi
 
 # 3. Enough free space in the pool
 POOL="${DATASET%%/*}"
