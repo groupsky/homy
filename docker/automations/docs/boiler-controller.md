@@ -426,6 +426,9 @@ litres of 40 °C = heat out ÷ (1.163 Wh per litre per K × (40 − cold water �
   are no draw. Heat that shows up with no source (the sensors catching up with the element, a reading
   back up after a dip) is kept as a credit, at most `maxCreditKwh` (0.2 kWh), and the next draw step
   pays it back first. A small rest that is no draw is dropped, so slow drift never adds up to a draw.
+- **Sensor lag of the element:** the element's heat that the sensors do not show yet is kept as lag
+  (at most `maxLagKwh`, 0.5 kWh, for `lagMinutes`, 20 min, after the element stops). When the sensors
+  show it later, the lag takes that rise first, so it is no credit against the next draw.
 - **Draws:** a run of draw steps; steps up to `joinMinutes` (3) apart are one draw. Draws of
   `listMinLitres` (10 L) or more are listed, at most `maxDraws` (20), the newest last. Small draws
   (hand washing) count in the total only.
@@ -460,7 +463,7 @@ to 15 minutes old.
 - Draws while the solar pump runs are missed.
 - The cold water table is an upper bound: with colder real cold water, the litres are a little high.
 
-Tests: `docker/automations/lib/boiler-usage.test.js` (a known draw, idle loss, noise, element lag,
+Tests: `docker/automations/lib/boiler-usage.test.js` (a known draw, idle loss, noise, element lag and a draw after it,
 old readings, midnight, a start in the middle of the day, the list) and
 `docker/automations/bots/boiler-controller-hot-water-used.test.js` (the status, the meter, the solar
 pump, the Home Assistant sensor).

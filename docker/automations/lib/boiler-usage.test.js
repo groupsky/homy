@@ -141,6 +141,29 @@ describe('boiler hot water used today (#2034)', () => {
     expect(s.drawsToday).toEqual([])
   })
 
+  test('a draw after the element heated with lagging sensors is counted in full', () => {
+    // 30 minutes of heating at 0.04 kWh a minute that the sensors show 5
+    // minutes late, then 20 quiet minutes, then a draw of 1 kWh.
+    const kwhPerK = plan.storedKwh(51, 41, COLD, MODEL) - plan.storedKwh(50, 40, COLD, MODEL)
+    const counter = counterAt(MIDDAY - MIN)
+    let at = MIDDAY
+    const step = (elementKwh, kwh) => {
+      const k = kwh / kwhPerK
+      counter.step({ at, cold: COLD, elementKwh, top: round01(55 + k), bottom: round01(45 + k) })
+      at += MIN
+    }
+    step(0, 0)
+    for (let m = 1; m <= 30; m++) step(0.04, Math.max(0, m - 5) * 0.04)
+    for (let m = 31; m <= 50; m++) step(0, Math.min(30, m - 5) * 0.04)
+    for (let m = 1; m <= 10; m++) step(0, 1.2 - m * 0.1)
+    for (let m = 0; m < 10; m++) step(0, 0.2)
+    const expected = 1 / (1.163 / 1000 * (CONFIG.bathTempC - COLD))
+    const s = counter.status(at, true)
+    expect(s.usedTodayLitres).toBeGreaterThan(expected * 0.9)
+    expect(s.usedTodayLitres).toBeLessThan(expected * 1.1)
+    expect(s.drawsToday).toHaveLength(1)
+  })
+
   test('a draw while the element heats is counted with the element\'s heat', () => {
     // The stored heat falls by 0.1 kWh a minute while the element gives
     // 0.04 kWh: 0.14 kWh a minute left the tank.
@@ -154,6 +177,39 @@ describe('boiler hot water used today (#2034)', () => {
     const s = counter.status(MIDDAY + 15 * MIN, true)
     expect(s.usedTodayLitres).toBeGreaterThan(expected * 0.95)
     expect(s.usedTodayLitres).toBeLessThan(expected * 1.05)
+  })
+
+  test('a steady draw that only slows the element\'s heating is counted', () => {
+    // The element gives 0.04 kWh a minute and both sensors still fall
+    // 0.1 °C a minute for 20 minutes.
+    const kwhPerK = plan.storedKwh(51, 41, COLD, MODEL) - plan.storedKwh(50, 40, COLD, MODEL)
+    const counter = counterAt(MIDDAY - MIN)
+    for (let m = 0; m <= 20; m++) {
+      counter.step({ at: MIDDAY + m * MIN, cold: COLD, elementKwh: m === 0 ? 0 : 0.04, top: round01(55 - m * 0.1), bottom: round01(45 - m * 0.1) })
+    }
+    const expected = 20 * (0.04 + 0.1 * kwhPerK) / (1.163 / 1000 * (CONFIG.bathTempC - COLD))
+    const s = counter.status(MIDDAY + 20 * MIN, true)
+    expect(s.usedTodayLitres).toBeGreaterThan(expected * 0.8)
+    expect(s.usedTodayLitres).toBeLessThan(expected * 1.05)
+  })
+
+  test('a new month of the cold water table at midnight is no draw', () => {
+    const start = Date.parse('2026-02-28T23:50:00+02:00')
+    const counter = counterAt(start - 60 * MIN)
+    for (let m = 0; m < 20; m++) {
+      const at = start + m * MIN
+      counter.step({ at, cold: tank.coldWaterAt(CONFIG.coldWaterByMonth, at, 'Europe/Sofia'), elementKwh: 0, top: 55, bottom: 45 })
+    }
+    const s = counter.status(start + 20 * MIN, true)
+    expect(s.usedTodayLitres).toBe(0)
+    expect(s.drawsToday).toEqual([])
+  })
+
+  test('readings made long after the last step\'s are not counted', () => {
+    const counter = counterAt(MIDDAY - MIN)
+    counter.step({ at: MIDDAY, readAt: MIDDAY - 10 * MIN, cold: COLD, elementKwh: 0, top: 55, bottom: 45 })
+    counter.step({ at: MIDDAY + MIN, readAt: MIDDAY + MIN, cold: COLD, elementKwh: 0, top: 50, bottom: 20 })
+    expect(counter.status(MIDDAY + MIN, true).usedTodayLitres).toBe(0)
   })
 
   test('stale or missing readings give null and no new draw', () => {

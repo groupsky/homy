@@ -1105,9 +1105,9 @@ const config = {
         unit_of_measurement: 'L',
         state_class: 'total_increasing',
         state_topic: `homy/automation/boiler_controller/status`,
-        value_template: '{{ value_json.usedTodayLitres if value_json.usedTodayLitres is number else None }}',
+        value_template: "{{ value_json.get('usedTodayLitres') if value_json.get('usedTodayLitres') is number else None }}",
         json_attributes_topic: `homy/automation/boiler_controller/status`,
-        json_attributes_template: '{{ {"usedSince": value_json.usedSince, "drawsToday": value_json.drawsToday} | tojson }}'
+        json_attributes_template: '{{ {"usedSince": value_json.get("usedSince"), "drawsToday": value_json.get("drawsToday", [])} | tojson }}'
       },
     }),
 

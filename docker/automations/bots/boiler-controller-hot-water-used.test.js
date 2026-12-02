@@ -151,6 +151,37 @@ describe('boiler-controller hot water used today (#2034)', () => {
     expect(back.drawsToday).toEqual([])
   })
 
+  test('readings back between two steps after a gap are not counted', () => {
+    const c = startAt(MIDDAY)
+    c.minutes(5, () => ({ top: 55, bottom: 50 }))
+    c.silence(10.5 * MIN)
+    c.minutes(10, () => ({ top: 50, bottom: 30 }))
+    const s = c.status()
+    expect(s.usedTodayLitres).toBe(0)
+    expect(s.drawsToday).toEqual([])
+  })
+
+  test('the settle time after the solar pump counts from its stop', () => {
+    const c = startAt(MIDDAY)
+    c.minutes(5, () => ({ top: 55, bottom: 50 }))
+    c.deliver(CONFIG.solarCirculationTopic, { state: true })
+    c.minutes(5, () => ({ top: 55, bottom: 60 }))
+    // The pump stops just before a step; the coil then cools for 9 minutes
+    jest.advanceTimersByTime(MIN - 1000)
+    c.deliver(CONFIG.solarCirculationTopic, { state: false })
+    jest.advanceTimersByTime(1000)
+    c.minutes(CONFIG.hotWaterUse.solarSettleMinutes - 1, (m) => ({ top: 55, bottom: 60 - (m + 1) }))
+    c.minutes(20, () => ({ top: 55, bottom: 51 }))
+    expect(c.status().usedTodayLitres).toBe(0)
+  })
+
+  test('the Home Assistant templates take a status without the new fields', () => {
+    const discovery = require(path.resolve(__dirname, '../../../config/automations/ha_discovery.js')).bots
+    const sensor = discovery.boilerHotWaterUsedTodayHaDiscovery.input.params.payload
+    expect(sensor.value_template).toContain("value_json.get('usedTodayLitres')")
+    expect(sensor.json_attributes_template).toContain('value_json.get("drawsToday", [])')
+  })
+
   test('nothing is counted while the solar pump runs and a little after', () => {
     const c = startAt(MIDDAY)
     c.minutes(5, () => ({ top: 55, bottom: 50 }))

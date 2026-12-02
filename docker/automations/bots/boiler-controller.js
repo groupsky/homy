@@ -683,6 +683,7 @@ module.exports = (name, {
     let meterAtLastStep = null // its `tot` at the last step, null when old
     let lastStepAt = null
     let solarSeenAt = null // the last time the solar pump ran
+    const readAt = { top: null, bottom: null } // when the last readings were made
     const tempsFresh = () => !temperatures.isStale() &&
       Number.isFinite(currentState.temperatureTop) && Number.isFinite(currentState.temperatureBottom)
     // The element energy (kWh) since the last step: the meter's counter when
@@ -696,8 +697,9 @@ module.exports = (name, {
       const hours = (now - lastStepAt) / 3600000
       if (meterFresh && before !== null) {
         const kwh = meter.tot - before
-        // A counter that went back or jumped (a meter swap, a bad read) is no energy
-        if (kwh >= 0 && kwh <= 5 * hours) return kwh
+        // A counter that went back or jumped (a meter swap, a bad read) is no
+        // energy. A late reading may bring up to maxMeterAgeMs of energy at once.
+        if (kwh >= 0 && kwh <= 5 * Math.max(hours, maxMeterAgeMs / 3600000)) return kwh
       }
       if (!heaterOn()) return 0
       const atElement = boilerTank.gradualProfile(bottom, top, cold, tankModel)[tankModel.elementLayer]
@@ -715,7 +717,7 @@ module.exports = (name, {
       const fresh = tempsFresh() && !solar
       const kwh = fresh ? elementKwh(now, top, bottom, cold) : null
       if (!fresh) meterAtLastStep = null
-      usage.step({ at: now, top: fresh ? top : null, bottom: fresh ? bottom : null, cold, elementKwh: kwh })
+      usage.step({ at: now, readAt: Math.min(readAt.top, readAt.bottom), top: fresh ? top : null, bottom: fresh ? bottom : null, cold, elementKwh: kwh })
       lastStepAt = fresh ? now : null
     }
     const usageStatus = () => usage.status(Date.now(), tempsFresh())
@@ -812,6 +814,7 @@ module.exports = (name, {
         if (typeof temp === 'number' && !isNaN(temp)) {
           currentState.temperatureTop = temp
           temperatures.seen('top', payload?._tz)
+          readAt.top = readingTime(payload)
           updateHeaterState()
         }
       } catch (err) {
@@ -827,6 +830,7 @@ module.exports = (name, {
         if (typeof temp === 'number' && !isNaN(temp)) {
           currentState.temperatureBottom = temp
           temperatures.seen('bottom', payload?._tz)
+          readAt.bottom = readingTime(payload)
           bottomSeen(temp, readingTime(payload))
           updateHeaterState()
         }
@@ -867,8 +871,10 @@ module.exports = (name, {
     mqtt.subscribe(solarCirculationTopic, (payload) => {
       try {
         const state = typeof payload === 'object' ? payload.state : payload
+        const wasRunning = currentState.solarCirculation
         currentState.solarCirculation = state === 'on' || state === true
-        if (currentState.solarCirculation) solarSeenAt = Date.now()
+        // The settle time after the pump counts from when it stopped
+        if (currentState.solarCirculation || wasRunning) solarSeenAt = Date.now()
         updateHeaterState()
       } catch (err) {
         if (verbose) {

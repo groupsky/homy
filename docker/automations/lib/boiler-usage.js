@@ -21,6 +21,15 @@
 //   of at most maxCreditKwh, which the next draw step pays back first. A
 //   small positive rest that is no draw is dropped, so slow drift never
 //   adds up to a draw.
+// - While the element heats, a draw can only slow the stored heat's rise
+//   or fall. A step then also counts when the stored heat fell at all, it
+//   fell by minStepKwh more than the loss over heatingWindowMinutes, and
+//   the heat out of the step is minStepKwh or more.
+// - The element's heat that the sensors do not show yet (a positive rest
+//   while it heats) is kept as lag, at most maxLagKwh, for lagMinutes after
+//   the element last gave energy. When the sensors show it later (the
+//   stored heat rises with no element energy), the lag takes that rise
+//   first, so it does not become a credit against the next draw.
 //
 // A draw is a run of draw steps; steps up to joinMinutes apart are one
 // draw. Draws of listMinLitres or more are listed, at most maxDraws, the
@@ -39,6 +48,9 @@ const DEFAULTS = {
   standbyW: 40, // the tank's standing loss
   minStepKwh: 0.04, // a draw step: the stored heat fell this much more than the loss
   maxCreditKwh: 0.2, // unexplained heat kept to pay back later draw steps
+  maxLagKwh: 0.5, // element heat the sensors do not show yet
+  lagMinutes: 20, // the lag is forgotten this long after the element's last energy
+  heatingWindowMinutes: 5, // while heating, a draw needs the stored heat to fall over this window
   joinMinutes: 3, // draw steps this close are one draw
   listMinLitres: 10, // the draws listed in drawsToday
   maxDraws: 20,
@@ -72,8 +84,11 @@ const createUsageCounter = (options) => {
   let usedLitres = 0
   let draws = [] // closed draws of listMinLitres or more
   let open = null // the draw going on: { start, end, litres }
-  let last = null // the last counted step: { at, stored }
+  let last = null // the last step with numbers: { at, readAt, top, bottom }
   let credit = 0 // kWh, never above 0
+  let lag = 0 // kWh, never below 0
+  let lagAt = null // the last step with element energy
+  let recent = [] // the counted steps of the last heatingWindowMinutes: { at, readAt, top, bottom }
 
   const closeDraw = () => {
     if (open && open.litres >= o.listMinLitres) draws = [...draws, open].slice(-o.maxDraws)
@@ -93,28 +108,49 @@ const createUsageCounter = (options) => {
 
   const forget = () => {
     last = null
+    recent = []
     credit = 0
+    lag = 0
     closeDraw()
   }
 
   // One step. top, bottom, cold: °C, null when old or missing. elementKwh:
   // the energy the element gave since the last step. A step with a missing
   // number only forgets the last one: the time in between is not counted.
-  const step = ({ at, top, bottom, cold, elementKwh }) => {
+  // readAt: when the older of the two readings was made (default `at`). A
+  // step whose readings are more than maxStepMs newer than the last step's
+  // is not counted either: the change happened in a gap.
+  const step = ({ at, readAt = at, top, bottom, cold, elementKwh }) => {
     rollover(at)
-    if (![at, top, bottom, cold].every(Number.isFinite) || !(o.bathTempC > cold)) return forget()
-    const stored = plan.storedKwh(top, bottom, cold, model)
+    if (![at, readAt, top, bottom, cold].every(Number.isFinite) || !(o.bathTempC > cold)) return forget()
+    // Every stored heat of the step uses this step's cold water, so a new
+    // month of the cold water table is no change of the stored heat.
+    const storedOf = (r) => plan.storedKwh(r.top, r.bottom, cold, model)
+    const stored = storedOf({ top, bottom })
     const previous = last
-    last = { at, stored }
-    if (!previous || at <= previous.at || at - previous.at > o.maxStepMs || !Number.isFinite(elementKwh) || elementKwh < 0) {
+    last = { at, readAt, top, bottom }
+    if (!previous || at <= previous.at || at - previous.at > o.maxStepMs || readAt - previous.readAt > o.maxStepMs ||
+      !Number.isFinite(elementKwh) || elementKwh < 0) {
       credit = 0
+      lag = 0
+      recent = []
       closeDraw()
+      recent.push(last)
       return
     }
+    recent = [...recent.filter((r) => at - r.at <= o.heatingWindowMinutes * MIN), last]
+    if (elementKwh > 0) lagAt = at
+    if (lagAt === null || at - lagAt > o.lagMinutes * MIN) lag = 0
     const lossKwh = o.standbyW / 1000 * (at - previous.at) / 3600000 // kW x hours
-    const fell = previous.stored - stored - lossKwh // stored heat lost to more than the loss
+    const fell = storedOf(previous) - stored - lossKwh // stored heat lost to more than the loss
     const balance = credit + elementKwh + fell
-    if (credit + fell >= o.minStepKwh) {
+    // While the element heats, a draw may only slow the rise or the fall of
+    // the stored heat: then the stored heat must have fallen over the
+    // window too, so that noise and lag are no draw.
+    const first = recent[0]
+    const windowFell = storedOf(first) - stored - o.standbyW / 1000 * (at - first.at) / 3600000
+    const heatingDraw = elementKwh > 0 && fell > 0 && windowFell >= o.minStepKwh && balance >= o.minStepKwh
+    if (credit + fell >= o.minStepKwh || heatingDraw) {
       const litres = balance / (KWH_PER_L_K * (o.bathTempC - cold))
       usedLitres += litres
       if (open && previous.at - open.end <= o.joinMinutes * MIN) {
@@ -127,7 +163,14 @@ const createUsageCounter = (options) => {
       credit = 0
       return
     }
-    credit = Math.max(Math.min(balance, 0), -o.maxCreditKwh)
+    if (balance > 0) {
+      lag = Math.min(lag + Math.min(balance, elementKwh), o.maxLagKwh)
+      credit = 0
+    } else {
+      const shown = Math.min(lag, -balance)
+      lag -= shown
+      credit = Math.max(balance + shown, -o.maxCreditKwh)
+    }
     if (open && at - open.end > o.joinMinutes * MIN) closeDraw()
   }
 
