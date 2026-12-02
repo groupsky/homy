@@ -85,7 +85,11 @@ const DEFAULTS = {
   // How far a meter power-on/off edge may sit outside the rest window and still
   // bound it. The meter and car share the same server clock but the handshake /
   // end-taper misaligns edges by a few minutes (spec §0.1: aligned within ~5-9 min).
-  meterMatchToleranceMs: 900000
+  meterMatchToleranceMs: 900000,
+  // An unconfirmed meter endpoint (no OFF edge yet) is only trusted when its
+  // reading is at most this old at the rest close. Otherwise the meter may have
+  // stopped reporting long before, and the charge would look far too short.
+  meterEndpointMaxAgeMs: 900000
 }
 
 // Straight-line distance in metres between two {lat, lon} points.
@@ -576,6 +580,7 @@ module.exports = function createIoniqSessions (name, userConfig = {}) {
           ? { type: 'off', ts: ms.belowSince, act: ms.belowAct }
           : { type: 'off', ts: ms.lastTs, act: ms.lastAct }
         if (!isFiniteNum(pending.ts) || pending.ts <= onEdge.ts || pending.ts > endTs + tol) return null
+        if (pending.ts < endTs - config.meterEndpointMaxAgeMs) return null
         return { onEdge, offEdge: pending }
       }
 

@@ -483,14 +483,34 @@ describe('ioniq-sessions bot', () => {
 
       it('links the charge to the meter when the meter still shows load at the rest close', () => {
         parkAndSleep()
-        const lastAct = 1000 + 11.75 * (END - 600000 - ON) / (END - ON)
-        meter(END - 30000, 1230, lastAct + 0.01) // last reading with load
+        const lastAct = 1000 + 11.75 * (END - 30000 - ON) / (END - ON) // monotonic with the loop readings
+        meter(END - 30000, 1230, lastAct) // last reading with load
         bms(END + 60000, { ignition: 1, speed_kph: 10, soc: 80, cum_out_kwh: 104, cum_in_kwh: 30.6, cum_chg_ah: 128 })
 
         const c = published(CHARGE)[0]
         expect(c.bounds).toBe('meter')
         expect(c.duration_sec).toBe((END - 30000 - ON) / 1000)
-        expect(c.ac_energy_kwh).toBeCloseTo(lastAct + 0.01 - 1000, 5)
+        expect(c.ac_energy_kwh).toBeCloseTo(lastAct - 1000, 5)
+      })
+
+      it('stays unbounded when the meter stopped reporting long before the rest close', () => {
+        bms(0, { ignition: 1, speed_kph: 40, soc: 40, cum_out_kwh: 100, cum_in_kwh: 20, cum_chg_ah: 100 })
+        bms(60000, { ignition: 1, speed_kph: 40, soc: 40, cum_out_kwh: 102, cum_in_kwh: 20, cum_chg_ah: 100 })
+        bms(120000, { ignition: 1, speed_kph: 40, soc: 40, cum_out_kwh: 104, cum_in_kwh: 20, cum_chg_ah: 100 })
+        vmcu(122000, { gear: 'P', speed_kph: 0 })
+        off(122000)
+        conn(123000, 1)
+        bms(150000, { ignition: 0, speed_kph: 0, soc: 40, cum_out_kwh: 104, cum_in_kwh: 20, cum_chg_ah: 100 })
+        // meter reports for one minute, then goes silent (outage)
+        meter(ON, 1230, 1000)
+        meter(ON + 60000, 1230, 1000.02)
+        bms(END - 60000, { ignition: 1, speed_kph: 0, soc: 80, cum_out_kwh: 104, cum_in_kwh: 30.6, cum_chg_ah: 128 })
+        bms(END + 60000, { ignition: 1, speed_kph: 10, soc: 80, cum_out_kwh: 104, cum_in_kwh: 30.6, cum_chg_ah: 128 })
+
+        const c = published(CHARGE)[0]
+        expect(c.bounds).toBe('unbounded')
+        expect(c.duration_is_charge).toBe(false)
+        expect(c.power_avg_kw).toBeNull()
       })
 
       it('does not reuse the meter charge for the next rest', () => {
