@@ -11,13 +11,18 @@ function splitTopics(value) {
 
 /**
  * Returns the bridges this process runs, as
- * [{clientId, topics, converter, tags}].
+ * [{clientId, topics, converter, tags, skipRetained}].
  *
- * INSTANCES (a JSON array of {clientId, topic, converter?, tags?}) runs several
+ * INSTANCES (a JSON array of {clientId, topic, converter?, tags?, skipRetained?}) runs several
  * bridges in one Node process, so one container replaces several that differ
  * only in topic, converter and tags. Each bridge keeps its own MQTT client and
  * InfluxDB write API. Without INSTANCES there is one bridge built from TOPIC,
  * CONVERTER, MQTT_CLIENT_ID and TAGS, exactly as before.
+ *
+ * `skipRetained: true` makes a bridge ignore retained messages: the copy the
+ * broker replays on every (re)subscribe. For retained state topics that copy is
+ * a value already written when it was published, so writing it again would put
+ * a false "change" at each restart. Off by default.
  */
 function parseInstances(env) {
     if (!env.INSTANCES) {
@@ -26,6 +31,7 @@ function parseInstances(env) {
             topics: splitTopics(env.TOPIC),
             converter: env.CONVERTER,
             tags: env.TAGS ? JSON.parse(env.TAGS) : {},
+            skipRetained: false,
         }]
     }
 
@@ -49,7 +55,7 @@ function parseInstances(env) {
         if (topics.length === 0) {
             throw new Error(`INSTANCES[${i}] (${clientId}) needs a topic`)
         }
-        return {clientId, topics, converter: item.converter, tags: item.tags || {}}
+        return {clientId, topics, converter: item.converter, tags: item.tags || {}, skipRetained: item.skipRetained === true}
     })
 }
 

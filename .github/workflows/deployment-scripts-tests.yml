@@ -99,6 +99,11 @@ jobs:
           cd scripts/tests
           ./bats-core/bin/bats master-base-ref.bats
 
+      - name: Run CI image digests tests
+        run: |
+          cd scripts/tests
+          ./bats-core/bin/bats image-digests.bats
+
       - name: Test Summary
         if: always()
         run: |
