@@ -22,6 +22,7 @@ describe('boiler-controller lastCommand (#1975)', () => {
     }
     require('./boiler-controller')('test', {
       temperatureTopTopic: 'temp/top',
+      temperatureBottomTopic: 'temp/bottom',
       boilerRelayTopic: 'relay/boiler',
       controlModeTopic: 'control/mode/set',
       hotWaterLimit: 55,
@@ -30,6 +31,7 @@ describe('boiler-controller lastCommand (#1975)', () => {
   }
   const command = (payload) => subscriptions['control/mode/set'](payload)
   const top = (state) => subscriptions['temp/top']({ state, _tz: Date.now() })
+  const bottom = (state) => subscriptions['temp/bottom']({ state, _tz: Date.now() })
   const statuses = () => published.filter((m) => m.topic === STATUS).map((m) => m.payload)
   const lastStatus = () => statuses().at(-1)
   const lastRelay = () => published.filter((m) => m.topic === 'relay/boiler').at(-1).payload
@@ -89,13 +91,14 @@ describe('boiler-controller lastCommand (#1975)', () => {
     test('is applied under the limit and heats', () => {
       start()
       top(59.9)
+      bottom(40)
       const from = statuses().length
       command('boost')
 
       expect(persistedCache.controlMode).toBe('boost')
       expect(lastRelay()).toMatchObject({ state: true, reason: 'manual_boost' })
       expect(resultsSince(from)).toEqual([
-        { mode: 'boost', result: 'applied', reason: 'ok', top: 59.9, bottom: null, limit: 60, bottomTarget: 50, at: NOW }
+        { mode: 'boost', result: 'applied', reason: 'ok', top: 59.9, bottom: 40, limit: 60, bottomTarget: 50, at: NOW }
       ])
       expect(lastStatus()).toMatchObject({ mode: 'boost', manualOverrideExpires: NOW + 2 * HOUR })
     })
@@ -111,7 +114,9 @@ describe('boiler-controller lastCommand (#1975)', () => {
     test('the result stays when the boost ends at the limit later', () => {
       start()
       top(50)
+      bottom(40)
       command('boost')
+      expect(lastRelay()).toMatchObject({ state: true, reason: 'manual_boost' })
       jest.advanceTimersByTime(60 * 1000)
       top(60)
 
@@ -123,7 +128,7 @@ describe('boiler-controller lastCommand (#1975)', () => {
   describe('manual_on', () => {
     test('at the limit is applied, with reason top_at_limit; the element stays off', () => {
       start()
-      top(60.1)
+      top(55.1)
       const from = statuses().length
       command('manual_on')
 
@@ -131,7 +136,7 @@ describe('boiler-controller lastCommand (#1975)', () => {
       expect(lastRelay()).toMatchObject({ state: false })
       expect(lastRelay().reason).toMatch(/^manual_on_limit_reached/)
       expect(resultsSince(from)).toEqual([
-        { mode: 'manual_on', result: 'applied', reason: 'top_at_limit', top: 60.1, bottom: null, limit: 60, bottomTarget: 50, at: NOW }
+        { mode: 'manual_on', result: 'applied', reason: 'top_at_limit', top: 55.1, bottom: null, limit: 55, bottomTarget: 50, at: NOW }
       ])
     })
 
@@ -141,7 +146,7 @@ describe('boiler-controller lastCommand (#1975)', () => {
       command({ mode: 'manual_on', duration: HOUR })
 
       expect(lastRelay()).toMatchObject({ state: true })
-      expect(lastStatus().lastCommand).toEqual({ mode: 'manual_on', result: 'applied', reason: 'ok', top: 43, bottom: null, limit: 60, bottomTarget: 50, at: NOW })
+      expect(lastStatus().lastCommand).toEqual({ mode: 'manual_on', result: 'applied', reason: 'ok', top: 43, bottom: null, limit: 55, bottomTarget: 50, at: NOW })
     })
   })
 
@@ -151,7 +156,19 @@ describe('boiler-controller lastCommand (#1975)', () => {
     command(mode)
 
     expect(persistedCache.controlMode).toBe(mode)
-    expect(lastStatus().lastCommand).toEqual({ mode, result: 'applied', reason: 'ok', top: 60, bottom: null, limit: 60, bottomTarget: 50, at: NOW })
+    // limit: hotWaterLimit, the top limit of the modes other than boost and manual_on
+    expect(lastStatus().lastCommand).toEqual({ mode, result: 'applied', reason: 'ok', top: 60, bottom: null, limit: 55, bottomTarget: 50, at: NOW })
+  })
+
+  test('the limit of each mode comes from its own setting', () => {
+    start(undefined, { hotWaterLimit: 52, manualOnTopLimit: 53, boostTopLimit: 58 })
+    top(40)
+    command('automatic')
+    expect(lastStatus().lastCommand).toMatchObject({ mode: 'automatic', limit: 52 })
+    command('manual_on')
+    expect(lastStatus().lastCommand).toMatchObject({ mode: 'manual_on', limit: 53 })
+    command('boost')
+    expect(lastStatus().lastCommand).toMatchObject({ mode: 'boost', limit: 58 })
   })
 
   test('vacation_until with a valid time is applied', () => {
@@ -177,7 +194,7 @@ describe('boiler-controller lastCommand (#1975)', () => {
     expect(statuses().length).toBe(from + 1)
     expect(lastStatus()).toMatchObject({
       mode: 'manual_off',
-      lastCommand: { mode: 'vacation_until', result: 'refused', reason: 'invalid_until', top: 50, bottom: null, limit: 60, bottomTarget: 50, at: NOW }
+      lastCommand: { mode: 'vacation_until', result: 'refused', reason: 'invalid_until', top: 50, bottom: null, limit: 55, bottomTarget: 50, at: NOW }
     })
   })
 
@@ -197,7 +214,7 @@ describe('boiler-controller lastCommand (#1975)', () => {
     expect(lastStatus()).toEqual({
       mode: 'automatic',
       manualOverrideExpires: null,
-      lastCommand: { mode, result: 'refused', reason: 'unknown_mode', top: 50, bottom: null, limit: 60, bottomTarget: 50, at: NOW }
+      lastCommand: { mode, result: 'refused', reason: 'unknown_mode', top: 50, bottom: null, limit: 55, bottomTarget: 50, at: NOW }
     })
   })
 
