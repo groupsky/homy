@@ -15,7 +15,7 @@ describe('shutdown', () => {
 
   const newWriteApi = () =>
     createWriteApi({influx: new InfluxDB({url, token: 't'}), org: '', bucket: 'db/autogen', tags: {}})
-  const point = () => new Point('m').floatField('v', 1).timestamp(1000)
+  const point = (name = 'm') => new Point(name).floatField('v', 1).timestamp(1000)
 
   beforeAll(async () => {
     const msw = await import('msw')
@@ -131,11 +131,62 @@ describe('shutdown', () => {
     expect(exit).toHaveBeenCalledWith(0)
   })
 
+  it('waits for every write when one fails and is retried', async () => {
+    let release
+    const gate = new Promise((resolve) => { release = resolve })
+    gates.push(release)
+    let bAttempts = 0
+    server.use(http.post(`${url}/api/v2/write`, async ({request}) => {
+      const body = await request.text()
+      bodies.push(body)
+      // The big first batch is the only one sent gzipped.
+      if (request.headers.get('content-encoding') === 'gzip') {
+        await gate
+        return new HttpResponse(null, {status: 204})
+      }
+      bAttempts += 1
+      return new HttpResponse(null, {status: bAttempts === 1 ? 503 : 204})
+    }))
+    const writeApi = newWriteApi()
+    // A full batch (1000 points) is sent at once and stays in
+    // flight behind the gate; the second point waits in the memory batch.
+    writeApi.writePoints(Array.from({length: 1000}, (_, i) => point('slowa').tag('n', String(i))))
+    for (let i = 0; i < 40 && bodies.length === 0; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 50))
+    }
+    expect(bodies).toHaveLength(1)
+    writeApi.writePoints([point('fastb')])
+    const exit = jest.fn()
+    const stopping = createShutdown({writeApis: [writeApi], exit, log: () => {}})('SIGTERM')
+    await new Promise((resolve) => setTimeout(resolve, 400))
+    expect(bAttempts).toBe(2)
+    expect(exit).not.toHaveBeenCalled()
+
+    release()
+    await stopping
+    expect(exit).toHaveBeenCalledWith(0)
+  })
+
+  it('keeps retrying after two failures in a row', async () => {
+    statuses = [503, 503, 204]
+    const writeApi = newWriteApi()
+    writeApi.writePoints([point()])
+
+    const exit = jest.fn()
+    await createShutdown({writeApis: [writeApi], exit, log: () => {}})('SIGTERM')
+
+    expect(bodies).toHaveLength(3)
+    expect(bodies[2]).toContain('m v=1')
+    expect(exit).toHaveBeenCalledWith(0)
+  })
+
   it('does not wait longer than the timeout for a stuck InfluxDB', async () => {
     let release
     const gate = new Promise((resolve) => { release = resolve })
     gates.push(release)
+    let reached = 0
     server.use(http.post(`${url}/api/v2/write`, async () => {
+      reached += 1
       await gate
       return new HttpResponse(null, {status: 204})
     }))
@@ -143,10 +194,16 @@ describe('shutdown', () => {
     writeApi.writePoints([point()])
 
     const exit = jest.fn()
+    const log = jest.fn()
     const start = Date.now()
-    await createShutdown({writeApis: [writeApi], exit, log: () => {}, msTimeout: 300})('SIGTERM')
+    await createShutdown({writeApis: [writeApi], exit, log, msTimeout: 300})('SIGTERM')
+    const took = Date.now() - start
 
-    expect(Date.now() - start).toBeLessThan(2000)
+    // The request reached the blocked handler and the exit came from the deadline.
+    expect(reached).toBe(1)
+    expect(took).toBeGreaterThanOrEqual(290)
+    expect(took).toBeLessThan(2000)
+    expect(log).toHaveBeenCalledWith(expect.stringContaining('took more than 300 ms'))
     expect(exit).toHaveBeenCalledWith(1)
   })
 })

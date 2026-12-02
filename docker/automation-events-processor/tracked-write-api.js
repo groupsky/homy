@@ -6,6 +6,7 @@
 const {HttpError} = require('@influxdata/influxdb-client')
 
 const MAX_RETRIES = 5
+const RECHECK_MS = 50
 
 // Tells whether the client keeps the lines of a failed write for a retry. It
 // repeats the client's own rule: no retry when the client is closed, when the
@@ -25,8 +26,6 @@ module.exports = ({influx, org, bucket, tags}) => {
   let published = 0
   let delivered = 0
   let lost = 0
-  let closing = false
-  let failedWhileClosing = false
   let wake = null
   const pending = () => published - delivered - lost
   const notify = () => { if (wake) wake() }
@@ -39,7 +38,6 @@ module.exports = ({influx, org, bucket, tags}) => {
       // Called before the client decides about a retry. A line that will not
       // be retried is lost; the client never reports it again.
       if (outcome(error, attempt, writeApi.closed) === 'lost') lost += lines.length
-      if (closing) failedWhileClosing = true
       notify()
     },
     writeRetrySkipped: ({lines}) => { lost += lines.length; notify() },
@@ -58,24 +56,27 @@ module.exports = ({influx, org, bucket, tags}) => {
   const flushAll = () => writeApi.flush(true).catch(() => {})
 
   // Sends the points still in the client's memory batch, including the ones
-  // waiting for a retry, and waits for the writes in flight. Rejects when a
+  // waiting for a retry, and waits for the writes in flight. It keeps sending
+  // and waiting until every point is written or lost: one failed write does not
+  // end the wait for the others. The caller's deadline ends it. Rejects when a
   // point was not delivered.
   const close = async () => {
-    closing = true
     // Points lost before the stop do not fail it; the ones lost now do.
     const lostBefore = lost
-    await flushAll()
-    // A write that started earlier can still be in flight: wait for its result.
-    while (pending() > 0 && !failedWhileClosing) {
-      await new Promise((resolve) => { wake = resolve })
-      wake = null
-    }
-    if (pending() > 0) {
-      // The write in flight failed: try its points once more.
+    while (pending() > 0) {
       await flushAll()
+      if (pending() > 0) {
+        // Writes are still in flight, or a failed one waits for the next
+        // flush: wake on the next result, or look again soon.
+        await new Promise((resolve) => {
+          const timer = setTimeout(resolve, RECHECK_MS)
+          wake = () => { clearTimeout(timer); resolve() }
+        })
+        wake = null
+      }
     }
-    if (pending() > 0 || lost > lostBefore) {
-      throw new Error(`${pending() + lost - lostBefore} points were not written to InfluxDB`)
+    if (lost > lostBefore) {
+      throw new Error(`${lost - lostBefore} points were not written to InfluxDB`)
     }
     await writeApi.close()
   }

@@ -16,6 +16,6 @@
   "devDependencies": {
     "jest": "^30.5.2",
     "mqtt-packet": "^9.0.2",
-    "msw": "^3.0.8"
+    "msw": "^2.15.0"
   }
 }
