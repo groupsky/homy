@@ -6,6 +6,7 @@ const {InfluxDB} = require('@influxdata/influxdb-client')
 
 const {parseInstances} = require('./instances')
 const createShutdown = require('./shutdown')
+const createWriteApi = require('./tracked-write-api')
 
 const mqttUrl = process.env.BROKER
 // One or more bridges, each with its own topics, converter and tags. TOPIC may
@@ -79,9 +80,7 @@ const bridges = []
 function startBridge({clientId, topics, converter, tags, skipRetained}) {
     const log = `[${clientId}]`
     const forcedConverterFn = converter ? resolveConverter(converter) : null
-    const writeApi = influx.getWriteApi(influxOrg, influxBucket, 'ms', {
-        defaultTags: tags
-    })
+    const writeApi = createWriteApi({influx, org: influxOrg, bucket: influxBucket, tags})
     // mqtt 5.16+ stops reconnecting after a refused login unless this is set.
     const client = mqtt.connect(mqttUrl, {clientId, reconnectOnConnackError: true})
     bridges.push({client, writeApi})
@@ -89,7 +88,10 @@ function startBridge({clientId, topics, converter, tags, skipRetained}) {
     client.on('connect', function () {
         console.log(log, 'connected to', mqttUrl)
         client.subscribe(topics, function (err) {
+            // Closing MQTT during a pending subscribe also ends here: that is
+            // the stop in progress, which must not cut the flush.
             if (err) {
+                if (stopping) return
                 console.log(log, 'Failure subscribing to topic', err)
                 process.exit(1)
             }

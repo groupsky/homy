@@ -5,6 +5,7 @@ const mqtt = require('mqtt')
 const {InfluxDB} = require('@influxdata/influxdb-client')
 const {processAutomationDecisionEvent} = require('./processor')
 const createShutdown = require('./shutdown')
+const createWriteApi = require('./tracked-write-api')
 
 // Utility function to read Docker secrets or environment variables
 function loadSecret(name) {
@@ -65,10 +66,12 @@ const client = mqtt.connect(mqttUrl, {
     reconnectOnConnackError: true
 })
 
-const writeApi = new InfluxDB({url: influxUrl, token: influxToken})
-    .getWriteApi(influxOrg, influxBucket, 'ms', {
-        defaultTags: tags
-    })
+const writeApi = createWriteApi({
+    influx: new InfluxDB({url: influxUrl, token: influxToken}),
+    org: influxOrg,
+    bucket: influxBucket,
+    tags,
+})
 
 
 // Set once a stop signal arrives, so closing the MQTT connection is not taken
@@ -79,7 +82,10 @@ let stopping = false
 client.on('connect', function () {
     console.log('Connected to MQTT broker:', mqttUrl)
     client.subscribe(topic, function (err) {
+        // Closing MQTT during a pending subscribe also ends here: that is the
+        // stop in progress, which must not cut the flush.
         if (err) {
+            if (stopping) return
             console.error('Failed to subscribe to topic:', topic, err)
             process.exit(1)
         }
