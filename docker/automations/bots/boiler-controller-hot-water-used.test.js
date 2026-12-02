@@ -151,7 +151,7 @@ describe('boiler-controller hot water used today (#2034)', () => {
     expect(back.drawsToday).toEqual([])
   })
 
-  test('readings back between two steps after a gap are not counted', () => {
+  test('readings back after a gap with a stale step are not counted', () => {
     const c = startAt(MIDDAY)
     c.minutes(5, () => ({ top: 55, bottom: 50 }))
     c.silence(10.5 * MIN)
@@ -166,16 +166,30 @@ describe('boiler-controller hot water used today (#2034)', () => {
     c.minutes(5, () => ({ top: 55, bottom: 50 }))
     c.deliver(CONFIG.solarCirculationTopic, { state: true })
     c.minutes(5, () => ({ top: 55, bottom: 60 }))
-    // The pump stops just before a step; the coil then cools for 9 minutes
+    // The pump stops just before a step, then the coil cools 1 °C a minute
     jest.advanceTimersByTime(MIN - 1000)
     c.deliver(CONFIG.solarCirculationTopic, { state: false })
     jest.advanceTimersByTime(1000)
-    c.minutes(CONFIG.hotWaterUse.solarSettleMinutes - 1, (m) => ({ top: 55, bottom: 60 - (m + 1) }))
-    c.minutes(20, () => ({ top: 55, bottom: 51 }))
+    c.minutes(CONFIG.hotWaterUse.solarSettleMinutes, (m) => ({ top: 55, bottom: 60 - (m + 1) }))
+    c.minutes(20, () => ({ top: 55, bottom: 50 }))
     expect(c.status().usedTodayLitres).toBe(0)
   })
 
-  test('the Home Assistant templates take a status without the new fields', () => {
+  test('a reading made in the settle time is no baseline after it', () => {
+    const c = startAt(MIDDAY)
+    c.minutes(5, () => ({ top: 55, bottom: 50 }))
+    c.deliver(CONFIG.solarCirculationTopic, { state: true })
+    c.minutes(3, () => ({ top: 55, bottom: 60 }))
+    c.deliver(CONFIG.solarCirculationTopic, { state: false })
+    // The last reading in the settle time is still warm from the coil; the
+    // next one, a few minutes after the settle time, is cooler
+    c.minutes(CONFIG.hotWaterUse.solarSettleMinutes - 2, () => ({ top: 55, bottom: 54 }))
+    jest.advanceTimersByTime(4 * MIN)
+    c.minutes(20, () => ({ top: 55, bottom: 50 }))
+    expect(c.status().usedTodayLitres).toBe(0)
+  })
+
+  test('the Home Assistant templates read the new fields with get(), so an older status gives none', () => {
     const discovery = require(path.resolve(__dirname, '../../../config/automations/ha_discovery.js')).bots
     const sensor = discovery.boilerHotWaterUsedTodayHaDiscovery.input.params.payload
     expect(sensor.value_template).toContain("value_json.get('usedTodayLitres')")

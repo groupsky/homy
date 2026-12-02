@@ -186,8 +186,9 @@ module.exports = {
         standbyW: 40, // the tank's standing loss (30-50 W measured)
         minStepKwh: 0.04, // a minute counts as a draw when the stored heat fell this much more than the loss (about 1 L)
         maxCreditKwh: 0.2, // heat that shows up with no source pays back later draws, at most this much
-        maxLagKwh: 0.5, // element heat the sensors do not show yet; it takes their later rise first
+        maxLagKwh: 1, // element heat the sensors can be late to show; it takes their later rise first, more is a draw
         lagMinutes: 20, // the lag is forgotten this long after the element stops
+        heatingWindowMinutes: 5, // while heating, a draw needs the stored heat to fall over this window
         joinMinutes: 3, // draw minutes this close are one draw
         listMinLitres: 10, // drawsToday lists the draws of this many litres or more
         maxDraws: 20,

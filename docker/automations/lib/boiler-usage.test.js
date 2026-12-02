@@ -205,11 +205,43 @@ describe('boiler hot water used today (#2034)', () => {
     expect(s.drawsToday).toEqual([])
   })
 
-  test('readings made long after the last step\'s are not counted', () => {
+  test('a reading made long after the same reading of the last step is not counted', () => {
+    // The top keeps coming; the bottom comes back after 12 minutes, colder
     const counter = counterAt(MIDDAY - MIN)
-    counter.step({ at: MIDDAY, readAt: MIDDAY - 10 * MIN, cold: COLD, elementKwh: 0, top: 55, bottom: 45 })
-    counter.step({ at: MIDDAY + MIN, readAt: MIDDAY + MIN, cold: COLD, elementKwh: 0, top: 50, bottom: 20 })
+    counter.step({ at: MIDDAY, readAt: [MIDDAY, MIDDAY - 11 * MIN], cold: COLD, elementKwh: 0, top: 55, bottom: 45 })
+    counter.step({ at: MIDDAY + MIN, readAt: [MIDDAY + MIN, MIDDAY + MIN], cold: COLD, elementKwh: 0, top: 55, bottom: 40 })
     expect(counter.status(MIDDAY + MIN, true).usedTodayLitres).toBe(0)
+  })
+
+  test('heat the element gave that the sensors never show, beyond the lag, is a draw', () => {
+    // An hour of 0.05 kWh a minute from the element; the stored heat rises
+    // by only 0.18 kWh over the hour.
+    const kwhPerK = plan.storedKwh(51, 41, COLD, MODEL) - plan.storedKwh(50, 40, COLD, MODEL)
+    const counter = counterAt(MIDDAY - MIN)
+    for (let m = 0; m <= 60; m++) {
+      const k = m * 0.003 / kwhPerK
+      counter.step({ at: MIDDAY + m * MIN, cold: COLD, elementKwh: m === 0 ? 0 : 0.05, top: 50 + k, bottom: 40 + k })
+    }
+    const balance = 60 * 0.05 - 0.18 - 60 * CONFIG.hotWaterUse.standbyW / 1000 / 60
+    const litresOfKwh = (kwh) => kwh / (1.163 / 1000 * (CONFIG.bathTempC - COLD))
+    const s = counter.status(MIDDAY + 60 * MIN, true)
+    // All of it but the lag the sensors may hide
+    expect(s.usedTodayLitres).toBeGreaterThan(litresOfKwh(balance - CONFIG.hotWaterUse.maxLagKwh) * 0.95)
+    expect(s.usedTodayLitres).toBeLessThan(litresOfKwh(balance) * 1.05)
+  })
+
+  test('a draw just before midnight stays in the old day', () => {
+    const start = Date.parse('2026-11-02T23:58:00+02:00')
+    const counter = counterAt(MIDDAY)
+    const kwhPerK = plan.storedKwh(51, 41, COLD, MODEL) - plan.storedKwh(50, 40, COLD, MODEL)
+    // 0.4 kWh a minute from 23:58 to 00:01
+    for (let m = 0; m <= 3; m++) {
+      const k = m * 0.4 / kwhPerK
+      counter.step({ at: start + m * MIN, cold: COLD, elementKwh: 0, top: 55 - k, bottom: 45 - k })
+    }
+    const s = counter.status(start + 3 * MIN, true)
+    expect(s.usedSince).toBe(new Date('2026-11-03T00:00:00+02:00').toISOString())
+    for (const d of s.drawsToday) expect(Date.parse(d.start)).toBeGreaterThanOrEqual(Date.parse(s.usedSince))
   })
 
   test('stale or missing readings give null and no new draw', () => {

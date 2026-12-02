@@ -680,7 +680,7 @@ module.exports = (name, {
       model: tankModel
     })
     let meter = null // the last meter reading: { tot, at }
-    let meterAtLastStep = null // its `tot` at the last step, null when old
+    let meterAtLastStep = null // the meter reading at the last step, null when old
     let lastStepAt = null
     let solarSeenAt = null // the last time the solar pump ran
     const readAt = { top: null, bottom: null } // when the last readings were made
@@ -692,14 +692,15 @@ module.exports = (name, {
     const elementKwh = (now, top, bottom, cold) => {
       const meterFresh = meter !== null && now - meter.at <= maxMeterAgeMs
       const before = meterAtLastStep
-      meterAtLastStep = meterFresh ? meter.tot : null
+      meterAtLastStep = meterFresh ? meter : null
       if (lastStepAt === null) return 0
       const hours = (now - lastStepAt) / 3600000
       if (meterFresh && before !== null) {
-        const kwh = meter.tot - before
+        const kwh = meter.tot - before.tot
         // A counter that went back or jumped (a meter swap, a bad read) is no
-        // energy. A late reading may bring up to maxMeterAgeMs of energy at once.
-        if (kwh >= 0 && kwh <= 5 * Math.max(hours, maxMeterAgeMs / 3600000)) return kwh
+        // energy: at most 5 kW over the time between the two meter readings.
+        // A late reading brings its energy in the step it arrives.
+        if (kwh >= 0 && kwh <= 5 * Math.max(meter.at - before.at, 60 * 1000) / 3600000) return kwh
       }
       if (!heaterOn()) return 0
       const atElement = boilerTank.gradualProfile(bottom, top, cold, tankModel)[tankModel.elementLayer]
@@ -713,11 +714,13 @@ module.exports = (name, {
       const cold = boilerTank.coldWaterAt(coldWaterByMonth, now, timeZone)
       // While the solar pump runs and a little after, the bottom sensor
       // reads the solar coil: those steps are not counted.
-      const solar = solarSeenAt !== null && now - solarSeenAt < solarSettleMinutes * 60 * 1000
+      // A reading made before the settle time ended is no baseline either.
+      const settledAt = solarSeenAt === null ? -Infinity : solarSeenAt + solarSettleMinutes * 60 * 1000
+      const solar = now < settledAt || Math.min(readAt.top, readAt.bottom) < settledAt
       const fresh = tempsFresh() && !solar
       const kwh = fresh ? elementKwh(now, top, bottom, cold) : null
       if (!fresh) meterAtLastStep = null
-      usage.step({ at: now, readAt: Math.min(readAt.top, readAt.bottom), top: fresh ? top : null, bottom: fresh ? bottom : null, cold, elementKwh: kwh })
+      usage.step({ at: now, readAt: [readAt.top, readAt.bottom], top: fresh ? top : null, bottom: fresh ? bottom : null, cold, elementKwh: kwh })
       lastStepAt = fresh ? now : null
     }
     const usageStatus = () => usage.status(Date.now(), tempsFresh())

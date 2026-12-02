@@ -421,23 +421,27 @@ litres of 40 °C = heat out ÷ (1.163 Wh per litre per K × (40 − cold water �
   element is on, and nothing while it is off.
 - **Standing loss:** `standbyW` (40 W; 30–50 W measured).
 - **Noise floor:** a step is a draw only when the stored heat fell by more than the standing loss plus
-  `minStepKwh` (0.04 kWh, about 1.2 L of 40 °C water in winter). Then all its heat out counts, the
-  element's part too. So sensor noise, and heat the element gave that the sensors do not show yet,
+  `minStepKwh` (0.04 kWh, about 1.2 L of 40 °C water in winter). While the element heats, a step is
+  also a draw when the stored heat fell at all, fell by `minStepKwh` more than the loss over the last
+  `heatingWindowMinutes` (5), and its heat out is `minStepKwh` or more. Then all its heat out counts,
+  the element's part too. So sensor noise, and heat the element gave that the sensors do not show yet,
   are no draw. Heat that shows up with no source (the sensors catching up with the element, a reading
   back up after a dip) is kept as a credit, at most `maxCreditKwh` (0.2 kWh), and the next draw step
   pays it back first. A small rest that is no draw is dropped, so slow drift never adds up to a draw.
 - **Sensor lag of the element:** the element's heat that the sensors do not show yet is kept as lag
-  (at most `maxLagKwh`, 0.5 kWh, for `lagMinutes`, 20 min, after the element stops). When the sensors
-  show it later, the lag takes that rise first, so it is no credit against the next draw.
+  (at most `maxLagKwh`, 1 kWh, for `lagMinutes`, 20 min, after the element stops). When the sensors
+  show it later, the lag takes that rise first, so it is no credit against the next draw. Unseen heat
+  beyond `maxLagKwh` left the tank: it counts as a draw (a draw while the stored heat still rises).
 - **Draws:** a run of draw steps; steps up to `joinMinutes` (3) apart are one draw. Draws of
   `listMinLitres` (10 L) or more are listed, at most `maxDraws` (20), the newest last. Small draws
   (hand washing) count in the total only.
 - **Not counted:** steps while the solar pump runs and `solarSettleMinutes` (10) after it, because
   the bottom sensor then reads the solar coil; steps with old (see [Old input](#old-input)) or missing
-  readings; a step more than 5 minutes after the last one. The time in such a gap is lost: the count
-  goes on from the next good step.
+  readings; a step more than 5 minutes after the last one, or with a reading made more than 5 minutes
+  after the same reading of the last step; a reading made before the solar settle time ended. The
+  time in such a gap is lost: the count goes on from the next good step.
 - **Midnight and restart:** the count starts again at local midnight on the `timeZone` wall clock
-  (also on the days the clock changes). It is kept in memory only, so after a restart it starts again
+  (also on the days the clock changes); the minute over midnight is not counted. It is kept in memory only, so after a restart it starts again
   at the start time; `usedSince` says which.
 
 **Status fields** on `homy/automation/boiler_controller/status`:
@@ -460,7 +464,11 @@ to 15 minutes old.
   total of three baths in a row was within 10 %.
 - If the element reheats that cold water before the sensor sees it, that part is never counted: the
   estimate is low then.
-- Draws while the solar pump runs are missed.
+- Draws while the solar pump runs are missed. After a restart in the 10 minutes after the pump
+  stopped, the coil's cooling may count as a little water.
+- While the element heats, up to `maxLagKwh` of a draw (about 34 L in winter) can be taken as sensor
+  lag and not counted.
+- A meter reading that comes late brings all its energy in the minute it arrives.
 - The cold water table is an upper bound: with colder real cold water, the litres are a little high.
 
 Tests: `docker/automations/lib/boiler-usage.test.js` (a known draw, idle loss, noise, element lag and a draw after it,
