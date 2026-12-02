@@ -49,8 +49,8 @@ module.exports = {
       eveningPlan: {
         // The plan = the need of the evening + this many baths.
         marginBaths: 1,
-        // The evening baths usually start soon after this time. The day-price
-        // heating starts late enough to be done by then.
+        // The time the evening baths are expected to start (default, change
+        // to fit your home). The day-price heating is done by then.
         eveningStart: '19:30',
         // The day-price heating starts this many minutes earlier than the
         // model says, for a model that is a little slow.
@@ -72,14 +72,13 @@ module.exports = {
         // boiler meter. Without fresh readings the model's element power
         // is used.
         boilerMeterTopic: '/modbus/secondary/boiler/reading',
-        // The need = the mean of the last `sameWeekdays` same weekdays within
-        // `historyDays`. With fewer, the season table below. An evening
+        // The need = the mean of the last `sameWeekdays` same weekdays (no age limit). With fewer, the season table below. An evening
         // value over maxBaths is taken as a broken measurement.
         sameWeekdays: 4,
         historyDays: 56,
         maxBaths: 15,
-        // Default baths per evening (18:00-24:00) by season, Monday first,
-        // used until enough evenings are stored.
+        // Baths per evening by season, Monday first, used until enough
+        // evenings are stored (default, change to fit your home).
         bathsBySeason: [
           { months: [11, 12, 1, 2, 3], baths: [2.4, 2.5, 2.6, 2.5, 1.8, 1.5, 2.8] }, // winter
           { months: [4, 5, 9, 10], baths: [2.8, 2.8, 2.8, 2.8, 2.0, 2.1, 3.5] }, // spring, autumn

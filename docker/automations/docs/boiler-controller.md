@@ -159,7 +159,7 @@ shower, 65 L of 40 °C water (see [Baths ready](#baths-ready-1984)).
 midnight: the night after midnight already heats for the coming evening.
 
 1. **Need** (baths): the value of "Бани довечера" when set; else the mean of the last `sameWeekdays`
-   (4) stored evenings on the same weekday within the kept history (`historyDays` + 14 days); else the season table
+   (4) stored evenings on the same weekday (the newest ones stored, whatever their age); else the season table
    `bathsBySeason`. A history that is missing or broken falls back to the table. If the table is
    broken too, the plan fills the tank. It never falls back to "no heating".
 2. **Target** = need + `marginBaths` (1), less the baths already taken this evening (measured from 18:00). One extra bath covers most of the evenings that are
@@ -173,8 +173,8 @@ midnight: the night after midnight already heats for the coming evening.
 - **Day price only for the rest** (`plan_day`): the model gives the minutes the element needs to
   store what is still missing (with its real power, which falls as the water at the element warms;
   at most what the tank holds with the top at `dayLimit`). The day window opens at
-  `eveningStart` (19:30) − these minutes − `startMarginMinutes` (15), so the heating is done when
-  the evening baths usually start. Once open, the window stays open until the hold (21:00), so it
+  `eveningStart` − these minutes − `startMarginMinutes`, so the heating is done when the evening
+  baths are expected to start. Set `eveningStart` to fit your home. Once open, the window stays open until the hold (21:00), so it
   also heats during the first baths.
 - **During the baths**: the draw rule (#1976) starts the element on a draw, also in the hold.
 - What the tank cannot hold with the top at 55 °C (about 3.5 baths) is heated during the baths:
@@ -213,7 +213,7 @@ value of `coldWaterByMonth`; `standbyW` is 40 W. The element energy is the `tot`
 the boiler meter (`boilerMeterTopic`), or, without fresh meter readings, the model's element power
 for each minute the element runs. The result is stored per date in the persistent cache
 (`eveningBaths`), so it is kept across restarts; evenings older than `historyDays` + 14 days are
-dropped. The evening under measurement (18:00 readings, meter counter, element energy so far) is
+dropped, except the newest `sameWeekdays` + 2 of each weekday. The evening under measurement (18:00 readings, meter counter, element energy so far) is
 kept in the cache too (`eveningRun`), so a restart does not lose it. An evening is not stored when
 the bot started after 18:05, the readings are old at 18:00 or at midnight, or the result is out of
 range (under −0.5 or over `maxBaths`). Without the meter it is also not stored when the element ran while
@@ -245,18 +245,19 @@ range is refused and the old one stays.
 The plan fields are null while the boiler readings are old or missing.
 
 **Config** (`eveningPlan` in `boiler-controller-config.js`, each with a comment): `marginBaths` 1,
-`eveningStart` '19:30', `startMarginMinutes` 15, `nightLimit` 55, `dayLimit` 55, `startBaths` 0.25,
+`eveningStart`, `startMarginMinutes`, `nightLimit` 55, `dayLimit` 55, `startBaths` 0.25,
 `measureFrom` '18:00', `standbyW` 40, `boilerMeterTopic`, `sameWeekdays` 4, `historyDays` 56,
 `maxBaths` 15, `bathsBySeason`, `overrideSetTopic`, `overrideStatusTopic`, `overrideMaxBaths` 10.
 The plan needs `nightTariff`; without it, or without both limits, the plan is off.
 
-Default season table (baths per evening 18:00–24:00), set in `bathsBySeason`:
+Season table (baths per evening, set in `bathsBySeason`). The numbers below are an example only;
+the committed values are a default: change them to fit your home.
 
 | season | Mon | Tue | Wed | Thu | Fri | Sat | Sun |
 |---|---|---|---|---|---|---|---|
-| winter (Nov–Mar) | 2.4 | 2.5 | 2.6 | 2.5 | 1.8 | 1.5 | 2.8 |
-| spring, autumn | 2.8 | 2.8 | 2.8 | 2.8 | 2.0 | 2.1 | 3.5 |
-| summer (Jun–Aug) | 2.1 | 2.0 | 2.2 | 1.9 | 1.3 | 1.7 | 2.2 |
+| winter | 2.0 | 2.0 | 2.0 | 2.0 | 2.0 | 2.0 | 2.0 |
+| spring, autumn | 1.5 | 1.5 | 1.5 | 1.5 | 1.5 | 1.5 | 1.5 |
+| summer | 1.0 | 1.0 | 1.0 | 1.0 | 1.0 | 1.0 | 1.0 |
 
 The table is only the start: once 4 evenings of a weekday are stored, their mean replaces it, and
 the learned mean follows a change by a quarter each week. Weekend daytime baths are not in the evening

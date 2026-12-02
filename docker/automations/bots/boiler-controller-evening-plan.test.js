@@ -162,12 +162,17 @@ describe('boiler-controller evening plan (#1985)', () => {
     })
 
     test('the history is kept across a restart and old evenings are dropped', () => {
-      const history = { ...mondays([3, 3, 4, 4]), '2031-08-02': 2 }
-      const boiler = startAt(at(MONDAY, '17:55'), { persisted: { eveningBaths: history } })
+      // Ten old Saturdays: only the newest sameWeekdays + 2 are kept
+      const saturdays = Object.fromEntries(Array.from({ length: 10 }, (_, i) => {
+        const day = new Date(Date.UTC(2031, 7, 2) - i * 7 * 24 * HOUR)
+        return [day.toISOString().slice(0, 10), 2]
+      }))
+      const boiler = startAt(at(MONDAY, '17:55'), { persisted: { eveningBaths: { ...mondays([3, 3, 4, 4]), ...saturdays } } })
       boiler.temperatures({ top: 55, bottom: 50 })
       boiler.run(6 * HOUR + 10 * MIN)
-      const kept = boiler.persistedCache.eveningBaths
-      expect(Object.keys(kept).sort()).toEqual(['2031-10-27', '2031-11-03', '2031-11-10', '2031-11-17', MONDAY])
+      const kept = Object.keys(boiler.persistedCache.eveningBaths).sort()
+      const keptSaturdays = Object.keys(saturdays).sort().slice(-6)
+      expect(kept).toEqual([...keptSaturdays, '2031-10-27', '2031-11-03', '2031-11-10', '2031-11-17', MONDAY].sort())
     })
   })
 
@@ -537,6 +542,93 @@ describe('boiler-controller evening plan (#1985)', () => {
       const plan = boiler.statusNow().plan
       expect(plan.shortfallBaths).toBeGreaterThan(0)
       expect(plan.nextStart).toBeNull()
+    })
+
+    test('the last 4 same weekdays count with no age cutoff (the oldest one 77 days back)', () => {
+      const history = Object.fromEntries(['2031-09-08', '2031-10-06', '2031-10-13', '2031-11-03'].map((date) => [date, 4]))
+      const boiler = startAt(at(MONDAY, '12:00'), { persisted: { eveningBaths: history } })
+      boiler.temperatures({ top: 55, bottom: 40 })
+      expect(boiler.statusNow().plan).toMatchObject({ need: 4, needSource: 'history' })
+    })
+
+    test('a plan_night run stops when the night window closes', () => {
+      const boiler = startAt(at(SATURDAY, '05:00'))
+      boiler.temperatures({ top: 48, bottom: 30 })
+      expect(boiler.relay()).toMatchObject({ state: true, reason: 'plan_night' })
+      boiler.run(65 * MIN, () => ({ top: 48.5, bottom: 30 }))
+      expect(boiler.relay()).toMatchObject({ state: false })
+    })
+
+    test('a comfort run is not stopped by the plan below the comfort target', () => {
+      const boiler = startAt(at(SATURDAY, '03:00'))
+      boiler.override(0)
+      boiler.temperatures({ top: 46.9, bottom: 47 })
+      expect(boiler.relay()).toMatchObject({ state: true, reason: 'comfort_heating_insufficient' })
+      boiler.temperatures({ top: 47.5, bottom: 47.5 })
+      expect(boiler.statusNow().plan.shortfallBaths).toBe(0)
+      expect(boiler.relay().state).toBe(true)
+    })
+
+    test('the day window is not latched while the load gate holds the start back', () => {
+      const boiler = startAt(at(MONDAY, '15:00'))
+      boiler.override(6)
+      boiler.mainPower(7000)
+      boiler.temperatures({ top: 50, bottom: 30 })
+      const first = boiler.statusNow().plan.nextStart
+      expect(first).toBeGreaterThan(Date.now())
+      // Held back past the planned start
+      boiler.run(first - Date.now() + 10 * MIN, () => { boiler.mainPower(7000); return null })
+      expect(boiler.relay()).toMatchObject({ state: false, reason: 'load_wait_main_power' })
+      // A lower need moves the planned start later; the gate clears
+      boiler.override(2)
+      boiler.mainPower(0)
+      boiler.run(MIN, () => { boiler.mainPower(0); return null })
+      const later = boiler.statusNow().plan.nextStart
+      expect(later).toBeGreaterThan(Date.now())
+      expect(boiler.relay().state).toBe(false)
+    })
+
+    test('no next start while the restart hysteresis at the top limit blocks it', () => {
+      const boiler = startAt(at(MONDAY, '03:00'))
+      boiler.override(8)
+      boiler.temperatures({ top: 55, bottom: 30 })
+      boiler.temperatures({ top: 53, bottom: 30 })
+      expect(boiler.relay().state).toBe(false)
+      const plan = boiler.statusNow().plan
+      expect(plan.shortfallBaths).toBeGreaterThan(0)
+      expect(plan.nextStart).toBeNull()
+    })
+
+    test('a restart just before midnight with a continuous meter keeps the evening', () => {
+      const first = startAt(at(MONDAY, '17:55'))
+      first.temperatures({ top: 55, bottom: 50 })
+      first.meter(1000)
+      first.run(5 * HOUR + 57 * MIN)
+      const saved = JSON.parse(JSON.stringify(first.persistedCache))
+      jest.clearAllTimers()
+      // Last tick 23:52, back at 23:59
+      const second = startAt(at(MONDAY, '23:59'), { persisted: saved })
+      second.temperatures({ top: 40, bottom: 20 })
+      second.meter(1003)
+      second.run(3 * MIN, () => { second.meter(1003); return null })
+      expect(second.persistedCache.eveningBaths[MONDAY]).toBeGreaterThan(0)
+    })
+
+    test('midnight adds the energy since the last tick before it closes the evening (no meter)', () => {
+      // The element runs the last N minutes of the evening
+      const kwh = (minutes) => {
+        const boiler = startAt(at(MONDAY, '17:55'))
+        boiler.temperatures({ top: 50, bottom: 45 })
+        boiler.run((365 - minutes) * MIN)
+        boiler.deliver(CONFIG.controlModeTopic, 'manual_on')
+        boiler.run(minutes * MIN + 2 * MIN)
+        const last = boiler.statusNow().plan.lastEvening
+        jest.clearAllTimers()
+        return last?.elementKwh
+      }
+      // The element runs for the last minute before midnight: its energy counts
+      expect(kwh(1)).toBeGreaterThan(kwh(0))
+      expect(kwh(2)).toBeGreaterThan(kwh(1))
     })
 
     test('an override cleared at midnight while the bot is disabled is published when it is enabled again', () => {

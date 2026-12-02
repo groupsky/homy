@@ -327,8 +327,9 @@ module.exports = (name, {
     const eveningStartMin = boilerPlan.minutesOfDay(eveningStart)
     const measureFromMin = boilerPlan.minutesOfDay(measureFrom)
     const startLitres = startBaths * bathLitres
-    // The stored history is kept for historyDays + this many days, and the
-    // last sameWeekdays evenings are taken from all of it
+    // The stored history is kept for historyDays + this many days, and more
+    // for a weekday with few evenings; the last sameWeekdays evenings are
+    // taken from all of it
     const HISTORY_EXTRA_DAYS = 14
     const round1 = (x) => Math.round(x * 10) / 10
     const round2 = (x) => Math.round(x * 100) / 100
@@ -348,7 +349,7 @@ module.exports = (name, {
     const needFor = (clock) => {
       const override = overrideFor(clock.date)
       if (override !== null) return { need: override, source: 'override' }
-      const learned = boilerPlan.learnedNeed(history(), clock.date, { count: sameWeekdays, maxDays: historyDays + HISTORY_EXTRA_DAYS, maxBaths })
+      const learned = boilerPlan.learnedNeed(history(), clock.date, { count: sameWeekdays, maxBaths })
       if (learned !== null) return { need: learned, source: 'history' }
       const season = boilerPlan.seasonNeed(bathsBySeason, clock.month, clock.weekday)
       if (season !== null) return { need: season, source: 'season' }
@@ -761,8 +762,15 @@ module.exports = (name, {
 
       // Day-zone top-up before the hold and night-zone boost after it: heat
       // the top to the window's target, with the hysteresis below it.
-      if (heatWindow && temperatureTop !== null) {
-        if (heatWindow.reason === 'plan_day') dayOpenDate = localAt(now).date
+      // The day window stays open once the element really runs in it (not
+      // when a start is only decided: a load gate may hold it back, and the
+      // plan is checked again every tick until then).
+      if (heatWindow && heatWindow.reason === 'plan_day' && heaterOn()) dayOpenDate = localAt(now).date
+      // A plan run ends with its window (the night window at the tariff
+      // change): the rules above are the ones that may still want heat.
+      if (planOn && planRun && heaterOn() && !heatWindow) {
+        planRun = false
+        return { decision: false, reason: 'plan_window_closed' }
       }
       // The evening plan heats only while hot water is missing: a stopped
       // element starts when startBaths or more are missing, a running one
@@ -787,7 +795,8 @@ module.exports = (name, {
           return { decision: false, reason: `${heatWindow.reason}_reached` }
         }
         if (heaterOn() || windowArmed || temperatureTop < heatWindow.target - hysteresis) {
-          if (planOn) planRun = true
+          // Only a run the plan starts is a plan run; a comfort run stays one
+          if (planOn && !heaterOn()) planRun = true
           return { decision: true, reason: heatWindow.reason }
         }
         return { decision: false, reason: `${heatWindow.reason}_reached` }
@@ -852,7 +861,14 @@ module.exports = (name, {
         const periods = periodsAt(now)
         const window = heatWindowAt(now)
         // At the window's limit the tank cannot take heat now: no start
-        if (window) nextStart = currentState.temperatureTop >= window.target ? null : now
+        if (window) {
+          // The window's rule starts the element now only below the target,
+          // and (stopped, not armed) below the target less the hysteresis
+          const top = currentState.temperatureTop
+          const startsNow = top === null || (top < window.target &&
+            (heaterOn() || windowArmed || top < window.target - hysteresis))
+          nextStart = startsNow ? now : null
+        }
         else if (periods.hold && Number.isFinite(periods.minutesToNightBoost)) nextStart = now + periods.minutesToNightBoost * 60 * 1000
         else if (plan.plannedStartMin !== null) nextStart = now + Math.max(0, plan.plannedStartMin - clock.minutes) * 60 * 1000
       }
@@ -947,7 +963,8 @@ module.exports = (name, {
     const finishEvening = (rec, now, clock) => {
       const skip = (why) => { if (verbose) console.log(`[${name}] evening ${rec.date} not stored: ${why}`) }
       if (rec.broken) return skip(rec.broken)
-      if (now - rec.lastAt > MAX_TICK_GAP_MS || clock.minutes > 10) return skip('no reading at midnight')
+      // A gap is in rec.unmeasured; it matters only without the meter
+      if (clock.minutes > 10) return skip('no reading at midnight')
       if (!freshTemps()) return skip('no fresh temperature at the end')
       const { metered, kwh: elementKwh } = eveningEnergy(rec)
       // Without the meter, an element that ran with no energy data would
@@ -969,8 +986,17 @@ module.exports = (name, {
       const value = round2(Math.max(0, baths))
       // Keep the evenings the need can still use, and a little more
       const keepFrom = boilerPlan.dayNumber(rec.date) - historyDays - HISTORY_EXTRA_DAYS
-      const kept = Object.fromEntries(Object.entries(history())
-        .filter(([date]) => (boilerPlan.dayNumber(date) ?? -Infinity) >= keepFrom))
+      const all = Object.keys(history()).map((date) => ({ date, day: boilerPlan.dayNumber(date) }))
+        .filter(({ day }) => day !== null).sort((x, y) => y.day - x.day)
+      // The newest sameWeekdays + 2 evenings of each weekday are always
+      // kept, however old, so the need can be learned after a long pause
+      const seen = {}
+      const keepDates = new Set(all.filter(({ day }) => {
+        const k = ((day % 7) + 7) % 7
+        seen[k] = (seen[k] || 0) + 1
+        return day >= keepFrom || seen[k] <= sameWeekdays + 2
+      }).map(({ date }) => date))
+      const kept = Object.fromEntries(Object.entries(history()).filter(([date]) => keepDates.has(date)))
       persistedCache.eveningBaths = { ...kept, [rec.date]: value }
       lastEvening = { date: rec.date, baths: value, elementKwh: round2(elementKwh), energySource: metered ? 'meter' : 'model' }
       if (verbose) console.log(`[${name}] evening ${rec.date}: ${value} baths (element ${round2(elementKwh)} kWh, ${metered ? 'meter' : 'model'})`)
@@ -1004,22 +1030,24 @@ module.exports = (name, {
       if (!planOn) return
       const now = Date.now()
       const clock = localAt(now)
-      if (evening && evening.date !== clock.date) {
-        finishEvening(evening, now, clock)
-        evening = null
-        saveEvening()
-      }
+      // The energy since the last tick is added first, then a finished
+      // evening is closed
       if (evening) {
         const dt = now - evening.lastAt
         if (dt > MAX_TICK_GAP_MS) evening.unmeasured = evening.unmeasured || 'a gap in the measurement'
         else if (heaterOn() && freshTemps()) evening.estKwh += elementKwNow(evening.cold) * dt / 3600000
         else if (heaterOn()) evening.unmeasured = evening.unmeasured || 'the element ran without fresh readings'
         evening.lastAt = now
-        saveEvening()
-      } else if (clock.minutes >= measureFromMin && clock.minutes < measureFromMin + 5) {
+      }
+      if (evening && evening.date !== clock.date) {
+        finishEvening(evening, now, clock)
+        evening = null
+      }
+      if (!evening && clock.minutes >= measureFromMin && clock.minutes < measureFromMin + 5) {
         // Only at the start of the evening: one started later would miss use
         startEvening(now, clock)
       }
+      saveEvening()
       clearOldOverride(clock)
       if (overrideUnsent) publishOverride()
     }
