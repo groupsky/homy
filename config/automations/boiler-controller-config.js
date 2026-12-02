@@ -173,6 +173,8 @@ module.exports = {
         inletMixLayers: 1.07,
         maxTopC: 75
       },
+      timeZone: 'Europe/Sofia', // the month of coldWaterByMonth
+      boostButtonName: 'Загрей целия бойлер', // the button below, in the sentence
       verbose: true
     }
   },

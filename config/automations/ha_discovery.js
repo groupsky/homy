@@ -499,7 +499,7 @@ const config = {
       feature: 'cabinet_south_window_open',
       type: 'window',
       config: {
-        name: 'Прозорец запад',
+        name: 'Прозорец юг',
         device: devices.cabinet,
         object_id: 'cabinet_south_window_open',
         unique_id: 'homy_cabinet_south_window_open',
@@ -511,7 +511,7 @@ const config = {
       feature: 'cabinet_west_window_open',
       type: 'window',
       config: {
-        name: 'Прозорец юг',
+        name: 'Прозорец запад',
         device: devices.cabinet,
         object_id: 'cabinet_west_window_open',
         unique_id: 'homy_cabinet_west_window_open',
@@ -1065,6 +1065,26 @@ const config = {
         state_topic: `homy/automation/boiler_controller/status`,
         value_template: '{{ value_json.reason }}',
         json_attributes_topic: `homy/automation/boiler_controller/status`
+      },
+    }),
+
+    // Baths ready now and the minutes to one more, as a short Bulgarian
+    // sentence that the controller writes (#1984). Unknown while the boiler
+    // readings are old or missing: the controller then sends no sentence.
+    ...haSensor({
+      name: 'boilerBathsReady',
+      feature: 'boiler_baths_ready',
+      type: null,
+      config: {
+        name: 'Готова вода',
+        device: devices.boiler,
+        object_id: 'boiler_baths_ready',
+        unique_id: 'homy_boiler_baths_ready',
+        icon: 'mdi:shower-head',
+        state_topic: `homy/automation/boiler_controller/status`,
+        value_template: '{{ value_json.bathText if value_json.bathText else None }}',
+        json_attributes_topic: `homy/automation/boiler_controller/status`,
+        json_attributes_template: '{{ {"bathsReady": value_json.bathsReady, "usableLitres": value_json.usableLitres, "minutesToNextBath": value_json.minutesToNextBath, "boostMinutesToNextBath": value_json.boostMinutesToNextBath, "bathInputs": value_json.bathInputs} | tojson }}'
       },
     }),
 

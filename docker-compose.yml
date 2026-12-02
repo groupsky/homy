@@ -821,6 +821,13 @@ services:
   # oven: the Home Connect bridge (hcpy, runs outside this repo) publishes the
   # kitchen oven under `homeconnect/oven/`. Its state values are plain text,
   # not JSON, and carry no `_type`, so the converter is named explicitly.
+  #
+  # features: the named state of the house, `homy/features/<type>/<name>/status`,
+  # for lights, relays, doors (`open`), locks and switches -> `feature`
+  # measurement. Sensors are not listed: they have their own measurements.
+  # The topics are retained, so `skipRetained` drops the copy the broker
+  # replays at each start; otherwise every restart would write every value
+  # again with a new time.
   mqtt-influx:
     image: ghcr.io/groupsky/homy/mqtt-influx:${IMAGE_TAG:-latest}
     build: docker/mqtt-influx
@@ -851,7 +858,8 @@ services:
         {"clientId": "mqtt-influx-ioniq", "topic": "ioniq/parsed/#"},
         {"clientId": "mqtt-influx-ioniq-sessions", "topic": "ioniq/derived/#"},
         {"clientId": "mqtt-influx-zigbee", "topic": "z2m/house1/+,z2m/house1/+/availability", "converter": "zigbee", "tags": {"mesh": "house1"}},
-        {"clientId": "mqtt-influx-oven", "topic": "homeconnect/+/state/+,homeconnect/+/event/+,homeconnect/+/LWT", "converter": "homeconnect"}
+        {"clientId": "mqtt-influx-oven", "topic": "homeconnect/+/state/+,homeconnect/+/event/+,homeconnect/+/LWT", "converter": "homeconnect"},
+        {"clientId": "mqtt-influx-features", "topic": "homy/features/light/+/status,homy/features/relay/+/status,homy/features/open/+/status,homy/features/lock/+/status,homy/features/switch/+/status", "converter": "features", "skipRetained": true}
         ]
     mem_limit: *node-mem-limit
     logging: *default-logging
