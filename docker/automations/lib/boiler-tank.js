@@ -195,6 +195,7 @@ module.exports = {
   DEFAULT_TANK,
   gradualProfile,
   mixInversions,
+  draw,
   usableLitres,
   elementPowerKw,
   minutesToMore,
