@@ -326,16 +326,83 @@ describe('restore after a board restart', () => {
     expect(reports[0].outputs).toBe(1 << 9)
   })
 
-  it('a failed def* write does not stop the report and is tried again at the next full report', async () => {
+  it('a failed def* write does not stop the report and is not tried again while running', async () => {
     const board = fakeBoard({defaults: 1 << 9})
     const config = restoreConfig()
     const state = {}
     board.client.writeCoil.mockImplementationOnce(async () => { throw timeout() })
-    const reports = await poll(board, config, state, 8 * MIN, 1000)
-    expect(reports).toHaveLength(2)
-    expect(reports[0].defaultOutputState).toBe(1 << 9)
-    expect(reports[1].defaultOutputState).toBe(0)
+    const reports = await poll(board, config, state, 30 * MIN, 1000)
+    expect(reports.length).toBeGreaterThanOrEqual(4)
+    expect(reports.every((r) => r.defaultOutputState === 1 << 9)).toBe(true)
+    // one try only, never a def* write in a later report
+    expect(board.client.writeCoil).toHaveBeenCalledTimes(1)
+    expect(board.writes).toEqual([])
     expect(logs.some((l) => l.startsWith('relays00-15 could not set the power-up state'))).toBe(true)
+  })
+
+  it('a restart between the counter read and the output read of a report does not save the power-up outputs', async () => {
+    const board = fakeBoard({outputs: (1 << 9) | (1 << 13)})
+    const config = restoreConfig()
+    const state = {}
+    await poll(board, config, state, 2000)
+    // the next report: the board restarts just before its outputs are read
+    const original = board.client.readInputRegisters.getMockImplementation()
+    board.client.readInputRegisters.mockImplementation(async (addr, len) => {
+      if (addr === 0x33) {
+        board.client.readInputRegisters.mockImplementation(original)
+        board.restart()
+      }
+      return original(addr, len)
+    })
+    state.reportPending = true
+    const reports = await poll(board, config, state, 5000)
+    expect(reports[0].outputs).toBe((1 << 9) | (1 << 13))
+    expect(reports.filter((r) => r.outputs === 0)).toEqual([])
+    expect(state.reported).toBe((1 << 9) | (1 << 13))
+    expect(outputWrites(board)).toEqual(['out9=true', 'out13=true'])
+  })
+
+  it('records every output of a command as wanted before the first write', async () => {
+    const board = fakeBoard({outputs: 0})
+    const config = restoreConfig()
+    const state = {}
+    await poll(board, config, state, 2000)
+    board.up = false
+    await expect(write(board.client, {out9: true, out13: true}, config, state)).rejects.toThrow('Timed out')
+    expect(state.commands).toEqual({out9: true, out13: true})
+    board.restart()
+    board.up = true
+    await poll(board, config, state, 5000, 100)
+    expect(outputWrites(board)).toEqual(['out9=true', 'out13=true'])
+  })
+
+  it('maxMsBetweenReports 0 means no periodic full report, also with restore', async () => {
+    const board = fakeBoard({outputs: 1 << 9})
+    const config = restoreConfig()
+    config.options.maxMsBetweenReports = 0
+    const state = {}
+    const reports = await poll(board, config, state, 60 * 1000)
+    expect(reports).toHaveLength(1)
+    // after the first report only the 1 s counter reads
+    const counterReads = board.requests.filter((r) => r.join() === 'input,32,2')
+    expect(board.requests.length - counterReads.length).toBe(4)
+    expect(counterReads.length).toBeLessThanOrEqual(1 + 4 + 60)
+  })
+
+  it('a counter that answers while the full report keeps failing does not reset the back-off', async () => {
+    const board = fakeBoard()
+    const config = restoreConfig()
+    const state = {}
+    await poll(board, config, state, 2000)
+    const tries = []
+    board.client.readHoldingRegisters.mockImplementation(async () => {
+      tries.push(Date.now() - T0)
+      throw timeout()
+    })
+    state.reportPending = true
+    await poll(board, config, state, 5 * MIN, 50)
+    const gaps = tries.slice(1).map((t, i) => Math.round((t - tries[i]) / 1000))
+    expect(gaps.slice(0, 7)).toEqual([1, 2, 4, 8, 16, 32, 60])
   })
 
   it('notices a second restart during the report after a restore', async () => {

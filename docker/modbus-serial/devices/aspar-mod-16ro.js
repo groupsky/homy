@@ -169,7 +169,7 @@ async function readWithRestore (client, config, state, maxMsBetweenReports) {
 
   const now = Date.now()
   if (state.nextTryAt != null && now < state.nextTryAt) return
-  const reportDue = state.reportPending || !(state.lastReport > 0) || now - state.lastReport >= maxMsBetweenReports
+  const reportDue = state.reportPending || !(state.lastReport > 0) || (maxMsBetweenReports !== 0 && now - state.lastReport >= maxMsBetweenReports)
   const checkDue = state.lastCheck == null || now - state.lastCheck >= CHECK_INTERVAL_MS
   if (!reportDue && !checkDue && !state.pendingRestore) return
 
@@ -186,8 +186,6 @@ async function readWithRestore (client, config, state, maxMsBetweenReports) {
     }
     state.counter = counter
     state.lastContact = contactAt
-    state.failures = 0
-    state.nextTryAt = null
 
     if (state.pendingRestore) {
       await restoreOutputs(client, name, state)
@@ -195,6 +193,9 @@ async function readWithRestore (client, config, state, maxMsBetweenReports) {
       // the report after a restore is sent even if its first try fails
       state.reportPending = true
     } else if (!reportDue) {
+      // the counter answered and nothing more is asked
+      state.failures = 0
+      state.nextTryAt = null
       return
     }
 
@@ -202,20 +203,29 @@ async function readWithRestore (client, config, state, maxMsBetweenReports) {
     if (!state.defaultsChecked) {
       report = await syncDefaults(client, name, state, report)
     }
-    if (report.receivedPackets >>> 0 < counter) {
-      // The board restarted after the counter read: this report shows its
-      // power-up outputs. Keep what was known before, restore on the next pass.
-      const contactAt = Date.now()
-      state.pendingRestore = { from: counter, to: report.receivedPackets >>> 0, goneMs: contactAt - state.lastContact }
-      state.counter = report.receivedPackets >>> 0
-      state.lastContact = contactAt
+    // The report reads the counter first and the outputs last. A restart in
+    // between gives a high counter with power-up outputs, so the counter is
+    // read once more, after the outputs, before anything is saved or sent.
+    const reportCounter = report.receivedPackets >>> 0
+    const afterCounter = await readCounter(client)
+    if (reportCounter < counter || afterCounter < reportCounter) {
+      // The board restarted during the report: its outputs are the power-up
+      // ones. Keep what was known before, restore on the next pass.
+      const restartedAt = Date.now()
+      state.pendingRestore = { from: reportCounter, to: afterCounter, goneMs: restartedAt - state.lastContact }
+      state.counter = afterCounter
+      state.lastContact = restartedAt
       state.reportPending = true
+      state.failures = 0
+      state.nextTryAt = null
       return
     }
     state.lastReport = Date.now()
     state.reportPending = false
     state.lastContact = state.lastReport
-    state.counter = report.receivedPackets >>> 0
+    state.counter = afterCounter
+    state.failures = 0
+    state.nextTryAt = null
     state.reported = report.outputs
     state.commands = {}
     return report
@@ -270,8 +280,8 @@ async function restoreOutputs (client, name, state) {
 // set from defaultState, so the board also starts right while the reader is
 // down. It is checked once, at the first full report: the board keeps these
 // settings in a memory that wears, so only coils that differ are written.
-// A failure here does not stop the report; the check is tried again at the
-// next full report.
+// A failure here does not stop the report and is not tried again: normal
+// running writes nothing to that memory.
 async function syncDefaults (client, name, state, report) {
   let changed = false
   try {
@@ -288,8 +298,10 @@ async function syncDefaults (client, name, state, report) {
     return { ...report, defaultOutputState }
   } catch (e) {
     if (e.name === 'PortNotOpenError') throw e
-    state.defaultsChecked = false
-    console.error(`${name} could not set the power-up state (${e.message}), trying again at the next full report`)
+    // Not tried again: these writes belong to startup only (the board's
+    // memory wears). The next restart of this service checks them again.
+    state.defaultsChecked = true
+    console.error(`${name} could not set the power-up state (${e.message}), not trying again until the service restarts`)
     return report
   }
 }
@@ -394,9 +406,18 @@ async function write (client, values, config, state = {}) {
   const restore = !!config?.options?.restore
   const commands = restore ? (state.commands = state.commands || {}) : null
 
+  // All of them first: if the first write times out, the others are still wanted.
+  if (restore) {
+    for (const key in COIL_MAP) {
+      if (key in values && OUTPUT_NAMES.includes(key)) commands[key] = !!values[key]
+    }
+    if ('outputs' in values) {
+      for (const [bit, name] of OUTPUT_NAMES.entries()) commands[name] = bitOf(values.outputs, bit)
+    }
+  }
+
   for (const key in COIL_MAP) {
     if (key in values) {
-      if (restore && OUTPUT_NAMES.includes(key)) commands[key] = !!values[key]
       await client.writeCoil(COIL_MAP[key], !!values[key])
       // force new report
       state.lastReport = 0
@@ -413,9 +434,6 @@ async function write (client, values, config, state = {}) {
 
   for (const key in REGISTERS_MAP) {
     if (key in values) {
-      if (restore && key === 'outputs') {
-        for (const [bit, name] of OUTPUT_NAMES.entries()) commands[name] = bitOf(values.outputs, bit)
-      }
       await client.writeRegister(REGISTERS_MAP[key], values[key])
       // force new report
       state.lastReport = 0
