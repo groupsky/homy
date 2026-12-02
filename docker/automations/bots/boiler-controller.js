@@ -698,9 +698,10 @@ module.exports = (name, {
       if (meterFresh && before !== null) {
         const kwh = meter.tot - before.tot
         // A counter that went back or jumped (a meter swap, a bad read) is no
-        // energy: at most 5 kW over the time between the two meter readings.
-        // A late reading brings its energy in the step it arrives.
-        if (kwh >= 0 && kwh <= 5 * Math.max(meter.at - before.at, 60 * 1000) / 3600000) return kwh
+        // energy: at most 5 kW over the time between the two meter readings,
+        // plus 0.02 kWh for the counter's rounding. A late reading brings its
+        // energy in the step it arrives.
+        if (kwh >= 0 && kwh <= 5 * (meter.at - before.at) / 3600000 + 0.02) return kwh
       }
       if (!heaterOn()) return 0
       const atElement = boilerTank.gradualProfile(bottom, top, cold, tankModel)[tankModel.elementLayer]

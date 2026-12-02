@@ -468,7 +468,12 @@ to 15 minutes old.
   stopped, the coil's cooling may count as a little water.
 - While the element heats, up to `maxLagKwh` of a draw (about 34 L in winter) can be taken as sensor
   lag and not counted.
-- A meter reading that comes late brings all its energy in the minute it arrives.
+- A meter reading that comes late brings all its energy in the minute it arrives. With meter
+  readings more than 5 minutes apart, the model's element power is used instead, which is less exact.
+- The status goes out every 15 minutes, so a draw in the last minutes before midnight may never show
+  in the published total of that day.
+- Readings made before the count started (before midnight, or before a restart) are no baseline: the
+  count waits for new readings.
 - The cold water table is an upper bound: with colder real cold water, the litres are a little high.
 
 Tests: `docker/automations/lib/boiler-usage.test.js` (a known draw, idle loss, noise, element lag and a draw after it,

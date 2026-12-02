@@ -230,6 +230,14 @@ describe('boiler hot water used today (#2034)', () => {
     expect(s.usedTodayLitres).toBeLessThan(litresOfKwh(balance) * 1.05)
   })
 
+  test('readings made before the count started are no baseline', () => {
+    // A restart: the retained readings are from before the start
+    const counter = counterAt(MIDDAY)
+    counter.step({ at: MIDDAY, readAt: [MIDDAY - 2 * MIN, MIDDAY - 2 * MIN], cold: COLD, elementKwh: 0, top: 55, bottom: 45 })
+    counter.step({ at: MIDDAY + MIN, readAt: [MIDDAY + MIN, MIDDAY + MIN], cold: COLD, elementKwh: 0, top: 54, bottom: 40 })
+    expect(counter.status(MIDDAY + MIN, true).usedTodayLitres).toBe(0)
+  })
+
   test('a draw just before midnight stays in the old day', () => {
     const start = Date.parse('2026-11-02T23:58:00+02:00')
     const counter = counterAt(MIDDAY)

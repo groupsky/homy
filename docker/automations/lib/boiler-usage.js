@@ -147,6 +147,16 @@ const createUsageCounter = (options) => {
     const stored = storedOf({ top, bottom })
     const previous = last
     last = { at, readAt, top, bottom }
+    // Readings made before the count started, or long before the step, are
+    // no baseline: what changed since then may be from before usedSince.
+    if (Math.min(...readAt) < since || at - Math.min(...readAt) > o.maxStepMs) {
+      last = null
+      credit = 0
+      lag = 0
+      recent = []
+      closeDraw()
+      return
+    }
     if (!previous || at <= previous.at || at - previous.at > o.maxStepMs ||
       readAt.some((t, i) => t - previous.readAt[i] > o.maxStepMs) ||
       !Number.isFinite(elementKwh) || elementKwh < 0) {
