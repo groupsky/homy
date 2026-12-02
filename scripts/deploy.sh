@@ -545,8 +545,11 @@ fi
 
 # 1. Check that a snapshot can be taken, before anything is touched. The
 #    snapshot itself comes after the pull (2b).
+#    This runs on the code of the running stack, so it also tells which dataset
+#    holds the data that is running now; the snapshot (2b) must be of that one.
+RUNNING_DATASET=""
 if [ "$SKIP_SNAPSHOT" -eq 0 ]; then
-    if ! "$SCRIPT_DIR/snapshot.sh" --check; then
+    if ! RUNNING_DATASET=$("$SCRIPT_DIR/snapshot.sh" --check) || [ -z "$RUNNING_DATASET" ]; then
         error "A snapshot cannot be taken; nothing was changed. Fix it, or deploy with --skip-snapshot."
         notify "Deployment of $(format_version_short "$NEW_VERSION") stopped: a pre-deploy snapshot cannot be taken. Nothing was changed."
         exit 1
@@ -614,7 +617,7 @@ if [ "$FROM_DIGESTS" -eq 1 ]; then
         exit 1
     fi
     log "Pulling the images by digest..."
-    if ! COMPOSE_FILE="$(compose_base_files):$WORK_DIR/override.json" dc_run pull 2>&1 | tee -a "$LOG_FILE"; then
+    if ! pull_images "$LOG_FILE" "$WORK_DIR/override.json"; then
         error "Failed to pull the images by digest from GHCR"
         restore_previous_code || true
         notify "Deployment failed: Could not pull the images of $(format_version_short "$NEW_VERSION") by digest. Nothing was restarted."
@@ -669,8 +672,8 @@ fi
 SNAPSHOT_NAME=""
 if [ "$SKIP_SNAPSHOT" -eq 0 ]; then
     log "Taking the pre-deploy snapshot..."
-    if ! SNAPSHOT_NAME=$("$SCRIPT_DIR/snapshot.sh" --sha "$(deploy_short_sha "$NEW_VERSION")"); then
-        error "Snapshot failed; nothing was restarted. Fix it, or deploy with --skip-snapshot."
+    if ! SNAPSHOT_NAME=$("$SCRIPT_DIR/snapshot.sh" --sha "$(deploy_short_sha "$NEW_VERSION")" --expect-dataset "$RUNNING_DATASET"); then
+        error "Snapshot failed; nothing was restarted (the new code may keep the data on another dataset than the running stack). Fix it, or deploy with --skip-snapshot."
         restore_previous_code || true
         notify "Deployment of $(format_version_short "$NEW_VERSION") stopped: the pre-deploy snapshot failed. Nothing was restarted."
         exit 1

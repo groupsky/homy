@@ -245,6 +245,77 @@ up_count() { cat "$MOCK_DIR/up-count" 2>/dev/null || echo 0; }
     assert_output "2"
 }
 
+@test "deploy.sh: PULL_ATTEMPTS that is not a positive number stops before any pull" {
+    export PULL_ATTEMPTS=bad PULL_RETRY_DELAY=0
+
+    run deploy
+    assert_failure
+    assert_output --partial "PULL_ATTEMPTS must be a positive whole number"
+    run grep -c "compose pull" "$MOCK_DIR/calls.log"
+    assert_output "0"
+    assert_equal "$(wc -l < "$MOCK_DIR/zfs/snapshots")" "0"
+    assert_equal "$(up_count)" "0"
+}
+
+@test "deploy.sh: a PULL_RETRY_DELAY that is not a number stops before any pull" {
+    export PULL_RETRY_DELAY=soon
+
+    run deploy
+    assert_failure
+    assert_output --partial "PULL_RETRY_DELAY must be a whole number"
+    run grep -c "compose pull" "$MOCK_DIR/calls.log"
+    assert_output "0"
+}
+
+@test "deploy.sh: a pull that exits 0 but leaves a build image missing counts as failed, then is tried again" {
+    export PULL_RETRY_DELAY=0 PULL_ATTEMPTS=3
+    jq '.services.builder = {image: "ghcr.io/groupsky/homy/builder:tag", build: {context: "."}, restart: "unless-stopped"}' \
+        "$MOCK_DIR/config.json" > "$MOCK_DIR/config.tmp" && mv "$MOCK_DIR/config.tmp" "$MOCK_DIR/config.json"
+
+    run deploy
+    assert_failure
+    assert_output --partial "these images are not on the host: ghcr.io/groupsky/homy/builder:tag"
+    assert_output --partial "Failed to pull images from GHCR"
+    run grep -c "compose pull" "$MOCK_DIR/calls.log"
+    assert_output "3"
+    assert_equal "$(wc -l < "$MOCK_DIR/zfs/snapshots")" "0"
+    assert_equal "$(up_count)" "0"
+}
+
+@test "deploy.sh: a build image that is on the host lets the pull count" {
+    jq '.services.builder = {image: "ghcr.io/groupsky/homy/builder:tag", build: {context: "."}, restart: "unless-stopped"}' \
+        "$MOCK_DIR/config.json" > "$MOCK_DIR/config.tmp" && mv "$MOCK_DIR/config.tmp" "$MOCK_DIR/config.json"
+    jq '. + [{RepoTags: ["ghcr.io/groupsky/homy/builder:tag"], RepoDigests: ["ghcr.io/groupsky/homy/builder@sha256:bbbb"]}]' \
+        "$MOCK_DIR/images.json" > "$MOCK_DIR/images.tmp" && mv "$MOCK_DIR/images.tmp" "$MOCK_DIR/images.json"
+
+    run deploy
+    assert_success
+    run grep -c "compose pull" "$MOCK_DIR/calls.log"
+    assert_output "1"
+}
+
+@test "pull_images: a log that cannot be written fails the pull" {
+    cd "$PROJECT_DIR"
+    run bash -c 'source scripts/docker-helper.sh; pull_images "$1"' _ "$TEST_DIR/no-such-dir/pull.log"
+    assert_failure
+    assert_output --partial "Could not write the pull output"
+}
+
+@test "deploy.sh: the snapshot is refused when the new code keeps the data on another dataset" {
+    DATA2="$TEST_DIR/tank/other"
+    mkdir -p "$DATA2/home-assistant"
+    printf '%s\t%s\n' "$DATA" "tank/homy" "$DATA2" "tank/other" > "$MOCK_DIR/zfs/datasets"
+    jq --arg d "$DATA2" '.services.ha.volumes[0].source = ($d + "/home-assistant")' "$MOCK_DIR/config.json" > "$MOCK_DIR/config-after-pull.json"
+
+    run deploy
+    assert_failure
+    assert_output --partial "would not protect it"
+    assert_output --partial "tank/other now, but the running stack's data is on tank/homy"
+    assert_equal "$(wc -l < "$MOCK_DIR/zfs/snapshots")" "0"
+    assert_equal "$(up_count)" "0"
+    assert_equal "$(cat "$MOCK_DIR/head")" "$OLD"
+}
+
 # --- images CI has not pushed yet (#1748) --------------------------------------
 
 # The docker-compose.yml of the commit being deployed (git show <sha>:...)
@@ -1184,6 +1255,22 @@ lookups() { grep -E 'docker (manifest|image|pull)' "$MOCK_DIR/calls.log" || true
     # the code is checked out at exactly that commit
     run cat "$GIT_CALLS"
     assert_line "-c submodule.recurse=false checkout $NEW"
+}
+
+@test "deploy.sh --digests: a first pull that times out is tried again with the digest override each time" {
+    digests_release
+    mark_changed automations
+    echo 1 > "$MOCK_DIR/fail-pull-times"
+    export PULL_RETRY_DELAY=0
+
+    run deploy --digests
+    assert_success
+    run grep "compose pull" "$MOCK_DIR/calls.log"
+    assert_equal "${#lines[@]}" "2"
+    assert_line --index 0 --regexp "docker-compose.yml:[^ ]*/override.json IMAGE_TAG=$NEW docker compose pull"
+    assert_line --index 1 --regexp "docker-compose.yml:[^ ]*/override.json IMAGE_TAG=$NEW docker compose pull"
+    run head -n 1 "$MOCK_DIR/pull-limit.log"
+    assert_output "1"
 }
 
 @test "deploy.sh --digests: no tag is looked up" {

@@ -487,14 +487,53 @@ dc_base() {
 # TLS handshake timeout; one pull of ~40 started together then fails the whole
 # deploy (#1698). COMPOSE_PARALLEL_LIMIT=1 worked on the host, 4 did not.
 # Set by the caller or the environment: COMPOSE_PARALLEL_LIMIT (default 1),
-# PULL_ATTEMPTS (default 4), PULL_RETRY_DELAY seconds (default 10).
-# Usage: pull_images <log file>
+# PULL_ATTEMPTS (default 4, at least 1), PULL_RETRY_DELAY seconds (default 10,
+# 0 or more). Invalid values stop the pull before anything is pulled.
+# An attempt only counts when compose exits 0, the log is written, and every
+# service that has a build section has its image on the host (compose can exit
+# 0 with such an image missing).
+# Usage: pull_images <log file> [extra compose file, e.g. the digest override]
 pull_images() {
-    local log_file="$1" attempts="${PULL_ATTEMPTS:-4}" delay="${PULL_RETRY_DELAY:-10}" n=1 rc
-    local limit="${COMPOSE_PARALLEL_LIMIT:-1}"
+    local log_file="$1" extra="${2:-}"
+    local attempts="${PULL_ATTEMPTS:-4}" delay="${PULL_RETRY_DELAY:-10}" limit="${COMPOSE_PARALLEL_LIMIT:-1}"
+    local n=1 rc tee_rc st files missing ref refs
+    if ! [[ "$attempts" =~ ^[1-9][0-9]*$ ]]; then
+        error "PULL_ATTEMPTS must be a positive whole number, got '$attempts'"
+        return 2
+    fi
+    if ! [[ "$delay" =~ ^[0-9]+$ ]]; then
+        error "PULL_RETRY_DELAY must be a whole number of seconds, got '$delay'"
+        return 2
+    fi
+    if ! [[ "$limit" =~ ^[1-9][0-9]*$ ]]; then
+        error "COMPOSE_PARALLEL_LIMIT must be a positive whole number, got '$limit'"
+        return 2
+    fi
+    files="$(compose_base_files)"
+    [ -n "$extra" ] && files="$files:$extra"
     while :; do
-        COMPOSE_PARALLEL_LIMIT="$limit" dc_base pull 2>&1 | tee -a "$log_file"
-        rc=${PIPESTATUS[0]}
+        # both branches read the pipeline's own statuses (set -e must not stop us)
+        COMPOSE_FILE="$files" COMPOSE_PARALLEL_LIMIT="$limit" dc_run pull 2>&1 | tee -a "$log_file" \
+            && st=("${PIPESTATUS[@]}") || st=("${PIPESTATUS[@]}")
+        rc=${st[0]} tee_rc=${st[1]}
+        if [ "$rc" -eq 0 ] && [ "$tee_rc" -ne 0 ]; then
+            error "Could not write the pull output to $log_file"
+            return 1
+        fi
+        if [ "$rc" -eq 0 ]; then
+            missing=""
+            if ! refs=$(COMPOSE_FILE="$files" dc_run config --format json | jq -r '[.services[] | select(.build != null) | .image // empty] | unique[]'); then
+                rc=1
+            else
+                for ref in $refs; do
+                    docker image inspect "$ref" > /dev/null 2>&1 || missing="$missing $ref"
+                done
+                if [ -n "$missing" ]; then
+                    warn "Compose pulled without an error, but these images are not on the host:$missing"
+                    rc=1
+                fi
+            fi
+        fi
         [ "$rc" -eq 0 ] && return 0
         if [ "$n" -ge "$attempts" ]; then
             return "$rc"
