@@ -5,8 +5,10 @@
 # Deploys the homy stack from prebuilt GHCR images while it keeps running:
 #   0. wait until CI has pushed the images of the new version and its
 #      ci-unified run is green (--allow-red-ci skips the second part)
-#   1. one ZFS snapshot of all the stack's data (about a second, nothing stops)
-#   2. update the code and pull the images
+#   1. update the code and pull the images (one at a time, tried again when a
+#      pull fails)
+#   2. one ZFS snapshot of all the stack's data (about a second, nothing
+#      stops), taken after the pull so a failed pull leaves no snapshot
 #   3. pin every service to its image digest and a hash of the config files it
 #      mounts, so compose recreates only the services that really changed
 #   4. health-gate the recreated services
@@ -285,12 +287,12 @@ if [ "$ALLOW_RED_CI" -eq 0 ]; then
 else
     echo "       NOT checking that its ci-unified run is green (--allow-red-ci)"
 fi
+echo "    1. Update the code and pull the new images from GHCR"
 if [ "$SKIP_SNAPSHOT" -eq 0 ]; then
-    echo "    1. Snapshot the stack's data (ZFS; nothing is stopped)"
+    echo "    2. Snapshot the stack's data (ZFS; nothing is stopped)"
 else
-    echo "    1. NOT snapshot the data (--skip-snapshot)"
+    echo "    2. NOT snapshot the data (--skip-snapshot)"
 fi
-echo "    2. Update the code and pull the new images from GHCR"
 echo "    3. Recreate only the services whose image or configuration changed"
 echo "    4. Health-check the recreated services; on failure roll code and"
 echo "       images back (data is never rolled back automatically)"
@@ -335,10 +337,25 @@ fi
 # Prints the images of $1 (one per line) that are not in the registry. A check
 # takes about 2.5 s from routy, so they run in parallel; the timeout keeps a
 # registry that stops answering (#1698) from holding the deploy forever.
+# With a second argument (a number of attempts) a failed lookup is tried again
+# that many times in all, PULL_RETRY_DELAY seconds apart, before the image
+# counts as missing: one TLS timeout is not a missing digest.
 missing_images() {
-    local img
+    local img tries="${2:-1}" delay="${PULL_RETRY_DELAY:-10}"
+    [[ "$tries" =~ ^[1-9][0-9]*$ ]] || tries=1
+    [[ "$delay" =~ ^[0-9]+$ ]] || delay=10
     for img in $1; do
-        timeout -k 5 60 docker manifest inspect "$img" > /dev/null 2>&1 || echo "$img" &
+        (
+            n=1
+            while ! timeout -k 5 60 docker manifest inspect "$img" > /dev/null 2>&1; do
+                if [ "$n" -ge "$tries" ]; then
+                    echo "$img"
+                    break
+                fi
+                n=$((n + 1))
+                sleep "$delay"
+            done
+        ) &
     done
     wait
 }
@@ -441,7 +458,7 @@ if [ "$FROM_DIGESTS" -eq 1 ]; then
 
     # A digest is never re-pointed, so one that is missing will not appear later
     log "Checking that every digest is in the registry..."
-    MISSING=$(missing_images "$(jq -r '[.services[]] | unique[]' "$DIGESTS_FILE")" | LC_ALL=C sort)
+    MISSING=$(missing_images "$(jq -r '[.services[]] | unique[]' "$DIGESTS_FILE")" "${PULL_ATTEMPTS:-4}" | LC_ALL=C sort)
     if [ -n "$MISSING" ]; then
         refuse_digests "$(head -n 1 <<<"$MISSING") is not in the registry (or the registry did not answer); $(wc -l <<<"$MISSING") digest(s) missing."
     fi
@@ -541,18 +558,17 @@ else
     done
 fi
 
-# 1. Snapshot, before anything is touched
-SNAPSHOT_NAME=""
+# 1. Check that a snapshot can be taken, before anything is touched. The
+#    snapshot itself comes after the pull (2b).
+#    This runs on the code of the running stack, so it also tells which dataset
+#    holds the data that is running now; the snapshot (2b) must be of that one.
+RUNNING_DATASET=""
 if [ "$SKIP_SNAPSHOT" -eq 0 ]; then
-    log "Taking the pre-deploy snapshot..."
-    if ! SNAPSHOT_NAME=$("$SCRIPT_DIR/snapshot.sh" --sha "$(deploy_short_sha "$NEW_VERSION")"); then
-        error "Snapshot failed; nothing was changed. Fix it, or deploy with --skip-snapshot."
-        notify "Deployment of $(format_version_short "$NEW_VERSION") stopped: the pre-deploy snapshot failed. Nothing was changed."
+    if ! RUNNING_DATASET=$("$SCRIPT_DIR/snapshot.sh" --check) || [ -z "$RUNNING_DATASET" ]; then
+        error "A snapshot cannot be taken; nothing was changed. Fix it, or deploy with --skip-snapshot."
+        notify "Deployment of $(format_version_short "$NEW_VERSION") stopped: a pre-deploy snapshot cannot be taken. Nothing was changed."
         exit 1
     fi
-    log "Snapshot: $SNAPSHOT_NAME"
-else
-    log "Skipping the snapshot (as requested)..."
 fi
 
 # 2. Code and images
@@ -616,7 +632,7 @@ if [ "$FROM_DIGESTS" -eq 1 ]; then
         exit 1
     fi
     log "Pulling the images by digest..."
-    if ! COMPOSE_FILE="$(compose_base_files):$WORK_DIR/override.json" dc_run pull 2>&1 | tee -a "$LOG_FILE"; then
+    if ! pull_images "$LOG_FILE" "$WORK_DIR/override.json"; then
         error "Failed to pull the images by digest from GHCR"
         restore_previous_code || true
         notify "Deployment failed: Could not pull the images of $(format_version_short "$NEW_VERSION") by digest. Nothing was restarted."
@@ -637,7 +653,7 @@ if [ "$FROM_DIGESTS" -eq 1 ]; then
 else
     # Pull prebuilt images from GHCR (while services are still running)
     log "Pulling prebuilt images from GHCR..."
-    if ! dc_base pull 2>&1 | tee -a "$LOG_FILE"; then
+    if ! pull_images "$LOG_FILE"; then
         error "Failed to pull images from GHCR"
         log "This usually means:"
         log "  - Images for tag '$IMAGE_TAG' don't exist in GHCR"
@@ -663,6 +679,36 @@ else
         exit 1
     fi
 fi
+
+# 2b. Snapshot, after the pull: a pull that fails (registry trouble) must not
+#    leave a snapshot behind, and the deploy user cannot destroy snapshots
+#    (#1698). The pull changes no data, so the snapshot still holds the data
+#    as it was before anything is restarted.
+SNAPSHOT_NAME=""
+if [ "$SKIP_SNAPSHOT" -eq 0 ]; then
+    # The new revision's snapshot.sh may be older (a rollback by --tag) and not
+    # know newer options, so the dataset is compared here, from its --check
+    # output; an old --check that prints no dataset is not compared.
+    log "Taking the pre-deploy snapshot..."
+    NEW_DATASET=$("$SCRIPT_DIR/snapshot.sh" --check) || NEW_DATASET=""
+    SNAP_RC=0
+    if [ -n "$NEW_DATASET" ] && [ "$NEW_DATASET" != "$RUNNING_DATASET" ]; then
+        error "The data mounts are on dataset $NEW_DATASET now, but the running stack's data is on $RUNNING_DATASET; a snapshot of $NEW_DATASET would not protect it"
+        SNAP_RC=1
+    else
+        SNAPSHOT_NAME=$("$SCRIPT_DIR/snapshot.sh" --sha "$(deploy_short_sha "$NEW_VERSION")") || SNAP_RC=1
+    fi
+    if [ "$SNAP_RC" -ne 0 ]; then
+        error "Snapshot failed; nothing was restarted (the new code may keep the data on another dataset than the running stack). Fix it, or deploy with --skip-snapshot."
+        restore_previous_code || true
+        notify "Deployment of $(format_version_short "$NEW_VERSION") stopped: the pre-deploy snapshot failed. Nothing was restarted."
+        exit 1
+    fi
+    log "Snapshot: $SNAPSHOT_NAME"
+else
+    log "Skipping the snapshot (as requested)..."
+fi
+
 mapfile -t SERVICES < <(long_running_services "$CONFIG_JSON")
 
 # 4. Recreate what changed, then gate it
@@ -999,7 +1045,7 @@ export IMAGE_TAG="$CURRENT_VERSION"
 log "Using IMAGE_TAG: $IMAGE_TAG"
 if [ -n "$ROLLBACK_PINS" ]; then
     log "Not pulling: rolling back to the digests that were running (--digests)"
-elif ! dc_base pull 2>&1 | tee -a "$LOG_FILE"; then
+elif ! pull_images "$LOG_FILE"; then
     warn "Pulling the previous images failed; using the images already on this host"
 fi
 
