@@ -1,6 +1,7 @@
 const { watchInputAge, DEFAULT_MAX_INPUT_AGE_MS } = require('../lib/input-age')
 const telegramAlert = require('../lib/telegram-alert')
 const boilerTank = require('../lib/boiler-tank')
+const boilerUsage = require('../lib/boiler-usage')
 
 // The longest vacation_until: 60 days (#1756)
 const MAX_VACATION_UNTIL_MS = 60 * 24 * 60 * 60 * 1000
@@ -146,6 +147,10 @@ module.exports = (name, {
   ],
   // The layer geometry of the tank model; see lib/boiler-tank.js
   tankModel = boilerTank.DEFAULT_TANK,
+  // Hot water used today (#2034), only computed and published, never used
+  // to switch the element; see lib/boiler-usage.js. boilerMeterTopic: the
+  // boiler meter with its `tot` (kWh) counter.
+  hotWaterUse = {},
   // The month of the cold water table is taken on this wall clock
   timeZone = 'Europe/Sofia',
   // The name of the boost button in the sentence
@@ -658,6 +663,69 @@ module.exports = (name, {
       }
     }
 
+    // Hot water used today (#2034): one step of the energy balance a minute.
+    // It only reads the inputs and feeds the status; it sends no command.
+    const {
+      boilerMeterTopic,
+      maxMeterAgeMs = 5 * 60 * 1000,
+      solarSettleMinutes = 10,
+      stepMs = 60 * 1000,
+      ...usageOptions
+    } = hotWaterUse
+    const usage = boilerUsage.createUsageCounter({
+      ...usageOptions,
+      startAt: Date.now(),
+      timeZone,
+      bathTempC,
+      model: tankModel
+    })
+    let meter = null // the last meter reading: { tot, at }
+    let meterAtLastStep = null // the meter reading at the last step, null when old
+    let lastStepAt = null
+    let solarSeenAt = null // the last time the solar pump ran
+    const readAt = { top: null, bottom: null } // when the last readings were made
+    const tempsFresh = () => !temperatures.isStale() &&
+      Number.isFinite(currentState.temperatureTop) && Number.isFinite(currentState.temperatureBottom)
+    // The element energy (kWh) since the last step: the meter's counter when
+    // it is fresh at both steps, else the model's element power while the
+    // element is on.
+    const elementKwh = (now, top, bottom, cold) => {
+      const meterFresh = meter !== null && now - meter.at <= maxMeterAgeMs
+      const before = meterAtLastStep
+      meterAtLastStep = meterFresh ? meter : null
+      if (lastStepAt === null) return 0
+      const hours = (now - lastStepAt) / 3600000
+      if (meterFresh && before !== null) {
+        const kwh = meter.tot - before.tot
+        // A counter that went back or jumped (a meter swap, a bad read) is no
+        // energy: at most 5 kW over the time between the two meter readings,
+        // plus 0.02 kWh for the counter's rounding. A late reading brings its
+        // energy in the step it arrives.
+        if (kwh >= 0 && kwh <= 5 * (meter.at - before.at) / 3600000 + 0.02) return kwh
+      }
+      if (!heaterOn()) return 0
+      const atElement = boilerTank.gradualProfile(bottom, top, cold, tankModel)[tankModel.elementLayer]
+      return boilerTank.elementPowerKw(elementPowerByTempKw, atElement) * hours
+    }
+    const usageStep = () => {
+      const now = Date.now()
+      if (currentState.solarCirculation) solarSeenAt = now
+      const top = currentState.temperatureTop
+      const bottom = currentState.temperatureBottom
+      const cold = boilerTank.coldWaterAt(coldWaterByMonth, now, timeZone)
+      // While the solar pump runs and a little after, the bottom sensor
+      // reads the solar coil: those steps are not counted.
+      // A reading made before the settle time ended is no baseline either.
+      const settledAt = solarSeenAt === null ? -Infinity : solarSeenAt + solarSettleMinutes * 60 * 1000
+      const solar = now < settledAt || Math.min(readAt.top, readAt.bottom) < settledAt
+      const fresh = tempsFresh() && !solar
+      const kwh = fresh ? elementKwh(now, top, bottom, cold) : null
+      if (!fresh) meterAtLastStep = null
+      usage.step({ at: now, readAt: [readAt.top, readAt.bottom], top: fresh ? top : null, bottom: fresh ? bottom : null, cold, elementKwh: kwh })
+      lastStepAt = fresh ? now : null
+    }
+    const usageStatus = () => usage.status(Date.now(), tempsFresh())
+
     // The status for monitoring: heaterState is the real state of the element
     // (see heaterOn), contactorState the last contactor status (null: none
     // yet, or no feedback configured).
@@ -676,7 +744,8 @@ module.exports = (name, {
       },
       solarCirculation: currentState.solarCirculation,
       load: loadStatus(),
-      ...bathStatus()
+      ...bathStatus(),
+      ...usageStatus()
     })
 
     const updateHeaterState = () => {
@@ -749,6 +818,7 @@ module.exports = (name, {
         if (typeof temp === 'number' && !isNaN(temp)) {
           currentState.temperatureTop = temp
           temperatures.seen('top', payload?._tz)
+          readAt.top = readingTime(payload)
           updateHeaterState()
         }
       } catch (err) {
@@ -764,6 +834,7 @@ module.exports = (name, {
         if (typeof temp === 'number' && !isNaN(temp)) {
           currentState.temperatureBottom = temp
           temperatures.seen('bottom', payload?._tz)
+          readAt.bottom = readingTime(payload)
           bottomSeen(temp, readingTime(payload))
           updateHeaterState()
         }
@@ -804,7 +875,10 @@ module.exports = (name, {
     mqtt.subscribe(solarCirculationTopic, (payload) => {
       try {
         const state = typeof payload === 'object' ? payload.state : payload
+        const wasRunning = currentState.solarCirculation
         currentState.solarCirculation = state === 'on' || state === true
+        // The settle time after the pump counts from when it stopped
+        if (currentState.solarCirculation || wasRunning) solarSeenAt = Date.now()
         updateHeaterState()
       } catch (err) {
         if (verbose) {
@@ -837,6 +911,16 @@ module.exports = (name, {
 
     // A hold or a window that runs out needs no new reading; look every 30 s.
     if (mainPowerTopic || dishwasherTopic) setInterval(loadChanged, 30 * 1000).unref?.()
+
+    if (boilerMeterTopic) {
+      mqtt.subscribe(boilerMeterTopic, (payload) => {
+        const tot = payload?.tot
+        if (typeof tot !== 'number' || !Number.isFinite(tot)) return
+        meter = { tot, at: readingTime(payload) }
+      })
+    }
+    usageStep()
+    setInterval(usageStep, stepMs).unref?.()
 
     if (contactorStatusTopic) {
       mqtt.subscribe(contactorStatusTopic, (payload) => {

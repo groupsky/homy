@@ -1088,6 +1088,29 @@ const config = {
       },
     }),
 
+    // Hot water used today (#2034): the controller's estimate in litres of
+    // 40 °C water since local midnight (or since its start, when it started
+    // later that day). Unknown while the boiler readings are old or missing.
+    // The larger draws of the day are the attributes.
+    ...haSensor({
+      name: 'boilerHotWaterUsedToday',
+      feature: 'boiler_hot_water_used_today',
+      type: 'water',
+      config: {
+        name: 'Топла вода днес',
+        device: devices.boiler,
+        object_id: 'boiler_hot_water_used_today',
+        unique_id: 'homy_boiler_hot_water_used_today',
+        icon: 'mdi:water-thermometer',
+        unit_of_measurement: 'L',
+        state_class: 'total_increasing',
+        state_topic: `homy/automation/boiler_controller/status`,
+        value_template: "{{ value_json.get('usedTodayLitres') if value_json.get('usedTodayLitres') is number else None }}",
+        json_attributes_topic: `homy/automation/boiler_controller/status`,
+        json_attributes_template: '{{ {"usedSince": value_json.get("usedSince"), "drawsToday": value_json.get("drawsToday", [])} | tojson }}'
+      },
+    }),
+
     // The result of the last mode command as a short Bulgarian sentence, so
     // a refused boost or a manual_on that cannot heat yet says why (#1975).
     // The fields of lastCommand are the attributes.

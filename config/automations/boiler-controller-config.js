@@ -174,6 +174,26 @@ module.exports = {
         inletMixLayers: 1.07,
         maxTopC: 75
       },
+      // Hot water used today (#2034): an estimate of the litres of 40 °C
+      // water drawn since local midnight, from an energy balance on the tank
+      // model. Only computed and published; no heating rule uses it. The
+      // element energy is the `tot` (kWh) counter of the boiler meter; while
+      // it is old or missing, the model's element power while the element is
+      // on. The steps while the solar pump runs and solarSettleMinutes after
+      // it are not counted (the bottom sensor then reads the solar coil).
+      hotWaterUse: {
+        boilerMeterTopic: '/modbus/secondary/boiler/reading',
+        standbyW: 40, // the tank's standing loss (30-50 W measured)
+        minStepKwh: 0.04, // a minute counts as a draw when the stored heat fell this much more than the loss (about 1 L)
+        maxCreditKwh: 0.2, // heat that shows up with no source pays back later draws, at most this much
+        maxLagKwh: 1, // element heat the sensors can be late to show; it takes their later rise first, more is a draw
+        lagMinutes: 20, // the lag is forgotten this long after the element stops
+        heatingWindowMinutes: 5, // while heating, a draw needs the stored heat to fall over this window
+        joinMinutes: 3, // draw minutes this close are one draw
+        listMinLitres: 10, // drawsToday lists the draws of this many litres or more
+        maxDraws: 20,
+        solarSettleMinutes: 10
+      },
       timeZone: 'Europe/Sofia', // the month of coldWaterByMonth
       boostButtonName: 'Загрей целия бойлер', // the button below, in the sentence
       verbose: true
