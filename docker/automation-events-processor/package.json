@@ -7,7 +7,7 @@
   "main": "index.js",
   "scripts": {
     "start": "node index.js",
-    "test": "jest",
+    "test": "NODE_OPTIONS=--experimental-vm-modules jest",
     "test:watch": "jest --watch"
   },
   "dependencies": {
@@ -15,7 +15,9 @@
     "mqtt": "^5.16.1"
   },
   "devDependencies": {
-    "jest": "^30.5.2"
+    "jest": "^30.5.2",
+    "mqtt-packet": "^9.0.2",
+    "msw": "^2.15.0"
   },
   "jest": {
     "testEnvironment": "node",
