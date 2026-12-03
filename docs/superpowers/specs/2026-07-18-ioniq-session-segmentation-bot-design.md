@@ -242,6 +242,11 @@ is robust even across a total sleep gap.
   energy_in_kwh / ac_energy_kwh` (verified overnight case: 10.1 kWh pack / 12.46 kWh AC = 81%). A **relative**
   threshold (not tier-hardcoded) keeps this correct across all three tiers and any future one.
   `duration_is_charge: true`. (Meter and car share the same server clock; edges aligned within ~5–9 min.)
+  When the rest closes while the meter is still in its on state (the car drove away less than 2 min after
+  the load stopped, so the off edge is not confirmed yet), the charge ends at the first low reading, but only
+  if that reading is at most `meterEndpointMaxAgeMs` (15 min) before the rest end. If the meter still shows
+  load, or the low reading is older, the charge stays unbounded. The matched on and off edges are used up when
+  the charge is finalized, so a second rest cannot take the same meter interval (#1915).
 - **`bounds: connector` / `bounds: awake`.** No meter match (away-from-home charge, or meter gap), but the
   rest contains captured `charge_connector` `0→1`/`1→0` edges or intermediate awake samples → bound the
   charge at those edges. `duration_is_charge: true` (`ac_energy_kwh`/`charge_efficiency` null — no meter).
