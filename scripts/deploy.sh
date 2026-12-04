@@ -52,6 +52,8 @@ CI_RUNS_URL="${CI_RUNS_URL:-https://api.github.com/repos/groupsky/homy/actions/w
 IMAGE_WAIT_SECONDS="${IMAGE_WAIT_SECONDS:-1800}"
 IMAGE_WAIT_INTERVAL="${IMAGE_WAIT_INTERVAL:-30}"
 FROM_DIGESTS=0
+# --digests refuses a file with a "tag" source unless this is set (#2035)
+ALLOW_TAG_SOURCES=0
 # Where CI publishes image-digests.json and its signature: the assets of the
 # release image-digests-<commit SHA>. Public, so no token is needed.
 DIGESTS_RELEASE_URL="${DIGESTS_RELEASE_URL:-https://github.com/groupsky/homy/releases/download}"
@@ -88,6 +90,11 @@ Options:
                       commit (origin/master, or --tag SHA): get its signed
                       image-digests.json, check the signature with gh, and
                       never look an image tag up. Needs gh on the host.
+  --allow-tag-sources With --digests: also deploy a file in which CI read some
+                      digests from the SHA tag (source "tag"). Without it such
+                      a file is refused. This happens on the first commit
+                      after signed image digests, or when the base commit's
+                      image-digests.json was not published.
 
 Examples:
   $(basename "$0")                    # Deploy latest from master
@@ -145,6 +152,10 @@ while [[ $# -gt 0 ]]; do
             FROM_DIGESTS=1
             shift
             ;;
+        --allow-tag-sources)
+            ALLOW_TAG_SOURCES=1
+            shift
+            ;;
         *)
             echo "Unknown option: $1"
             echo "Use --help for usage information"
@@ -152,6 +163,11 @@ while [[ $# -gt 0 ]]; do
             ;;
     esac
 done
+
+if [ "$ALLOW_TAG_SOURCES" -eq 1 ] && [ "$FROM_DIGESTS" -eq 0 ]; then
+    echo "--allow-tag-sources is only for --digests: a deploy by tag uses no image-digests.json. Nothing was changed." >&2
+    exit 1
+fi
 
 # Ensure log directory exists
 mkdir -p "$DEPLOY_LOG_DIR"
@@ -439,6 +455,23 @@ if [ "$FROM_DIGESTS" -eq 1 ]; then
     done < <(jq -r '.services | to_entries[] | [.key, (.value | tostring)] | @tsv' "$DIGESTS_FILE")
     jq '.services' "$DIGESTS_FILE" > "$DIGESTS_PINS"
 
+    # CI read these digests from the SHA tag (no build output and no base list
+    # had them): signed, but only as trusted as the tag was when CI read it.
+    # Someone who could re-point the tag then could have put their image in
+    # the list, so such a file is refused unless --allow-tag-sources (#2035)
+    TAG_SOURCED=$(jq -r '(.sources | if type == "object" then . else {} end) as $s
+        | .services | to_entries[]
+        | select($s[.value | split("@")[0] | ltrimstr("ghcr.io/groupsky/homy/")] == "tag")
+        | .key' "$DIGESTS_FILE")
+    if [ -n "$TAG_SOURCED" ]; then
+        if [ "$ALLOW_TAG_SOURCES" -eq 0 ]; then
+            refuse_digests "In image-digests.json, CI read the digest of $(wc -l <<<"$TAG_SOURCED") service(s) from the SHA tag, not from the build or a signed base list: $(paste -sd, <<<"$TAG_SOURCED" | sed 's/,/, /g'). This happens on the first commit after signed image digests (#2031), or when the image-digests.json of the base commit was not published. Check those images (see docs/DEPLOYMENT.md), then deploy again with --allow-tag-sources."
+        fi
+        while IFS= read -r svc; do
+            warn "$svc: its digest came from the SHA tag, not from the build or the base list (source \"tag\" in image-digests.json; --allow-tag-sources)"
+        done <<<"$TAG_SOURCED"
+    fi
+
     # A digest is never re-pointed, so one that is missing will not appear later
     log "Checking that every digest is in the registry..."
     MISSING=$(missing_images "$(jq -r '[.services[]] | unique[]' "$DIGESTS_FILE")" | LC_ALL=C sort)
@@ -446,17 +479,6 @@ if [ "$FROM_DIGESTS" -eq 1 ]; then
         refuse_digests "$(head -n 1 <<<"$MISSING") is not in the registry (or the registry did not answer); $(wc -l <<<"$MISSING") digest(s) missing."
     fi
     log "All $(jq '.services | length' "$DIGESTS_FILE") services have a signed digest that is in the registry"
-    # CI read these digests from the SHA tag (no build output and no base list
-    # had them): signed, but only as trusted as the tag was then. Shown, not
-    # refused
-    while IFS= read -r svc; do
-        if [ -n "$svc" ]; then
-            warn "$svc: its digest came from the SHA tag, not from the build or the base list (source \"tag\" in image-digests.json)"
-        fi
-    done < <(jq -r '(.sources | if type == "object" then . else {} end) as $s
-        | .services | to_entries[]
-        | select($s[.value | split("@")[0] | ltrimstr("ghcr.io/groupsky/homy/")] == "tag")
-        | .key' "$DIGESTS_FILE")
 else
     # The images CI pushes with that tag: every homy image named with ${IMAGE_TAG}
     # in the new commit's docker-compose.yml (the file on disk when the tag is not
@@ -932,6 +954,8 @@ if [ "${#BLOCKERS[@]}" -gt 0 ]; then
     # old version, not its tags
     REDEPLOY="scripts/deploy.sh --tag $CURRENT_VERSION --force"
     [ "$FROM_DIGESTS" -eq 1 ] && REDEPLOY="scripts/deploy.sh --digests --tag $CURRENT_VERSION --force"
+    # the previous version may have "tag" sources too (if refused, the refusal says so)
+    [ "$ALLOW_TAG_SOURCES" -eq 1 ] && REDEPLOY="scripts/deploy.sh --digests --allow-tag-sources --tag $CURRENT_VERSION --force"
     if [ -n "$SNAPSHOT_NAME" ]; then
         RECOVERY="Either fix forward, or go back to $CURRENT_VERSION with its data from before this deploy:
   1. sudo scripts/restore-snapshot.sh --no-start --snapshot $SNAPSHOT_NAME ${BLOCKERS[*]}

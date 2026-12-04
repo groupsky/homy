@@ -99,10 +99,10 @@ jobs:
           cd scripts/tests
           ./bats-core/bin/bats master-base-ref.bats
 
-      - name: Run CI image digests tests
+      - name: Run CI image digests and 5B retag source tests
         run: |
           cd scripts/tests
-          ./bats-core/bin/bats image-digests.bats
+          ./bats-core/bin/bats image-digests.bats retag-source.bats
 
       - name: Test Summary
         if: always()
