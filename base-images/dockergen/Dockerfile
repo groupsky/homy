@@ -1,1 +1,1 @@
-FROM jwilder/docker-gen:0.17.2
+FROM jwilder/docker-gen:0.18.0
