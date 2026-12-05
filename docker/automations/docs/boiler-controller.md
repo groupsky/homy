@@ -398,6 +398,89 @@ them to InfluxDB: it reads only its own named fields.
 Tests: `docker/automations/lib/boiler-tank.test.js` (the table above, the sentence) and
 `docker/automations/bots/boiler-controller-baths.test.js` (the status, old and missing readings).
 
+### Hot water used today (#2034)
+
+The status says how much hot water was drawn since local midnight, in **litres of 40 °C water** (the
+unit of [Baths ready](#baths-ready-1984): 65 L is one bath). **It is an estimate**: there is no water
+meter. It counts **hot water only**: cold water from the taps and the toilet is not in it. Like the
+baths, it is only computed and published: no heating rule, target or hold uses it, and it never sends
+a relay command.
+
+**Method** (`docker/automations/lib/boiler-usage.js`, settings in `hotWaterUse`). One step a minute,
+an energy balance on the tank:
+
+```
+heat out (kWh) = element energy − (stored heat now − stored heat a step ago) − standing loss
+litres of 40 °C = heat out ÷ (1.163 Wh per litre per K × (40 − cold water °C) ÷ 1000)
+```
+
+- **Stored heat:** the gradual profile of the two sensors (see Baths ready), above the cold water of
+  the month (`coldWaterByMonth`, the same as the baths).
+- **Element energy:** the `tot` (kWh) counter of the boiler meter (`boilerMeterTopic`). When the meter
+  reading is older than 5 minutes, the model's element power (`elementPowerByTempKw`) while the
+  element is on, and nothing while it is off.
+- **Standing loss:** `standbyW` (40 W; 30–50 W measured).
+- **Noise floor:** a step is a draw only when the stored heat fell by more than the standing loss plus
+  `minStepKwh` (0.04 kWh, about 1.2 L of 40 °C water in winter). While the element heats, a step is
+  also a draw when the stored heat fell at all, fell by `minStepKwh` more than the loss over the last
+  `heatingWindowMinutes` (5), and its heat out is `minStepKwh` or more. Then all its heat out counts,
+  the element's part too. So sensor noise, and heat the element gave that the sensors do not show yet,
+  are no draw. Heat that shows up with no source (the sensors catching up with the element, a reading
+  back up after a dip) is kept as a credit, at most `maxCreditKwh` (0.2 kWh), and the next draw step
+  pays it back first. A small rest that is no draw is dropped, so slow drift never adds up to a draw.
+- **Sensor lag of the element:** the element's heat that the sensors do not show yet is kept as lag
+  (at most `maxLagKwh`, 1 kWh, for `lagMinutes`, 20 min, after the element stops). When the sensors
+  show it later, the lag takes that rise first, so it is no credit against the next draw. Unseen heat
+  beyond `maxLagKwh` left the tank: it counts as a draw (a draw while the stored heat still rises).
+- **Draws:** a run of draw steps; steps up to `joinMinutes` (3) apart are one draw. Draws of
+  `listMinLitres` (10 L) or more are listed, at most `maxDraws` (20), the newest last. Small draws
+  (hand washing) count in the total only.
+- **Not counted:** steps while the solar pump runs and `solarSettleMinutes` (10) after it, because
+  the bottom sensor then reads the solar coil; steps with old (see [Old input](#old-input)) or missing
+  readings; a step more than 5 minutes after the last one, or with a reading made more than 5 minutes
+  after the same reading of the last step; a reading made before the solar settle time ended. The
+  time in such a gap is lost: the count goes on from the next good step.
+- **Midnight and restart:** the count starts again at local midnight on the `timeZone` wall clock
+  (also on the days the clock changes); the minute over midnight is not counted. It is kept in memory only, so after a restart it starts again
+  at the start time; `usedSince` says which.
+
+**Status fields** on `homy/automation/boiler_controller/status`:
+
+| field | meaning |
+|---|---|
+| `usedTodayLitres` | litres of 40 °C water drawn since `usedSince`, whole litres; `null` while the readings are old or missing |
+| `usedSince` | when the count started (ISO time): local midnight, or the controller's start when it started later that day |
+| `drawsToday` | the larger draws since `usedSince`: `[{ start, minutes, litres }]`, `start` an ISO time, at most 20, the newest last; a draw still going on is in it |
+
+They go out with every status (each decision change and the 15-minute heartbeat), so they can be up
+to 15 minutes old.
+
+**Limits.**
+
+- The cold water of a draw first fills the tank under the bottom sensor (about 57 L of tank water).
+  So a draw from a fully hot tank shows only in part at first; the rest shows when a later draw
+  pushes the cold water up past the sensor. On a simulated layered tank one bath of 65 L was counted
+  55–120 % of its real litres, depending on the tank before it (best with the bottom near 40 °C); the
+  total of three baths in a row was within 10 %.
+- If the element reheats that cold water before the sensor sees it, that part is never counted: the
+  estimate is low then.
+- Draws while the solar pump runs are missed. After a restart in the 10 minutes after the pump
+  stopped, the coil's cooling may count as a little water.
+- While the element heats, up to `maxLagKwh` of a draw (about 34 L in winter) can be taken as sensor
+  lag and not counted.
+- A meter reading that comes late brings all its energy in the minute it arrives. With meter
+  readings more than 5 minutes apart, the model's element power is used instead, which is less exact.
+- The status goes out every 15 minutes, so a draw in the last minutes before midnight may never show
+  in the published total of that day.
+- Readings made before the count started (before midnight, or before a restart) are no baseline: the
+  count waits for new readings.
+- The cold water table is an upper bound: with colder real cold water, the litres are a little high.
+
+Tests: `docker/automations/lib/boiler-usage.test.js` (a known draw, idle loss, noise, element lag and a draw after it,
+old readings, midnight, a start in the middle of the day, the list) and
+`docker/automations/bots/boiler-controller-hot-water-used.test.js` (the status, the meter, the solar
+pump, the Home Assistant sensor).
+
 ### Solar System (External Controller)
 - **External solar controller** manages solar heating logic independently
 - **Circulation pump** controlled directly by external controller
@@ -422,6 +505,9 @@ Tests: `docker/automations/lib/boiler-tank.test.js` (the table above, the senten
   една след ~90 мин." (element on) or "Готови: 3,5 бани." (element off, a boost would be refused). It
   is unknown while the readings are old or missing. Its attributes are the numbers; see
   [Baths ready](#baths-ready-1984).
+- **Топла вода днес** (sensor, #2034): `usedTodayLitres` in L, the hot water used today as litres of
+  40 °C water. It is unknown while the readings are old or missing. Its attributes are `usedSince` and
+  `drawsToday`; see [Hot water used today](#hot-water-used-today-2034).
 - **Последна команда** (sensor, #1975): the `lastCommand` result as a short Bulgarian sentence, for example
   "Загряването не започна: долу е 50.4 °C, целта е 50 °C." Its attributes are the fields of `lastCommand`.
 - **Контактор**: read only since #1912 (a binary sensor; it was a switch). The switch started the
