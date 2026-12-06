@@ -55,7 +55,6 @@ const startAt = (localIso, { config = CONFIG, persisted = {} } = {}) => {
     },
     top: (value) => deliver(config.temperatureTopTopic, { state: value }),
     meter: (tot) => deliver(PLAN.boilerMeterTopic, { tot, _tz: Date.now() }),
-    dishwasher: (p) => deliver(config.dishwasherTopic, { p, _tz: Date.now() }),
     override: (value) => deliver(PLAN.overrideSetTopic, value),
     // Moves the clock on in steps of one minute; the readings stay fresh.
     // each(minute) may return new temperatures.
@@ -69,7 +68,8 @@ const startAt = (localIso, { config = CONFIG, persisted = {} } = {}) => {
     relay: () => published.filter(m => m.topic === config.boilerRelayTopic).at(-1)?.payload,
     status: () => published.filter(m => m.topic === config.automationStatusTopic).at(-1).payload,
     overrideStatus: () => published.filter(m => m.topic === PLAN.overrideStatusTopic).at(-1),
-    mainPower: (w) => deliver(config.mainPowerTopic, { total_p: w, _tz: Date.now() }),
+    // Phase A current (A) from the main meter; the gate holds a start at 19.5 A or more
+    phaseA: (ac) => deliver(config.mainMeterTopic, { ac, total_p: 1000, _tz: Date.now() }),
     // The status now, without waiting for a change or a heartbeat: the
     // override topic answers with a status, so the same value is sent again.
     statusNow: () => {
@@ -425,21 +425,30 @@ describe('boiler-controller evening plan (#1985)', () => {
       expect(boiler.status().plan.need).toBeNull()
     })
 
-    test('the dishwasher and the main power', () => {
-      const dish = inWindow()
-      dish.dishwasher(1500)
-      dish.temperatures({ top: 50, bottom: 30 })
-      expect(dish.relay()).toMatchObject({ state: false, reason: 'load_wait_dishwasher' })
-      jest.clearAllTimers()
-
-      const main = inWindow()
-      main.mainPower(7000)
-      main.temperatures({ top: 50, bottom: 30 })
-      expect(main.relay()).toMatchObject({ state: false, reason: 'load_wait_main_power' })
+    test('the phase A gate', () => {
+      const boiler = inWindow()
+      boiler.phaseA(25)
+      boiler.temperatures({ top: 50, bottom: 30 })
+      expect(boiler.relay()).toMatchObject({ state: false, reason: 'load_wait_phase_a' })
     })
   })
 
   describe('review fixes', () => {
+    test('a plan start is not stopped when the next reading moves the planned start a little later', () => {
+      const boiler = startAt(at(MONDAY, '15:00'))
+      boiler.override(6)
+      boiler.temperatures({ top: 50, bottom: 30 })
+      const first = boiler.statusNow().plan.nextStart
+      expect(first).toBeGreaterThan(Date.now())
+      // Up to the planned start: the element starts on the plan
+      boiler.run(first - Date.now(), () => null)
+      expect(boiler.relay()).toMatchObject({ state: true, reason: 'plan_day' })
+      // The bottom warms a little: less to heat, so the plan would start later
+      boiler.run(2 * MIN, () => ({ top: 50, bottom: 33 }))
+      expect(boiler.statusNow().plan.shortfallBaths).toBeGreaterThan(0)
+      expect(boiler.relay()).toMatchObject({ state: true, reason: 'plan_day' })
+    })
+
     test('no plan run without the bottom reading (a start with only the top)', () => {
       const boiler = startAt(at(MONDAY, '03:00'))
       boiler.top(54)
@@ -572,17 +581,17 @@ describe('boiler-controller evening plan (#1985)', () => {
     test('the day window is not latched while the load gate holds the start back', () => {
       const boiler = startAt(at(MONDAY, '15:00'))
       boiler.override(6)
-      boiler.mainPower(7000)
+      boiler.phaseA(25)
       boiler.temperatures({ top: 50, bottom: 30 })
       const first = boiler.statusNow().plan.nextStart
       expect(first).toBeGreaterThan(Date.now())
       // Held back past the planned start
-      boiler.run(first - Date.now() + 10 * MIN, () => { boiler.mainPower(7000); return null })
-      expect(boiler.relay()).toMatchObject({ state: false, reason: 'load_wait_main_power' })
+      boiler.run(first - Date.now() + 10 * MIN, () => { boiler.phaseA(25); return null })
+      expect(boiler.relay()).toMatchObject({ state: false, reason: 'load_wait_phase_a' })
       // A lower need moves the planned start later; the gate clears
       boiler.override(2)
-      boiler.mainPower(0)
-      boiler.run(MIN, () => { boiler.mainPower(0); return null })
+      boiler.phaseA(5)
+      boiler.run(MIN, () => { boiler.phaseA(5); return null })
       const later = boiler.statusNow().plan.nextStart
       expect(later).toBeGreaterThan(Date.now())
       expect(boiler.relay().state).toBe(false)
