@@ -96,6 +96,8 @@ jobs:
             ".github/workflows/ci-unified.yml"
             ".github/scripts/detect-changes"
             "scripts/ci/image-digests.sh"
+            "scripts/ci/base-list.sh"
+            "scripts/ci/retag-source.sh"
           )
 
           CHANGED=false
@@ -1268,7 +1270,9 @@ jobs:
           echo "✅ All tags created successfully"
 
   # Stage 5B: Retag Unchanged Images
-  # Stage 5B copies each unchanged image from the base commit's SHA tag. When
+  # Stage 5B copies each unchanged image from the base commit: the digest in
+  # the base commit's signed image-digests.json when it has one (#2035), else
+  # the base commit's SHA tag, with a warning. When
   # merges land faster than the pipeline runs, the base commit's run is often
   # still going and has not pushed those tags yet, and 5B failed (issue #1549:
   # ~20 red master runs in a row on 2026-09-10). This job waits until every run
@@ -1322,7 +1326,7 @@ jobs:
 
   retag-unchanged-images:
     name: Retag Unchanged Images
-    timeout-minutes: 5
+    timeout-minutes: 10
     needs: [detect-changes, build-app-images, version-consistency-check, healthcheck-tests, lights-integration-test, wait-for-base-run]
     # Master only. The SHA tag is the deploy contract and only master is deployed
     # from; on a branch `workflow_dispatch` this job would mint
@@ -1360,6 +1364,12 @@ jobs:
       fail-fast: false
 
     steps:
+      - name: Checkout the scripts
+        uses: actions/checkout@0c366fd6a839edf440554fa01a7085ccba70ac98 # v6.0.1
+        with:
+          sparse-checkout: scripts/ci
+          persist-credentials: false
+
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
 
@@ -1372,6 +1382,7 @@ jobs:
 
       - name: Retag existing image
         env:
+          GH_TOKEN: ${{ github.token }}
           IMAGE_NAME: ${{ matrix.image }}
           SHA: ${{ github.sha }}
           # The same base change detection compared against, so detection and
@@ -1381,9 +1392,34 @@ jobs:
           echo "=== Retagging existing image: $IMAGE_NAME ==="
 
           REPO="ghcr.io/groupsky/homy/$IMAGE_NAME"
-          BASE_IMAGE="$REPO:$BASE_SHA"
 
-          # The source manifest is the BASE COMMIT'S SHA TAG, and nothing else.
+          # What to copy (#2035): the digest the base commit's signed
+          # image-digests.json gives for this image, checked as
+          # `deploy.sh --digests` checks it. A digest cannot be re-pointed, so
+          # someone who can push to the registry and re-points the base tag
+          # before this job runs does not get their image under this commit's
+          # tag. Only when the base has no usable list (none published, a bad
+          # signature, no digest for this image, the digest not in the
+          # registry) is the base commit's SHA tag copied, with a warning.
+          # The script never fails on those: this job must not turn a master
+          # run red for a problem of the signed lists.
+          # The hard time limit keeps a slow GitHub from cancelling the job
+          # (that would turn the run red): past it, the base tag is copied.
+          RC=0
+          BASE_IMAGE=$(timeout 240 scripts/ci/retag-source.sh "$IMAGE_NAME" "$BASE_SHA" 2> "$RUNNER_TEMP/source.err") || RC=$?
+          if [ "$RC" -eq 124 ]; then
+            BASE_IMAGE="$REPO:$BASE_SHA"
+            echo "warning: $IMAGE_NAME: the signed list of the base commit $BASE_SHA took longer than 240 s; copying the base tag $BASE_IMAGE" >> "$RUNNER_TEMP/source.err"
+          elif [ "$RC" -ne 0 ]; then
+            cat "$RUNNER_TEMP/source.err" >&2
+            echo "::error::Could not choose the source of $IMAGE_NAME (base $BASE_SHA)"
+            exit 1
+          fi
+          cat "$RUNNER_TEMP/source.err" >&2
+          sed -n 's/^warning: /::warning title=Retag source::/p' "$RUNNER_TEMP/source.err"
+
+          # The source manifest is the BASE COMMIT'S image (its signed digest,
+          # or its SHA tag), and nothing else.
           #
           # It is tempting to fall back to :latest when the base has no tag - the
           # first version of this fix did. That is wrong, and wrong silently. The
@@ -1435,7 +1471,10 @@ jobs:
           fi
 
           SOURCE="$BASE_IMAGE"
-          echo "Source: $SOURCE (base SHA)"
+          case "$SOURCE" in
+            *@sha256:*) echo "Source: $SOURCE (the base commit's signed image-digests.json)" ;;
+            *) echo "Source: $SOURCE (the base commit's SHA tag)" ;;
+          esac
 
           # The commit SHA tag is what deploy.sh pins IMAGE_TAG to, so EVERY
           # service needs one or a default deploy dies on `manifest unknown`.
@@ -1729,6 +1768,39 @@ jobs:
               sed -n 's/^warning: /- ⚠️ /p' "$RUNNER_TEMP/digests.err"
             fi
           } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: "Dry run: the source stage 5B would copy each image from"
+        if: github.event_name == 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COMMIT: ${{ steps.record.outputs.commit }}
+        run: |
+          set -euo pipefail
+          # Stage 5B runs on master only. Here it is asked, for every image of
+          # the dry-run commit, what it would copy if that commit were the
+          # base: the digest of the commit's signed list (#2035). Nothing is
+          # tagged. A warning means 5B would fall back to the base tag.
+          if grep -q 'has no published image-digests.json' "$RUNNER_TEMP/digests.err"; then
+            echo "::notice::$COMMIT has no published image-digests.json (a problem of master, not of this pull request); 5B would copy its tags. Nothing to check."
+            exit 0
+          fi
+          FAILED=0
+          for IMAGE in $(jq -r '[.services[] | ltrimstr("ghcr.io/groupsky/homy/") | split("@")[0]] | unique[]' image-digests.json); do
+            WANT=$(jq -r --arg i "$IMAGE" 'first(.services[] | select(startswith("ghcr.io/groupsky/homy/" + $i + "@")))' image-digests.json)
+            GOT=$(scripts/ci/retag-source.sh "$IMAGE" "$COMMIT" 2> "$RUNNER_TEMP/source.err") || { cat "$RUNNER_TEMP/source.err" >&2; FAILED=1; continue; }
+            sed -n 's/^warning: /::warning title=Retag source::/p' "$RUNNER_TEMP/source.err"
+            if [ "$GOT" = "$WANT" ]; then
+              echo "✅ $IMAGE: $GOT"
+            else
+              echo "❌ $IMAGE: 5B would copy $GOT, the signed list has $WANT"
+              FAILED=1
+            fi
+          done
+          if [ "$FAILED" -ne 0 ]; then
+            echo "::error::Stage 5B would not copy every image from the signed list of $COMMIT"
+            exit 1
+          fi
+          echo "Stage 5B would copy every image of $COMMIT from its signed list." >> "$GITHUB_STEP_SUMMARY"
 
   # ============================================================================
   # Stage 5E: Sign Image Digests (#2031)

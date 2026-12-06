@@ -1407,11 +1407,38 @@ OLDSNAP
     assert_output --partial "--pull never"
 }
 
-@test "deploy.sh --digests: a digest read from the SHA tag is shown before the pull, not refused" {
-    digests_release "$NEW" "" '{"automations": "tag", "homeassistant": "base", "volman": "build"}'
+@test "deploy.sh --digests: a digest read from the SHA tag is refused without --allow-tag-sources, before the pull" {
+    digests_release "$NEW" "" '{"automations": "tag", "homeassistant": "tag", "volman": "base"}'
     mark_changed automations
 
     run deploy --digests
+    assert_failure
+    # names the services, says when it happens and how to go on
+    assert_output --partial "automations, ha"
+    refute_output --regexp "refused.*volman"
+    assert_output --partial "the first commit after signed image digests"
+    assert_output --partial "--allow-tag-sources"
+    assert_output --partial "Nothing was changed."
+
+    # refused before any registry lookup, pull, snapshot or checkout
+    run lookups
+    assert_output ""
+    run calls
+    refute_output --partial "compose pull"
+    refute_output --partial "compose up"
+    assert_equal "$(wc -l < "$MOCK_DIR/zfs/snapshots")" "0"
+    run cat "$GIT_CALLS"
+    refute_output --partial "checkout"
+    assert_equal "$(cat "$VERSION_FILE")" "$OLD"
+    run cat "$MOCK_DIR/notify.log"
+    assert_output --partial "--allow-tag-sources"
+}
+
+@test "deploy.sh --digests --allow-tag-sources: a digest read from the SHA tag is shown before the pull, and deployed" {
+    digests_release "$NEW" "" '{"automations": "tag", "homeassistant": "base", "volman": "build"}'
+    mark_changed automations
+
+    run deploy --digests --allow-tag-sources
     assert_success
     assert_output --partial "Deployment successful"
     # one line for the one service whose source is "tag", none for the others
@@ -1424,15 +1451,32 @@ OLDSNAP
     assert_output --partial "its digest came from the SHA tag"
 }
 
-@test "deploy.sh --digests: each service whose digest was read from the SHA tag gets its own line" {
+@test "deploy.sh --digests --allow-tag-sources: each service whose digest was read from the SHA tag gets its own line" {
     digests_release "$NEW" "" '{"automations": "tag", "homeassistant": "tag", "volman": "base"}'
     mark_changed automations
 
-    run deploy --digests
+    run deploy --digests --allow-tag-sources
     assert_success
     assert_line --partial "WARNING: automations: its digest came from the SHA tag"
     assert_line --partial "WARNING: ha: its digest came from the SHA tag"
     refute_line --partial "WARNING: volman: its digest came from the SHA tag"
+}
+
+@test "deploy.sh --digests --allow-tag-sources: a file with no \"tag\" source deploys as without the flag" {
+    digests_release "$NEW" "" '{"automations": "build", "homeassistant": "base", "volman": "base"}'
+    mark_changed automations
+    run deploy --digests --allow-tag-sources
+    assert_success
+    refute_output --partial "its digest came from the SHA tag"
+}
+
+@test "deploy.sh: --allow-tag-sources without --digests is refused, nothing is changed" {
+    run deploy --allow-tag-sources
+    assert_failure
+    assert_output --partial "--allow-tag-sources is only for --digests"
+    run calls
+    refute_output --partial "compose pull"
+    assert_equal "$(cat "$VERSION_FILE")" "$OLD"
 }
 
 @test "deploy.sh --digests: sources without \"tag\" show no tag warning" {
@@ -1690,6 +1734,15 @@ SLEEP
     assert_output --partial "scripts/deploy.sh --digests --tag $OLD --force"
     run cat "$PROJECT_DIR/.deploy-blocked"
     assert_output --partial "scripts/deploy.sh --digests --tag $OLD --force"
+}
+
+@test "deploy.sh --digests --allow-tag-sources: a stateful block prints the recovery command with the flag" {
+    digests_release "$NEW" "" '{"automations": "tag", "homeassistant": "base", "volman": "base"}'
+    recreate_on_up 1 ha img-h2 running unhealthy
+
+    run deploy --digests --allow-tag-sources
+    assert_failure
+    assert_output --partial "scripts/deploy.sh --digests --allow-tag-sources --tag $OLD --force"
 }
 
 @test "deploy.sh --digests: a build-only service (image: null, e.g. from a host override) is refused before the pull" {
