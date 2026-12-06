@@ -17,6 +17,8 @@ load test_helper
 
 setup() {
     setup_test_env
+    # pulls fail in several tests below; do not wait between the retries
+    export PULL_RETRY_DELAY=0
 
     export GIT_CALLS="$TEST_DIR/git-calls.log"
     : > "$GIT_CALLS"

@@ -562,9 +562,11 @@ fi
 #    snapshot itself comes after the pull (2b).
 #    This runs on the code of the running stack, so it also tells which dataset
 #    holds the data that is running now; the snapshot (2b) must be of that one.
+#    A snapshot.sh from before this check printed the dataset prints nothing
+#    on success; then the running dataset is not known and 2b cannot compare.
 RUNNING_DATASET=""
 if [ "$SKIP_SNAPSHOT" -eq 0 ]; then
-    if ! RUNNING_DATASET=$("$SCRIPT_DIR/snapshot.sh" --check) || [ -z "$RUNNING_DATASET" ]; then
+    if ! RUNNING_DATASET=$("$SCRIPT_DIR/snapshot.sh" --check); then
         error "A snapshot cannot be taken; nothing was changed. Fix it, or deploy with --skip-snapshot."
         notify "Deployment of $(format_version_short "$NEW_VERSION") stopped: a pre-deploy snapshot cannot be taken. Nothing was changed."
         exit 1
@@ -687,16 +689,24 @@ fi
 SNAPSHOT_NAME=""
 if [ "$SKIP_SNAPSHOT" -eq 0 ]; then
     # The new revision's snapshot.sh may be older (a rollback by --tag) and not
-    # know newer options, so the dataset is compared here, from its --check
-    # output; an old --check that prints no dataset is not compared.
+    # know newer options, so the dataset is compared here: first from its
+    # --check output, and again from the name of the snapshot it took
+    # (DATASET@NAME), because an old --check prints no dataset.
     log "Taking the pre-deploy snapshot..."
     NEW_DATASET=$("$SCRIPT_DIR/snapshot.sh" --check) || NEW_DATASET=""
     SNAP_RC=0
-    if [ -n "$NEW_DATASET" ] && [ "$NEW_DATASET" != "$RUNNING_DATASET" ]; then
+    if [ -n "$NEW_DATASET" ] && [ -n "$RUNNING_DATASET" ] && [ "$NEW_DATASET" != "$RUNNING_DATASET" ]; then
         error "The data mounts are on dataset $NEW_DATASET now, but the running stack's data is on $RUNNING_DATASET; a snapshot of $NEW_DATASET would not protect it"
         SNAP_RC=1
+    elif SNAPSHOT_NAME=$("$SCRIPT_DIR/snapshot.sh" --sha "$(deploy_short_sha "$NEW_VERSION")"); then
+        if [ -n "$RUNNING_DATASET" ] && [ "${SNAPSHOT_NAME%%@*}" != "$RUNNING_DATASET" ]; then
+            error "The snapshot $SNAPSHOT_NAME is not of the running stack's dataset $RUNNING_DATASET, so it would not protect it"
+            SNAP_RC=1
+        elif [ -z "$RUNNING_DATASET" ]; then
+            warn "The running snapshot.sh did not say which dataset holds the data, so the snapshot's dataset was not compared"
+        fi
     else
-        SNAPSHOT_NAME=$("$SCRIPT_DIR/snapshot.sh" --sha "$(deploy_short_sha "$NEW_VERSION")") || SNAP_RC=1
+        SNAP_RC=1
     fi
     if [ "$SNAP_RC" -ne 0 ]; then
         error "Snapshot failed; nothing was restarted (the new code may keep the data on another dataset than the running stack). Fix it, or deploy with --skip-snapshot."

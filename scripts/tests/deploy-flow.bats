@@ -1316,6 +1316,52 @@ OLDSNAP
     assert_equal "$(wc -l < "$MOCK_DIR/zfs/snapshots")" "1"
 }
 
+# An older snapshot.sh: --check succeeds but prints no dataset. With
+# SILENT_AFTER=n, the first n checks still print it (the running revision is
+# new, the target revision is old).
+old_check_snapshot() {
+    mv "$PROJECT_DIR/scripts/snapshot.sh" "$PROJECT_DIR/scripts/snapshot-real.sh"
+    cat > "$PROJECT_DIR/scripts/snapshot.sh" <<'OLDSNAP'
+#!/bin/bash
+real="$(dirname "$0")/snapshot-real.sh"
+if [ "${1:-}" = "--check" ]; then
+    count_file="$MOCK_DIR/check-count"
+    n=$(( $(cat "$count_file" 2>/dev/null || echo 0) + 1 ))
+    echo "$n" > "$count_file"
+    if [ "$n" -le "${SILENT_AFTER:-0}" ]; then
+        exec "$real" "$@"
+    fi
+    "$real" "$@" > /dev/null
+    exit $?
+fi
+exec "$real" "$@"
+OLDSNAP
+    chmod +x "$PROJECT_DIR/scripts/snapshot.sh"
+}
+
+@test "deploy.sh: the first deploy works while the running snapshot.sh --check prints no dataset" {
+    old_check_snapshot
+    run deploy
+    assert_success
+    assert_output --partial "the snapshot's dataset was not compared"
+    assert_equal "$(wc -l < "$MOCK_DIR/zfs/snapshots")" "1"
+}
+
+@test "deploy.sh: a target snapshot.sh whose --check prints no dataset is still checked by the snapshot name" {
+    old_check_snapshot
+    export SILENT_AFTER=1
+    DATA2="$TEST_DIR/tank/other"
+    mkdir -p "$DATA2/home-assistant"
+    printf '%s\t%s\n' "$DATA" "tank/homy" "$DATA2" "tank/other" > "$MOCK_DIR/zfs/datasets"
+    jq --arg d "$DATA2" '.services.ha.volumes[0].source = ($d + "/home-assistant")' "$MOCK_DIR/config.json" > "$MOCK_DIR/config-after-pull.json"
+
+    run deploy
+    assert_failure
+    assert_output --partial "is not of the running stack's dataset tank/homy"
+    assert_equal "$(up_count)" "0"
+    assert_equal "$(cat "$MOCK_DIR/head")" "$OLD"
+}
+
 @test "deploy.sh: keeps a COMPOSE_PARALLEL_LIMIT from the project's .env" {
     unset COMPOSE_PARALLEL_LIMIT
     echo "COMPOSE_PARALLEL_LIMIT=3" >> "$PROJECT_DIR/.env"
