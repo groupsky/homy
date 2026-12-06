@@ -7,13 +7,15 @@
   "main": "index.js",
   "scripts": {
     "start": "index.js",
-    "test": "jest"
+    "test": "NODE_OPTIONS=--experimental-vm-modules jest"
   },
   "dependencies": {
     "@influxdata/influxdb-client": "^1.35.0",
     "mqtt": "^5.16.1"
   },
   "devDependencies": {
-    "jest": "^30.5.2"
+    "jest": "^30.5.2",
+    "mqtt-packet": "^9.0.2",
+    "msw": "^2.15.0"
   }
 }
