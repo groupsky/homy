@@ -54,6 +54,9 @@ if [ "$1" = "compose" ]; then
     # fail-pull-times: the first N pulls fail, then they work (a flaky registry)
     if [ "$sub" = pull ]; then
         echo "${COMPOSE_PARALLEL_LIMIT:-unset}" >> "$MOCK_DIR/pull-limit.log"
+        # config-after-pull.json: what the config of the new code looks like
+        # (the pull comes after the checkout; the early checks see the old one)
+        [ -f "$MOCK_DIR/config-after-pull.json" ] && mv "$MOCK_DIR/config-after-pull.json" "$MOCK_DIR/config.json"
         if [ -s "$MOCK_DIR/fail-pull-times" ] && [ "$(cat "$MOCK_DIR/fail-pull-times")" -gt 0 ]; then
             echo $(($(cat "$MOCK_DIR/fail-pull-times") - 1)) > "$MOCK_DIR/fail-pull-times"
             echo "mock: net/http: TLS handshake timeout" >&2
@@ -191,7 +194,7 @@ case "$1" in
         shift
         fmt=""
         if [ "$1" = "--format" ]; then fmt="$2"; shift 2; fi
-        img=$(jq -c --arg i "$1" '.[] | select((.RepoTags // []) | index($i))' "$MOCK_DIR/images.json" | head -n1)
+        img=$(jq -c --arg i "$1" '.[] | select(((.RepoTags // []) + (.RepoDigests // [])) | index($i))' "$MOCK_DIR/images.json" | head -n1)
         if [ -z "$img" ]; then
             echo "Error: No such image: $1" >&2
             exit 1

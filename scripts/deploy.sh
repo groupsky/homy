@@ -16,6 +16,11 @@
 #      A stateful service whose image changed is left for a manual restore
 #      from the snapshot (restore-snapshot.sh).
 #
+# With --digests the images are not found by tag. Step 0 gets the commit's
+# image-digests.json from CI (a release asset), checks its signature with
+# `gh attestation verify` and checks each digest in the registry; steps 2 and 3
+# pull and pin exactly those digests. See docs/DEPLOYMENT.md (#2031).
+#
 
 set -euo pipefail
 
@@ -48,6 +53,19 @@ CI_WAIT_INTERVAL="${CI_WAIT_INTERVAL:-120}"
 CI_RUNS_URL="${CI_RUNS_URL:-https://api.github.com/repos/groupsky/homy/actions/workflows/ci-unified.yml/runs}"
 IMAGE_WAIT_SECONDS="${IMAGE_WAIT_SECONDS:-1800}"
 IMAGE_WAIT_INTERVAL="${IMAGE_WAIT_INTERVAL:-30}"
+FROM_DIGESTS=0
+# Where CI publishes image-digests.json and its signature: the assets of the
+# release image-digests-<commit SHA>. Public, so no token is needed.
+DIGESTS_RELEASE_URL="${DIGESTS_RELEASE_URL:-https://github.com/groupsky/homy/releases/download}"
+# Who may sign it: the ci-unified workflow of this repository, run on master.
+# An exact match of the certificate's identity, not gh's --signer-workflow
+# (a prefix regex, in which the dots match any character).
+DIGESTS_REPO="groupsky/homy"
+DIGESTS_SIGNER="https://github.com/groupsky/homy/.github/workflows/ci-unified.yml@refs/heads/master"
+DIGESTS_OIDC_ISSUER="https://token.actions.githubusercontent.com"
+# CI publishes the file in its last stages, after the tests and the retag,
+# so it may take longer to appear than the images
+DIGESTS_WAIT_SECONDS="${DIGESTS_WAIT_SECONDS:-3600}"
 
 usage() {
     cat <<EOF
@@ -68,6 +86,10 @@ Options:
   --skip-backup       Old name of --skip-snapshot
   --allow-red-ci      Deploy even when the commit's ci-unified run on GitHub
                       is not green (failed, still running, or unknown)
+  --digests           Deploy exactly the image digests CI recorded for the
+                      commit (origin/master, or --tag SHA): get its signed
+                      image-digests.json, check the signature with gh, and
+                      never look an image tag up. Needs gh on the host.
 
 Examples:
   $(basename "$0")                    # Deploy latest from master
@@ -75,6 +97,7 @@ Examples:
   $(basename "$0") --tag latest -f    # Force redeploy latest
   $(basename "$0") -t feature-x -y    # Deploy branch without confirmation
   $(basename "$0") --skip-snapshot    # Deploy on a host without ZFS (requires confirmation)
+  $(basename "$0") --digests -t abc1234  # Deploy the signed digests of a commit
 
 Environment Variables:
   IMAGE_TAG             Alternative way to specify image tag (--tag takes precedence)
@@ -84,6 +107,8 @@ Environment Variables:
   IMAGE_WAIT_SECONDS    Wait this long for CI to push the images of the new
                         version before giving up (default 1800)
   IMAGE_WAIT_INTERVAL   Seconds between two registry checks (default 30)
+  DIGESTS_WAIT_SECONDS  With --digests: wait this long for CI to publish
+                        image-digests.json (default 3600)
   CI_WAIT_SECONDS       Wait this long for the commit's ci-unified run to
                         finish before giving up (default 3600)
   CI_WAIT_INTERVAL      Seconds between two GitHub checks (default 120)
@@ -116,6 +141,10 @@ while [[ $# -gt 0 ]]; do
             ;;
         --allow-red-ci)
             ALLOW_RED_CI=1
+            shift
+            ;;
+        --digests)
+            FROM_DIGESTS=1
             shift
             ;;
         *)
@@ -186,6 +215,29 @@ log "Fetching latest changes from origin..."
 git_no_submodules fetch origin master
 
 NEW_VERSION="${IMAGE_TAG:-$(git rev-parse origin/master)}"
+
+# --digests: CI records digests only for commits, so the target must resolve to
+# one. It is then checked out exactly (as --tag SHA is), not pulled from
+# origin/master, which may have moved on since the fetch.
+if [ "$FROM_DIGESTS" -eq 1 ]; then
+    # A (short or full) commit SHA only: a branch name such as master would
+    # resolve to the local branch, which may not be the commit CI signed
+    if [ -n "${IMAGE_TAG:-}" ] && ! [[ "$IMAGE_TAG" =~ ^[0-9a-f]{7,40}$ ]]; then
+        error "--digests needs a commit: '$IMAGE_TAG' is not a commit SHA (a branch name or latest is refused). Nothing was changed."
+        exit 1
+    fi
+    if ! sha=$(git rev-parse --verify -q "${NEW_VERSION}^{commit}" 2>/dev/null) || \
+       ! [[ "$sha" =~ ^[0-9a-f]{40}$ ]]; then
+        error "--digests needs a commit: '$NEW_VERSION' is not a commit this repository knows. Nothing was changed."
+        exit 1
+    fi
+    NEW_VERSION="$sha"
+    IMAGE_TAG="$sha"
+    if ! command -v gh > /dev/null 2>&1; then
+        error "--digests needs the GitHub CLI (gh) to check the signature of image-digests.json. Nothing was changed."
+        exit 1
+    fi
+fi
 log "Target version: $NEW_VERSION"
 
 if [ "$CURRENT_VERSION" = "$NEW_VERSION" ] && [ "$FORCE_DEPLOY" -eq 0 ]; then
@@ -219,9 +271,17 @@ echo ""
 echo "  Current version:  $CURRENT_VERSION"
 echo "  Target version:   $NEW_VERSION"
 echo "  Force deploy:     $FORCE_DEPLOY"
+if [ "$FROM_DIGESTS" -eq 1 ]; then
+    echo "  Images:           the digests in the signed image-digests.json (--digests)"
+fi
 echo ""
 echo "  This will:"
-echo "    0. Wait until CI has pushed the new images (up to ${IMAGE_WAIT_SECONDS} s)"
+if [ "$FROM_DIGESTS" -eq 1 ]; then
+    echo "    0. Get the signed image digests from CI (up to ${DIGESTS_WAIT_SECONDS} s), check"
+    echo "       the signature and that every digest is in the registry"
+else
+    echo "    0. Wait until CI has pushed the new images (up to ${IMAGE_WAIT_SECONDS} s)"
+fi
 if [ "$ALLOW_RED_CI" -eq 0 ]; then
     echo "       and its ci-unified run is green (up to ${CI_WAIT_SECONDS} s)"
 else
@@ -274,43 +334,174 @@ if [ -n "$IMAGE_TAG" ] && sha=$(git rev-parse --verify -q "${IMAGE_TAG}^{commit}
     PULL_TAG="$sha"
 fi
 
-# The images CI pushes with that tag: every homy image named with ${IMAGE_TAG}
-# in the new commit's docker-compose.yml (the file on disk when the tag is not
-# a commit). Not the compose files on disk: an image the new commit removes
-# would never appear.
-COMPOSE_TEXT=$(git show "$PULL_TAG:docker-compose.yml" 2>/dev/null || true)
-[ -n "$COMPOSE_TEXT" ] || COMPOSE_TEXT=$(cat "$PROJECT_DIR/docker-compose.yml" 2>/dev/null || true)
-# shellcheck disable=SC2016  # matches the literal ${IMAGE_TAG} in the file
-WAIT_IMAGES=$(grep -E '^[[:space:]]*image:' <<<"$COMPOSE_TEXT" |
-    grep -oE 'ghcr\.io/groupsky/homy/[A-Za-z0-9._/-]+:\$\{IMAGE_TAG' |
-    sed 's/:\${IMAGE_TAG$//' | LC_ALL=C sort -u | sed "s|\$|:$PULL_TAG|" || true)
-
 # Prints the images of $1 (one per line) that are not in the registry. A check
 # takes about 2.5 s from routy, so they run in parallel; the timeout keeps a
 # registry that stops answering (#1698) from holding the deploy forever.
+# With a second argument (a number of attempts) a failed lookup is tried again
+# that many times in all, PULL_RETRY_DELAY seconds apart, before the image
+# counts as missing: one TLS timeout is not a missing digest.
 missing_images() {
-    local img
+    local img tries="${2:-1}" delay="${PULL_RETRY_DELAY:-10}"
+    [[ "$tries" =~ ^[1-9][0-9]*$ ]] || tries=1
+    [[ "$delay" =~ ^[0-9]+$ ]] || delay=10
     for img in $1; do
-        timeout -k 5 60 docker manifest inspect "$img" > /dev/null 2>&1 || echo "$img" &
+        (
+            n=1
+            while ! timeout -k 5 60 docker manifest inspect "$img" > /dev/null 2>&1; do
+                if [ "$n" -ge "$tries" ]; then
+                    echo "$img"
+                    break
+                fi
+                n=$((n + 1))
+                sleep "$delay"
+            done
+        ) &
     done
     wait
 }
 
-if [ -z "$WAIT_IMAGES" ]; then
-    warn "Found no homy images in docker-compose.yml to check in the registry; not waiting for them"
-fi
-log "Checking that the images for $(format_version_short "$PULL_TAG") are in the registry..."
-WAIT_DEADLINE=$((SECONDS + IMAGE_WAIT_SECONDS))
-while WAIT_IMAGES=$(missing_images "$WAIT_IMAGES" | LC_ALL=C sort) && [ -n "$WAIT_IMAGES" ]; do
-    FIRST_MISSING=$(head -n 1 <<<"$WAIT_IMAGES")
-    if [ "$SECONDS" -ge "$WAIT_DEADLINE" ]; then
-        error "$FIRST_MISSING was not found in the registry (or the registry did not answer) for ${IMAGE_WAIT_SECONDS} s. Nothing was changed. Check that CI finished for this commit."
-        notify "Deployment of $(format_version_short "$PULL_TAG") stopped: $FIRST_MISSING was not found in the registry (or the registry did not answer) for ${IMAGE_WAIT_SECONDS} s. Nothing was changed."
-        exit 1
+# --digests: the release assets of commit $1 into $DIGESTS_DIR. Fails when
+# one is missing (CI has not published it yet) or GitHub does not answer.
+DIGESTS_DIR="$WORK_DIR/digests"
+DIGESTS_FILE="$DIGESTS_DIR/image-digests.json"
+DIGESTS_BUNDLE="$DIGESTS_DIR/image-digests.sigstore.json"
+DIGESTS_PINS="$DIGESTS_DIR/pins.json"
+# Returns 2 when GitHub answers 404 (not published), 1 on any other failure.
+fetch_digests() {
+    local name code
+    mkdir -p "$DIGESTS_DIR"
+    for name in image-digests.json image-digests.sigstore.json; do
+        if ! code=$(curl -sfL --max-time 60 -w '%{http_code}' -o "$DIGESTS_DIR/$name" \
+                "$DIGESTS_RELEASE_URL/image-digests-$1/$name"); then
+            [ "$code" = 404 ] && return 2
+            return 1
+        fi
+    done
+}
+
+# --digests: succeeds when commit $1 has ci-unified push runs and none of them
+# is still running, so no run can still publish its image-digests.json. Fails
+# while one runs, when there is none yet, or when GitHub does not answer.
+ci_runs_over() {
+    local json
+    json=$(curl -sf --max-time 30 -H 'Accept: application/vnd.github+json' \
+        "$CI_RUNS_URL?head_sha=$1&per_page=100") || return 1
+    jq -e '[.workflow_runs[] | select(.event != "pull_request")]
+        | length > 0 and all(.[]; .status == "completed")' <<<"$json" > /dev/null
+}
+
+# Refuse (exit) with a reason; nothing has been changed yet
+refuse_digests() {
+    error "$1 Nothing was changed."
+    notify "Deployment of $(format_version_short "$PULL_TAG") refused (--digests): $1 Nothing was changed."
+    exit 1
+}
+
+if [ "$FROM_DIGESTS" -eq 1 ]; then
+    log "Getting image-digests.json of $(format_version_short "$PULL_TAG") from the release image-digests-$PULL_TAG..."
+    WAIT_DEADLINE=$((SECONDS + DIGESTS_WAIT_SECONDS))
+    # A commit without the script that writes the file is older than #2031:
+    # CI never recorded its digests, so there is nothing to wait for
+    if ! git cat-file -e "$PULL_TAG:scripts/ci/image-digests.sh" 2>/dev/null; then
+        refuse_digests "$(format_version_short "$PULL_TAG") is older than signed image digests (#2031): CI never published image-digests.json for it. Deploy it without --digests."
     fi
-    log "Waiting for $(wc -l <<<"$WAIT_IMAGES") image(s) CI has not pushed yet, e.g. $FIRST_MISSING..."
-    sleep "$IMAGE_WAIT_INTERVAL"
-done
+    # GitHub allows 60 unauthenticated API calls an hour: ask about CI at
+    # most every CI_WAIT_INTERVAL
+    CI_ASKED_AT=""
+    while :; do
+        FETCH_RC=0
+        fetch_digests "$PULL_TAG" || FETCH_RC=$?
+        [ "$FETCH_RC" -eq 0 ] && break
+        # Not published (404) and every ci-unified run of the commit is over:
+        # it will not appear by waiting. A failed publish stage does not make
+        # the run red (it is continue-on-error), so a green run can end here.
+        if [ "$FETCH_RC" -eq 2 ] && { [ -z "$CI_ASKED_AT" ] || [ $((SECONDS - CI_ASKED_AT)) -ge "$CI_WAIT_INTERVAL" ]; }; then
+            CI_ASKED_AT=$SECONDS
+            if ci_runs_over "$PULL_TAG"; then
+                refuse_digests "image-digests.json of $PULL_TAG is not published, and its ci-unified runs are over. See the run's Record, Sign or Publish Image Digests job; re-run it, or deploy without --digests."
+            fi
+        fi
+        if [ "$SECONDS" -ge "$WAIT_DEADLINE" ]; then
+            refuse_digests "image-digests.json of $PULL_TAG is not published (or GitHub did not answer) after ${DIGESTS_WAIT_SECONDS} s. Check that CI finished for this commit."
+        fi
+        log "Waiting for CI to publish image-digests.json of $(format_version_short "$PULL_TAG")..."
+        sleep "$IMAGE_WAIT_INTERVAL"
+    done
+
+    # Signed by the ci-unified workflow of this repository, run on master from
+    # exactly this commit, on a GitHub-hosted runner
+    log "Checking the signature of image-digests.json..."
+    if ! VERIFY_OUT=$(gh attestation verify "$DIGESTS_FILE" --bundle "$DIGESTS_BUNDLE" \
+            --repo "$DIGESTS_REPO" --cert-identity "$DIGESTS_SIGNER" \
+            --cert-oidc-issuer "$DIGESTS_OIDC_ISSUER" --source-ref refs/heads/master --source-digest "$PULL_TAG" \
+            --deny-self-hosted-runners 2>&1); then
+        printf '%s\n' "$VERIFY_OUT" | tee -a "$LOG_FILE" >&2
+        refuse_digests "The signature of image-digests.json does not check out: it is not signed by ci-unified.yml on master for commit $PULL_TAG."
+    fi
+    log "The signature checks out: signed by ci-unified.yml on master for $(format_version_short "$PULL_TAG")"
+
+    # The signature covers the file; it must also be about this commit, and
+    # hold only image references by digest
+    FILE_COMMIT=$(jq -r '.commit // empty' "$DIGESTS_FILE" 2>/dev/null || true)
+    if [ "$FILE_COMMIT" != "$PULL_TAG" ]; then
+        refuse_digests "image-digests.json is for commit ${FILE_COMMIT:-unknown}, not $PULL_TAG."
+    fi
+    if ! jq -e '.services | type == "object" and length > 0' "$DIGESTS_FILE" > /dev/null 2>&1; then
+        refuse_digests "image-digests.json has no services."
+    fi
+    while IFS=$'\t' read -r svc ref; do
+        if ! [[ "$ref" =~ ^ghcr\.io/groupsky/homy/[a-z0-9._/-]+@sha256:[0-9a-f]{64}$ ]]; then
+            refuse_digests "image-digests.json gives $svc '$ref', not IMAGE@sha256:<digest> of a homy image."
+        fi
+    done < <(jq -r '.services | to_entries[] | [.key, (.value | tostring)] | @tsv' "$DIGESTS_FILE")
+    jq '.services' "$DIGESTS_FILE" > "$DIGESTS_PINS"
+
+    # A digest is never re-pointed, so one that is missing will not appear later
+    log "Checking that every digest is in the registry..."
+    MISSING=$(missing_images "$(jq -r '[.services[]] | unique[]' "$DIGESTS_FILE")" "${PULL_ATTEMPTS:-4}" | LC_ALL=C sort)
+    if [ -n "$MISSING" ]; then
+        refuse_digests "$(head -n 1 <<<"$MISSING") is not in the registry (or the registry did not answer); $(wc -l <<<"$MISSING") digest(s) missing."
+    fi
+    log "All $(jq '.services | length' "$DIGESTS_FILE") services have a signed digest that is in the registry"
+    # CI read these digests from the SHA tag (no build output and no base list
+    # had them): signed, but only as trusted as the tag was then. Shown, not
+    # refused
+    while IFS= read -r svc; do
+        if [ -n "$svc" ]; then
+            warn "$svc: its digest came from the SHA tag, not from the build or the base list (source \"tag\" in image-digests.json)"
+        fi
+    done < <(jq -r '(.sources | if type == "object" then . else {} end) as $s
+        | .services | to_entries[]
+        | select($s[.value | split("@")[0] | ltrimstr("ghcr.io/groupsky/homy/")] == "tag")
+        | .key' "$DIGESTS_FILE")
+else
+    # The images CI pushes with that tag: every homy image named with ${IMAGE_TAG}
+    # in the new commit's docker-compose.yml (the file on disk when the tag is not
+    # a commit). Not the compose files on disk: an image the new commit removes
+    # would never appear.
+    COMPOSE_TEXT=$(git show "$PULL_TAG:docker-compose.yml" 2>/dev/null || true)
+    [ -n "$COMPOSE_TEXT" ] || COMPOSE_TEXT=$(cat "$PROJECT_DIR/docker-compose.yml" 2>/dev/null || true)
+    # shellcheck disable=SC2016  # matches the literal ${IMAGE_TAG} in the file
+    WAIT_IMAGES=$(grep -E '^[[:space:]]*image:' <<<"$COMPOSE_TEXT" |
+        grep -oE 'ghcr\.io/groupsky/homy/[A-Za-z0-9._/-]+:\$\{IMAGE_TAG' |
+        sed 's/:\${IMAGE_TAG$//' | LC_ALL=C sort -u | sed "s|\$|:$PULL_TAG|" || true)
+
+    if [ -z "$WAIT_IMAGES" ]; then
+        warn "Found no homy images in docker-compose.yml to check in the registry; not waiting for them"
+    fi
+    log "Checking that the images for $(format_version_short "$PULL_TAG") are in the registry..."
+    WAIT_DEADLINE=$((SECONDS + IMAGE_WAIT_SECONDS))
+    while WAIT_IMAGES=$(missing_images "$WAIT_IMAGES" | LC_ALL=C sort) && [ -n "$WAIT_IMAGES" ]; do
+        FIRST_MISSING=$(head -n 1 <<<"$WAIT_IMAGES")
+        if [ "$SECONDS" -ge "$WAIT_DEADLINE" ]; then
+            error "$FIRST_MISSING was not found in the registry (or the registry did not answer) for ${IMAGE_WAIT_SECONDS} s. Nothing was changed. Check that CI finished for this commit."
+            notify "Deployment of $(format_version_short "$PULL_TAG") stopped: $FIRST_MISSING was not found in the registry (or the registry did not answer) for ${IMAGE_WAIT_SECONDS} s. Nothing was changed."
+            exit 1
+        fi
+        log "Waiting for $(wc -l <<<"$WAIT_IMAGES") image(s) CI has not pushed yet, e.g. $FIRST_MISSING..."
+        sleep "$IMAGE_WAIT_INTERVAL"
+    done
+fi
 
 # 0b. Wait for a green CI run. Stage 3 of ci-unified pushes the SHA tags
 #     before any test runs, so images in the registry say nothing about the
@@ -369,8 +560,13 @@ fi
 
 # 1. Check that a snapshot can be taken, before anything is touched. The
 #    snapshot itself comes after the pull (2b).
+#    This runs on the code of the running stack, so it also tells which dataset
+#    holds the data that is running now; the snapshot (2b) must be of that one.
+#    A snapshot.sh from before this check printed the dataset prints nothing
+#    on success; then the running dataset is not known and 2b cannot compare.
+RUNNING_DATASET=""
 if [ "$SKIP_SNAPSHOT" -eq 0 ]; then
-    if ! "$SCRIPT_DIR/snapshot.sh" --check; then
+    if ! RUNNING_DATASET=$("$SCRIPT_DIR/snapshot.sh" --check); then
         error "A snapshot cannot be taken; nothing was changed. Fix it, or deploy with --skip-snapshot."
         notify "Deployment of $(format_version_short "$NEW_VERSION") stopped: a pre-deploy snapshot cannot be taken. Nothing was changed."
         exit 1
@@ -436,22 +632,65 @@ if ! "$SCRIPT_DIR/check-subnets.sh"; then
     exit 1
 fi
 
-# Pull prebuilt images from GHCR (while services are still running)
-log "Pulling prebuilt images from GHCR..."
-if ! pull_images "$LOG_FILE"; then
-    error "Failed to pull images from GHCR"
-    log "This usually means:"
-    log "  - Images for tag '$IMAGE_TAG' don't exist in GHCR"
-    log "  - Network connectivity issues"
-    log "  - Authentication problems"
-    log ""
-    log "Please check:"
-    log "  1. CI workflow completed successfully for this version"
-    log "  2. Images exist: docker manifest inspect ghcr.io/groupsky/homy/automations:$IMAGE_TAG"
-    log "  3. GHCR authentication: docker login ghcr.io"
-    restore_previous_code || true
-    notify "Deployment failed: Could not pull images for tag $IMAGE_TAG. Nothing was restarted."
-    exit 1
+CONFIG_JSON="$WORK_DIR/config.json"
+if [ "$FROM_DIGESTS" -eq 1 ]; then
+    # 2 and 3 with --digests: the override pins every service to its digest
+    # from the file first, and the pull runs with it on top, so compose pulls
+    # those digests and never resolves a tag
+    if ! dc_base config --format json > "$CONFIG_JSON" || \
+       ! generate_deploy_override "$CONFIG_JSON" "$WORK_DIR/override.json" "$DIGESTS_PINS" image-digests.json; then
+        error "image-digests.json does not fit the compose services of $(format_version_short "$NEW_VERSION"); nothing was pulled or restarted"
+        restore_previous_code || true
+        notify "Deployment of $(format_version_short "$NEW_VERSION") refused (--digests): image-digests.json does not fit its compose services. Nothing was restarted."
+        exit 1
+    fi
+    log "Pulling the images by digest..."
+    if ! pull_images "$LOG_FILE" "$WORK_DIR/override.json"; then
+        error "Failed to pull the images by digest from GHCR"
+        restore_previous_code || true
+        notify "Deployment failed: Could not pull the images of $(format_version_short "$NEW_VERSION") by digest. Nothing was restarted."
+        exit 1
+    fi
+    # compose may only warn when the pull of a service with a build section
+    # fails; up runs with --pull never, so every digest must be here now
+    NOT_PULLED=""
+    for ref in $(jq -r '[.services[] | .image // empty] | unique[]' "$WORK_DIR/override.json"); do
+        docker image inspect "$ref" > /dev/null 2>&1 || NOT_PULLED="$NOT_PULLED $ref"
+    done
+    if [ -n "$NOT_PULLED" ]; then
+        error "These images are not on the host after the pull:$NOT_PULLED"
+        restore_previous_code || true
+        notify "Deployment failed: the images of $(format_version_short "$NEW_VERSION") were not all pulled by digest. Nothing was restarted."
+        exit 1
+    fi
+else
+    # Pull prebuilt images from GHCR (while services are still running)
+    log "Pulling prebuilt images from GHCR..."
+    if ! pull_images "$LOG_FILE"; then
+        error "Failed to pull images from GHCR"
+        log "This usually means:"
+        log "  - Images for tag '$IMAGE_TAG' don't exist in GHCR"
+        log "  - Network connectivity issues"
+        log "  - Authentication problems"
+        log ""
+        log "Please check:"
+        log "  1. CI workflow completed successfully for this version"
+        log "  2. Images exist: docker manifest inspect ghcr.io/groupsky/homy/automations:$IMAGE_TAG"
+        log "  3. GHCR authentication: docker login ghcr.io"
+        restore_previous_code || true
+        notify "Deployment failed: Could not pull images for tag $IMAGE_TAG. Nothing was restarted."
+        exit 1
+    fi
+
+    # 3. Pin images by digest and label config hashes; compose then recreates
+    #    only what differs from the running containers
+    if ! dc_base config --format json > "$CONFIG_JSON" || \
+       ! generate_deploy_override "$CONFIG_JSON" "$WORK_DIR/override.json"; then
+        error "Could not prepare the deploy override"
+        restore_previous_code || true
+        notify "Deployment of $(format_version_short "$NEW_VERSION") failed before restarting anything: could not prepare the deploy override"
+        exit 1
+    fi
 fi
 
 # 2b. Snapshot, after the pull: a pull that fails (registry trouble) must not
@@ -460,9 +699,28 @@ fi
 #    as it was before anything is restarted.
 SNAPSHOT_NAME=""
 if [ "$SKIP_SNAPSHOT" -eq 0 ]; then
+    # The new revision's snapshot.sh may be older (a rollback by --tag) and not
+    # know newer options, so the dataset is compared here: first from its
+    # --check output, and again from the name of the snapshot it took
+    # (DATASET@NAME), because an old --check prints no dataset.
     log "Taking the pre-deploy snapshot..."
-    if ! SNAPSHOT_NAME=$("$SCRIPT_DIR/snapshot.sh" --sha "$(deploy_short_sha "$NEW_VERSION")"); then
-        error "Snapshot failed; nothing was restarted. Fix it, or deploy with --skip-snapshot."
+    NEW_DATASET=$("$SCRIPT_DIR/snapshot.sh" --check) || NEW_DATASET=""
+    SNAP_RC=0
+    if [ -n "$NEW_DATASET" ] && [ -n "$RUNNING_DATASET" ] && [ "$NEW_DATASET" != "$RUNNING_DATASET" ]; then
+        error "The data mounts are on dataset $NEW_DATASET now, but the running stack's data is on $RUNNING_DATASET; a snapshot of $NEW_DATASET would not protect it"
+        SNAP_RC=1
+    elif SNAPSHOT_NAME=$("$SCRIPT_DIR/snapshot.sh" --sha "$(deploy_short_sha "$NEW_VERSION")"); then
+        if [ -n "$RUNNING_DATASET" ] && [ "${SNAPSHOT_NAME%%@*}" != "$RUNNING_DATASET" ]; then
+            error "The snapshot $SNAPSHOT_NAME is not of the running stack's dataset $RUNNING_DATASET, so it would not protect it"
+            SNAP_RC=1
+        elif [ -z "$RUNNING_DATASET" ]; then
+            warn "The running snapshot.sh did not say which dataset holds the data, so the snapshot's dataset was not compared"
+        fi
+    else
+        SNAP_RC=1
+    fi
+    if [ "$SNAP_RC" -ne 0 ]; then
+        error "Snapshot failed; nothing was restarted (the new code may keep the data on another dataset than the running stack). Fix it, or deploy with --skip-snapshot."
         restore_previous_code || true
         notify "Deployment of $(format_version_short "$NEW_VERSION") stopped: the pre-deploy snapshot failed. Nothing was restarted."
         exit 1
@@ -472,16 +730,6 @@ else
     log "Skipping the snapshot (as requested)..."
 fi
 
-# 3. Pin images by digest and label config hashes; compose then recreates
-#    only what differs from the running containers
-CONFIG_JSON="$WORK_DIR/config.json"
-if ! dc_base config --format json > "$CONFIG_JSON" || \
-   ! generate_deploy_override "$CONFIG_JSON" "$WORK_DIR/override.json"; then
-    error "Could not prepare the deploy override"
-    restore_previous_code || true
-    notify "Deployment of $(format_version_short "$NEW_VERSION") failed before restarting anything: could not prepare the deploy override"
-    exit 1
-fi
 mapfile -t SERVICES < <(long_running_services "$CONFIG_JSON")
 
 # 4. Recreate what changed, then gate it
@@ -503,6 +751,10 @@ if [ "${#DUPLICATES[@]}" -gt 0 ]; then
     exit 1
 fi
 
+# The pins of the running version: a --digests rollback goes back to them
+if [ -f "$DEPLOY_OVERRIDE_FILE" ]; then
+    cp "$DEPLOY_OVERRIDE_FILE" "$WORK_DIR/previous-override.json"
+fi
 mv "$WORK_DIR/override.json" "$DEPLOY_OVERRIDE_FILE"
 
 UP_OK=1
@@ -569,7 +821,10 @@ HA_PROVISION_IMAGE=ghcr.io/groupsky/homy/node:22.22.0-alpine3.23
 HA_PROVISION_ATTEMPTS="${HA_PROVISION_ATTEMPTS:-5}"
 HA_PROVISION_RETRY_SECONDS="${HA_PROVISION_RETRY_SECONDS:-30}"
 # --init: a timeout stops node too, not only the docker client
-HA_PROVISION_CMD=(docker run --rm --init --network homy_automation
+# --digests looks no tag up: the tool image is used only if already on the host
+HA_PROVISION_PULL=()
+[ "$FROM_DIGESTS" -eq 0 ] || HA_PROVISION_PULL=(--pull never)
+HA_PROVISION_CMD=(docker run ${HA_PROVISION_PULL[@]+"${HA_PROVISION_PULL[@]}"} --rm --init --network homy_automation
     -v "$PROJECT_DIR":/w:ro
     -v "$(resolve_secrets_dir)/ha_provision_token":/run/secrets/ha_provision_token:ro
     -e HA_GRAFANA_BASE_URL="$(dotenv_value HA_GRAFANA_BASE_URL)"
@@ -641,9 +896,12 @@ provision_ha() {
         return 0
     fi
     # Pulled first, so docker's pull messages are not read as a difference
-    if ! docker image inspect "$HA_PROVISION_IMAGE" > /dev/null 2>&1 && \
-       ! timeout -k 5 300 docker pull -q "$HA_PROVISION_IMAGE" > /dev/null 2>&1; then
-        warn "Could not pull $HA_PROVISION_IMAGE for ha-provision"
+    if ! docker image inspect "$HA_PROVISION_IMAGE" > /dev/null 2>&1; then
+        if [ "$FROM_DIGESTS" -eq 1 ]; then
+            warn "$HA_PROVISION_IMAGE for ha-provision is not on this host, and --digests does not pull it by tag"
+        elif ! timeout -k 5 300 docker pull -q "$HA_PROVISION_IMAGE" > /dev/null 2>&1; then
+            warn "Could not pull $HA_PROVISION_IMAGE for ha-provision"
+        fi
     fi
     if [ "$changed" -eq 1 ]; then
         log "provision.json changed: applying it to HA (scripts/ha-provision)..."
@@ -737,13 +995,17 @@ mapfile -t BLOCKERS < <(comm -12 <(printf '%s\n' "${STATEFUL[@]}" | LC_ALL=C sor
 
 if [ "${#BLOCKERS[@]}" -gt 0 ]; then
     error "Not rolling back: the image of stateful service(s) ${BLOCKERS[*]} changed"
+    # The same mode as this deploy: with --digests, the signed digests of the
+    # old version, not its tags
+    REDEPLOY="scripts/deploy.sh --tag $CURRENT_VERSION --force"
+    [ "$FROM_DIGESTS" -eq 1 ] && REDEPLOY="scripts/deploy.sh --digests --tag $CURRENT_VERSION --force"
     if [ -n "$SNAPSHOT_NAME" ]; then
         RECOVERY="Either fix forward, or go back to $CURRENT_VERSION with its data from before this deploy:
   1. sudo scripts/restore-snapshot.sh --no-start --snapshot $SNAPSHOT_NAME ${BLOCKERS[*]}
      (restores their data and leaves them stopped, so the new image does not migrate it again)
   2. git -c submodule.recurse=false checkout $CURRENT_VERSION && git submodule update --init --recursive
   3. rm $DEPLOY_BLOCK_FILE
-  4. scripts/deploy.sh --tag $CURRENT_VERSION --force
+  4. $REDEPLOY
      (recreates every service the failed deploy changed on the old images)"
     else
         RECOVERY="No snapshot was taken (--skip-snapshot): their data cannot be restored from this deploy. Fix forward."
@@ -778,6 +1040,18 @@ if ! [[ "$CURRENT_VERSION" =~ ^[0-9a-f]{40}$ ]] || \
     exit 1
 fi
 
+# --digests: back to the digests that were running (the deploy override before
+# this deploy), with no pull, so no tag is looked up in a rollback either
+ROLLBACK_PINS=""
+if [ "$FROM_DIGESTS" -eq 1 ]; then
+    ROLLBACK_PINS="$WORK_DIR/rollback-pins.json"
+    if [ ! -f "$WORK_DIR/previous-override.json" ] || \
+       ! jq -e '.services | with_entries(select(.value.image)) | map_values(.image)' \
+            "$WORK_DIR/previous-override.json" > "$ROLLBACK_PINS" 2>/dev/null; then
+        rollback_failed "there are no digest pins of the running version ($(basename "$DEPLOY_OVERRIDE_FILE") before this deploy) to roll back to"
+    fi
+fi
+
 notify "Deployment of $SHORT_NEW failed ($FAILURE). Rolling code and images back to $(format_version_short "$CURRENT_VERSION"); no data is restored..."
 log "Rolling back code, config and images to $CURRENT_VERSION (no data is restored)..."
 
@@ -790,13 +1064,16 @@ fi
 
 export IMAGE_TAG="$CURRENT_VERSION"
 log "Using IMAGE_TAG: $IMAGE_TAG"
-if ! pull_images "$LOG_FILE"; then
+if [ -n "$ROLLBACK_PINS" ]; then
+    log "Not pulling: rolling back to the digests that were running (--digests)"
+elif ! pull_images "$LOG_FILE"; then
     warn "Pulling the previous images failed; using the images already on this host"
 fi
 
 ROLLBACK_CONFIG="$WORK_DIR/rollback-config.json"
 if ! dc_base config --format json > "$ROLLBACK_CONFIG" || \
-   ! generate_deploy_override "$ROLLBACK_CONFIG" "$WORK_DIR/rollback-override.json"; then
+   ! generate_deploy_override "$ROLLBACK_CONFIG" "$WORK_DIR/rollback-override.json" \
+        ${ROLLBACK_PINS:+"$ROLLBACK_PINS" "the pins of the running version"}; then
     rollback_failed "could not prepare the override for $CURRENT_VERSION"
 fi
 mv "$WORK_DIR/rollback-override.json" "$DEPLOY_OVERRIDE_FILE"

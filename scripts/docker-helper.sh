@@ -486,15 +486,57 @@ dc_base() {
 # when a pull fails. GHCR sometimes answers a burst of parallel requests with a
 # TLS handshake timeout; one pull of ~40 started together then fails the whole
 # deploy (#1698). COMPOSE_PARALLEL_LIMIT=1 worked on the host, 4 did not.
-# Set by the caller or the environment: COMPOSE_PARALLEL_LIMIT (default 1),
-# PULL_ATTEMPTS (default 4), PULL_RETRY_DELAY seconds (default 10).
-# Usage: pull_images <log file>
+# Set by the caller, the environment or .env: COMPOSE_PARALLEL_LIMIT (default 1, -1 = unlimited),
+# PULL_ATTEMPTS (default 4, at least 1), PULL_RETRY_DELAY seconds (default 10,
+# 0 or more). Invalid values stop the pull before anything is pulled.
+# An attempt only counts when compose exits 0, the log is written, and every
+# service that has a build section has its image on the host (compose can exit
+# 0 with such an image missing).
+# Usage: pull_images <log file> [extra compose file, e.g. the digest override]
 pull_images() {
-    local log_file="$1" attempts="${PULL_ATTEMPTS:-4}" delay="${PULL_RETRY_DELAY:-10}" n=1 rc
-    local limit="${COMPOSE_PARALLEL_LIMIT:-1}"
+    local log_file="$1" extra="${2:-}"
+    local attempts="${PULL_ATTEMPTS:-4}" delay="${PULL_RETRY_DELAY:-10}" limit="${COMPOSE_PARALLEL_LIMIT:-}"
+    local n=1 rc tee_rc st files missing ref refs
+    if ! [[ "$attempts" =~ ^[1-9][0-9]*$ ]]; then
+        error "PULL_ATTEMPTS must be a positive whole number, got '$attempts'"
+        return 2
+    fi
+    if ! [[ "$delay" =~ ^[0-9]+$ ]]; then
+        error "PULL_RETRY_DELAY must be a whole number of seconds, got '$delay'"
+        return 2
+    fi
+    # the shell, then the project's .env (what compose itself reads), else 1
+    [ -n "$limit" ] || limit=$(dotenv_value COMPOSE_PARALLEL_LIMIT)
+    [ -n "$limit" ] || limit=1
+    if ! [[ "$limit" =~ ^([1-9][0-9]*|-1)$ ]]; then
+        error "COMPOSE_PARALLEL_LIMIT must be a positive whole number or -1 (unlimited), got '$limit'"
+        return 2
+    fi
+    files="$(compose_base_files)"
+    [ -n "$extra" ] && files="$files:$extra"
     while :; do
-        COMPOSE_PARALLEL_LIMIT="$limit" dc_base pull 2>&1 | tee -a "$log_file"
-        rc=${PIPESTATUS[0]}
+        # both branches read the pipeline's own statuses (set -e must not stop us)
+        COMPOSE_FILE="$files" COMPOSE_PARALLEL_LIMIT="$limit" dc_run pull 2>&1 | tee -a "$log_file" \
+            && st=("${PIPESTATUS[@]}") || st=("${PIPESTATUS[@]}")
+        rc=${st[0]} tee_rc=${st[1]}
+        if [ "$rc" -eq 0 ] && [ "$tee_rc" -ne 0 ]; then
+            error "Could not write the pull output to $log_file"
+            return 1
+        fi
+        if [ "$rc" -eq 0 ]; then
+            missing=""
+            if ! refs=$(COMPOSE_FILE="$files" dc_run config --format json | jq -r '[.services[] | select(.build != null) | .image // empty] | unique[]'); then
+                rc=1
+            else
+                for ref in $refs; do
+                    docker image inspect "$ref" > /dev/null 2>&1 || missing="$missing $ref"
+                done
+                if [ -n "$missing" ]; then
+                    warn "Compose pulled without an error, but these images are not on the host:$missing"
+                    rc=1
+                fi
+            fi
+        fi
         [ "$rc" -eq 0 ] && return 0
         if [ "$n" -ge "$attempts" ]; then
             return "$rc"
@@ -633,18 +675,58 @@ _hash_host_path_uncached() {
     fi
 }
 
+# The repository of an image reference, without its tag or digest
+# (registry:5000/a/b:tag -> registry:5000/a/b)
+# Usage: image_repo <image reference>
+image_repo() {
+    local repo="${1%@*}" last
+    last="${repo##*/}"
+    if [[ "$last" == *:* ]]; then
+        repo="${repo%:*}"
+    fi
+    echo "$repo"
+}
+
+# Check digest pins given per service (deploy.sh --digests: the services of
+# image-digests.json; a rollback: the pins of the running version) against a
+# compose config: every service needs an image and a pin (a service with no
+# image is refused), and the pin must be
+# REPO@sha256:<64 hex> of that service's own image repository. Prints every
+# problem; returns 1 when there is one.
+# Usage: check_service_pins <compose config json file> <pins json file> <name of the pins for messages>
+check_service_pins() {
+    local config="$1" pins_file="$2" source="$3" svc image want repo bad=0
+    while IFS=$'\t' read -r svc image; do
+        # A build-only service (compose config gives image: null), for example
+        # added by a host override, would run an image CI did not sign
+        if [ -z "$image" ]; then
+            error "$svc has no image (built on this host?): $source pins only images CI built"
+            bad=1
+            continue
+        fi
+        want=$(jq -r --arg s "$svc" '.[$s] // empty | strings' "$pins_file")
+        if [ -z "$want" ]; then
+            error "$svc has no digest in $source"
+            bad=1
+            continue
+        fi
+        repo=$(image_repo "$image")
+        if ! [[ "$want" =~ ^(.+)@sha256:[0-9a-f]{64}$ ]] || [ "${BASH_REMATCH[1]}" != "$repo" ]; then
+            error "$svc: $source has $want, not an image of $repo by digest"
+            bad=1
+        fi
+    done < <(jq -r '.services | to_entries[] | [.key, (.value.image // "")] | @tsv' "$config")
+    return "$bad"
+}
+
 # The registry digest reference (repo@sha256:...) of a local image. CI's
 # retag copies the manifest, so an unchanged service keeps its digest from
 # one commit's tag to the next.
 # Usage: image_repo_digest <image reference>
 image_repo_digest() {
-    local image="$1" repo last digests digest
+    local image="$1" repo digests digest
 
-    repo="${image%@*}"
-    last="${repo##*/}"
-    if [[ "$last" == *:* ]]; then
-        repo="${repo%:*}"
-    fi
+    repo=$(image_repo "$image")
 
     if ! digests=$(docker image inspect --format '{{json .RepoDigests}}' "$image" 2>/dev/null); then
         error "Image $image is not on this host (did the pull finish?)"
@@ -666,16 +748,25 @@ image_repo_digest() {
 # keeps its hash (and keeps running), while a new image, a compose change, an
 # .env change or an edited mounted config file each change it.
 # JSON is valid YAML, so compose reads the file as is.
-# Usage: generate_deploy_override <compose config json file> <output file>
+# Without a pins file the digests come from the local images (after a pull by
+# tag). With one, each service is pinned to its entry there and no image is
+# looked at (deploy.sh --digests); see check_service_pins.
+# Usage: generate_deploy_override <compose config json file> <output file> [<pins json file> <name of the pins>]
 generate_deploy_override() {
-    local config="$1" out="$2" image digest svc hash
-    local pins="{}" labels="{}"
+    local config="$1" out="$2" pins_file="${3:-}" image digest svc hash
+    local pins="{}" labels="{}" by_service=false
 
-    while IFS= read -r image; do
-        [ -n "$image" ] || continue
-        digest=$(image_repo_digest "$image") || return 1
-        pins=$(jq -c --arg i "$image" --arg d "$digest" '. + {($i): $d}' <<<"$pins")
-    done < <(jq -r '[.services[] | .image // empty] | unique[]' "$config")
+    if [ -n "$pins_file" ]; then
+        check_service_pins "$config" "$pins_file" "${4:-$pins_file}" || return 1
+        pins=$(jq -c . "$pins_file") || return 1
+        by_service=true
+    else
+        while IFS= read -r image; do
+            [ -n "$image" ] || continue
+            digest=$(image_repo_digest "$image") || return 1
+            pins=$(jq -c --arg i "$image" --arg d "$digest" '. + {($i): $d}' <<<"$pins")
+        done < <(jq -r '[.services[] | .image // empty] | unique[]' "$config")
+    fi
 
     # Several services mount the same paths (/usr/share/zoneinfo): hash each once
     local cache
@@ -692,11 +783,12 @@ generate_deploy_override() {
     # jq 1.5 (routy's version) treats a variable literally named "label" as
     # its `label $out | ...` keyword, even with the $ sigil, and refuses to
     # parse the program. Call it $labelkey instead.
-    if ! jq --argjson pins "$pins" --argjson labels "$labels" --arg labelkey "$CONFIG_HASH_LABEL" '
+    if ! jq --argjson pins "$pins" --argjson labels "$labels" --arg labelkey "$CONFIG_HASH_LABEL" \
+            --argjson byservice "$by_service" '
         {
           "x-generated-by": "scripts/deploy.sh - do not edit",
           services: (.services | with_entries(.value =
-            ((if .value.image then {image: $pins[.value.image]} else {} end)
+            ((if .value.image then {image: (if $byservice then $pins[.key] else $pins[.value.image] end)} else {} end)
              + {labels: {($labelkey): $labels[.key]}})))
         }' "$config" > "$out.tmp.$$"; then
         rm -f "$out.tmp.$$"
