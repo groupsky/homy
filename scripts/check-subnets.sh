@@ -112,10 +112,13 @@ run_node() {
         "$NODE_IMAGE" node "$TOOL_DIR/index.mjs"
 }
 
-# 4. One input for the tool; an empty network list is []
-if ! jq -n --slurpfile c "$WORK_DIR/compose.json" --slurpfile n "$WORK_DIR/networks.json" \
-        --rawfile r "$WORK_DIR/routes.txt" \
-        '{compose: $c[0], networks: ($n[0] // []), routes: $r}' > "$WORK_DIR/input.json"; then
+# 4. One input for the tool; an empty network list is []. Only options that
+#    jq 1.5 (routy's version) knows: no --rawfile, so the routes text is made
+#    a JSON string first.
+if ! jq -Rs . "$WORK_DIR/routes.txt" > "$WORK_DIR/routes.json" || \
+   ! jq -n --slurpfile c "$WORK_DIR/compose.json" --slurpfile n "$WORK_DIR/networks.json" \
+        --slurpfile r "$WORK_DIR/routes.json" \
+        '{compose: $c[0], networks: ($n[0] // []), routes: $r[0]}' > "$WORK_DIR/input.json"; then
     error "Could not read the compose config or the network list as JSON"
     exit 2
 fi
