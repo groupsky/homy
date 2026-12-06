@@ -66,10 +66,11 @@ homy/features/relay/solar_heater_electric_heater/status # Solar controller elect
 ### Electric Heater Control (`boilerController`)
 
 The heater is **threshold-based**, with time rules around the night tariff zone: it does not heat in
-the hour before the zone (see [Night tariff hold](#night-tariff-hold)), and it heats the top to 55 °C
-just before that hour and in the night zone (see [Evening draw](#evening-draw-top-up-boost-and-start-on-a-draw)).
-It starts at once when a hot-water draw begins, also in the night tariff hold (#1976). It does not start while the
-dishwasher runs or the house load is high (see [Load stagger](#load-stagger)); a draw skips only the dishwasher wait (#1986). The legacy `boilerOnSchedule`
+the hour before the zone (see [Night tariff hold](#night-tariff-hold)). The [evening plan](#evening-plan-1985)
+heats only the hot water the coming evening is missing: at night price first, at day price just
+before the evening for the rest, and during the baths.
+It starts at once when a hot-water draw begins, also in the night tariff hold (#1976). It does not start while
+phase A, the element's phase, has no room for it (see [Load stagger](#load-stagger), #1987). The legacy `boilerOnSchedule`
 `solar-emitter` bot (ON at golden hour, OFF at nadir) was removed in `11ed714` and no longer exists.
 
 - **Type:** `boiler-controller` (`docker/automations/bots/boiler-controller.js`)
@@ -91,12 +92,11 @@ dishwasher runs or the house load is high (see [Load stagger](#load-stagger)); a
 | `solarAdvantageMin` | 5 °C | Collector this far above tank top ⇒ defer to solar |
 | `solarDisadvantageMax` | -100 °C | Effectively disables the "solar insufficient, boost" branch |
 | `nightTariff.floor` | 40 °C | The night tariff hold does not apply below this (until 43 °C once on) |
-| `hotWaterLimit` | 55 °C | The automatic top-up, night boost and draw rules never heat the top above this (no mixing valve, #1473) |
+| `hotWaterLimit` | 55 °C | The automatic rules (the plan, the draw rule) never heat the top above this (no mixing valve, #1473) |
 | `boostBottomTarget` | 50 °C | `boost` and `manual_on` heat until the bottom is at this (#1976) |
 | `boostTopLimit` | 60 °C | `boost` never heats the top to this (#1976) |
 | `manualOnTopLimit` | 55 °C | `manual_on` never heats the top to this. It can run 24 h, so it keeps the old limit until a mixing valve is fitted (#1473) |
-| `dayTopUp` | 90 min, 55 °C | Heat the top to 55 °C in the 90 min before the hold (19:30–21:00 winter, 20:30–22:00 summer) |
-| `nightBoostTarget` | 55 °C | Heat the top to 55 °C from the end of the hold to the end of the night zone |
+| `eveningPlan` | see [Evening plan](#evening-plan-1985) | Heat only what the coming evening is missing (#1985). It replaces `dayTopUp` and `nightBoostTarget`, which are no longer in the committed config |
 | `drawDropK` / `drawWindowMinutes` | 3 K / 10 min | A fall of the bottom reading this big this fast is a draw: start the element |
 | `drawLatchMinutes` | 30 min (default) | A draw that has not started the element in this time is dropped |
 | `maxInputAgeMs` | 10 min (default) | Boiler top/bottom temperature older than this ⇒ OFF, `input_stale` |
@@ -131,16 +131,140 @@ dishwasher runs or the house load is high (see [Load stagger](#load-stagger)); a
 10. `collector - top >= solarAdvantageMin` **and** the pump is circulating → OFF, `solar_priority_available`
 11. `collector - top <= solarDisadvantageMax` → ON, `solar_insufficient_boost_needed`
 12. A draw was seen and the top is under the target in force → ON, `draw_heating`
-13. In the day-zone top-up or the night boost: top at or above the target → OFF, `day_top_up_reached` /
-    `night_boost_reached`; else ON, `day_top_up` / `night_boost`, with the hysteresis below the target
+13. In a plan window (`plan_night`: from the end of the hold to the end of the night zone;
+    `plan_day`: from the planned start to the hold): top at or above the window's limit → OFF,
+    `plan_night_reached` / `plan_day_reached`; nothing missing (a stopped element: less than
+    `startBaths` missing) and the top at or over `comfortMin + hysteresis` → OFF, `plan_night_met` /
+    `plan_day_met` (under it: steps 13–14 decide); else ON, `plan_night` / `plan_day`,
+    with the hysteresis below the limit. Without the plan: the fixed `dayTopUp` and night boost
+    windows of #1911, with the reasons `day_top_up(_reached)` and `night_boost(_reached)`
 14. `top >= comfortMin + hysteresis` → OFF, `temperature_sufficient`
 15. Otherwise hold the current state, `hysteresis_zone_maintain_{true,false}`
 
 Steps 3-15 are the automatic rules; "the element is on" in them is the real contactor state.
 After the rules, a start while the element is off waits when a [load stagger](#load-stagger) gate
-is closed (`load_wait_dishwasher` or `load_wait_main_power`), except `emergency_heating_top_cold`.
-So the gates apply to the top-up, the boost and the draw start too; the draw start skips only the
-dishwasher gate (#1986).
+is closed (`load_wait_phase_a`), except `emergency_heating_top_cold`.
+So the gate applies to the plan, the boost and the draw start too.
+
+### Evening plan (#1985)
+
+Fixed targets at fixed times did not match the use: on some evenings the tank held too little at
+21:00 and the water at the tap fell under 40 °C. Use changes by weekday, by season and with the
+number of people at home.
+So the controller now learns the use of each evening and heats only what is missing. A bath is one
+shower, 65 L of 40 °C water (see [Baths ready](#baths-ready-1984)).
+
+**The plan of an evening.** The plan is for the evening of the local date, from midnight to
+midnight: the night after midnight already heats for the coming evening.
+
+1. **Need** (baths): the value of "Бани довечера" when set; else the mean of the last `sameWeekdays`
+   (4) stored evenings on the same weekday (the newest ones stored, whatever their age); else the season table
+   `bathsBySeason`. A history that is missing or broken falls back to the table. If the table is
+   broken too, the plan fills the tank. It never falls back to "no heating".
+2. **Target** = need + `marginBaths` (1), less the baths already taken this evening (measured from 18:00). One extra bath covers most of the evenings that are
+   above the mean; raise `marginBaths` for more safety.
+3. **Shortfall** = target − the baths ready now (the tank model).
+
+**Heating** (only in the automatic mode, and only through the usual rules and gates):
+
+- **Night price first** (`plan_night`): from the end of the hold to the end of the night zone
+  (22:15–06:00 in winter), heat while something is missing, up to the top at `nightLimit` (55 °C).
+- **Day price only for the rest** (`plan_day`): the model gives the minutes the element needs to
+  store what is still missing (with its real power, which falls as the water at the element warms;
+  at most what the tank holds with the top at `dayLimit`). The day window opens at
+  `eveningStart` − these minutes − `startMarginMinutes`, so the heating is done when the evening
+  baths are expected to start. Set `eveningStart` to fit your home. Once open, the window stays open until the hold (21:00), so it
+  also heats during the first baths.
+- **During the baths**: the draw rule (#1976) starts the element on a draw, also in the hold.
+- What the tank cannot hold with the top at 55 °C (about 3.5 baths) is heated during the baths:
+  then the window opens at 19:30, and the element runs once the top falls under the limit.
+- A stopped element starts only when `startBaths` (0.25) or more are missing; a running one runs
+  until nothing is missing or the top reaches the limit. When nothing is missing and the top is
+  under `comfortMin + hysteresis` (50 °C), the usual comfort band decides, so a comfort run still
+  goes on to 50 °C.
+- In the open day window each bath makes hot water missing again, so the element heats at day
+  price during the first baths too, up to the whole target of the evening.
+
+**Safety.** The plan adds no new path to the element. Its starts go through the same steps as
+before: old readings (`input_stale`), `maxSafe`, the night hold, `hotWaterLimit` (the plan limits
+are capped by it), and the load gates. Tests check each of them. The modes, the emergency, comfort
+and draw rules are unchanged.
+
+**Limit:** the plan and the other automatic rules do not heat when the top is at 55 °C. A tank with
+a hot top and a cold bottom (after a draw, before the bottom is heated) therefore gets no plan
+heating until the top falls; the draw rule or the boost button fill it. The one exception is the
+existing emergency rule `emergency_heating_bottom_cold`: it runs first and heats when the bottom is
+under `emergencyMin`, also with a top over 55 °C (up to `boostTopLimit`). The plan does not change it.
+
+**Plan runs.** A plan run needs fresh top and bottom readings; with one of them missing (for
+example just after a start) no plan run starts. A plan run stops as soon as the plan target is met.
+The comfort band keeps only a run that the comfort rule started.
+
+**Measured use.** Each evening from `measureFrom` (18:00) to midnight:
+
+```
+used  = stored(18:00) − stored(24:00) + element energy − standbyW × hours
+baths = used / (65 L × 1.163 × (40 − cold) / 1000)
+```
+
+`stored` is the energy of the gradual profile above the cold water; the cold water is the month's
+value of `coldWaterByMonth`; `standbyW` is 40 W. The element energy is the `tot` counter (kWh) of
+the boiler meter (`boilerMeterTopic`), or, without fresh meter readings, the model's element power
+for each minute the element runs. The result is stored per date in the persistent cache
+(`eveningBaths`), so it is kept across restarts; evenings older than `historyDays` + 14 days are
+dropped, except the newest `sameWeekdays` + 2 of each weekday. The evening under measurement (18:00 readings, meter counter, element energy so far) is
+kept in the cache too (`eveningRun`), so a restart does not lose it. An evening is not stored when
+the bot started after 18:05, the readings are old at 18:00 or at midnight, or the result is out of
+range (under −0.5 or over `maxBaths`). Without the meter it is also not stored when the element ran while
+the readings were old, or when a minute check was missed by more than 5 min (the model energy is then
+incomplete). When the flow meter on the cold inlet comes, its litres can
+replace this balance.
+
+**"Бани довечера"** (Home Assistant number on the boiler device, 0–10 in steps of 0.5): a value
+replaces the need of this evening. The controller keeps it in the persistent cache with its date,
+publishes it retained on `homy/features/number/boiler_evening_baths/status`, and clears it at
+midnight (the number then shows unknown). 0 means no baths tonight (nobody at home); the margin
+still keeps one bath ready. A value out of
+range is refused and the old one stays.
+
+**Status** (`plan` in `homy/automation/boiler_controller/status`):
+
+| field | meaning |
+|---|---|
+| `date` | the evening the plan is for |
+| `need`, `needSource` | baths; `override`, `history`, `season` or `none` |
+| `marginBaths`, `targetBaths` | the margin and need + margin |
+| `bathsReady`, `capacityBaths` | baths in the tank now, and with the top at the day limit all the way down |
+| `shortfallBaths` | target − ready, at least 0 |
+| `heatMinutes` | the model's minutes to store the day part of the shortfall |
+| `nextStart` | ms time the plan lets the element heat next: now in a window, the end of the hold, or the planned day start; null when nothing is missing or the top is at the window limit (no heat now) |
+| `override` | the "Бани довечера" value for this evening, or null |
+| `lastEvening` | the last stored evening: `{ date, baths, elementKwh, energySource }` (since the last start) |
+
+The plan fields are null while the boiler readings are old or missing.
+
+**Config** (`eveningPlan` in `boiler-controller-config.js`, each with a comment): `marginBaths` 1,
+`eveningStart`, `startMarginMinutes`, `nightLimit` 55, `dayLimit` 55, `startBaths` 0.25,
+`measureFrom` '18:00', `standbyW` 40, `boilerMeterTopic`, `sameWeekdays` 4, `historyDays` 56,
+`maxBaths` 15, `bathsBySeason`, `overrideSetTopic`, `overrideStatusTopic`, `overrideMaxBaths` 10.
+The plan needs `nightTariff`; without it, or without both limits, the plan is off.
+
+Season table (baths per evening, set in `bathsBySeason`). The numbers below are an example only;
+the committed values are a default: change them to fit your home.
+
+| season | Mon | Tue | Wed | Thu | Fri | Sat | Sun |
+|---|---|---|---|---|---|---|---|
+| winter | 2.0 | 2.0 | 2.0 | 2.0 | 2.0 | 2.0 | 2.0 |
+| spring, autumn | 1.5 | 1.5 | 1.5 | 1.5 | 1.5 | 1.5 | 1.5 |
+| summer | 1.0 | 1.0 | 1.0 | 1.0 | 1.0 | 1.0 | 1.0 |
+
+The table is only the start: once 4 evenings of a weekday are stored, their mean replaces it, and
+the learned mean follows a change by a quarter each week. Weekend daytime baths are not in the evening
+need; the day-price heating covers them before the evening.
+
+Code: `docker/automations/lib/boiler-plan.js` (balance, need, minutes) and the bot. Tests:
+`lib/boiler-plan.test.js` and `bots/boiler-controller-evening-plan.test.js`, which read the
+committed config.
 
 ### Control modes
 
@@ -242,8 +366,9 @@ sources and the cost model.
   the hold begins is switched off. The 15 minutes after the zone start allow for drift of the meter
   clock. They are also the stagger: the car starts at the zone start and the element 15 minutes
   later (see [Load stagger](#load-stagger)).
-- After the hold, the night boost begins on the next temperature reading (see
-  [Evening draw](#evening-draw-top-up-boost-and-start-on-a-draw)). Without `nightBoostTarget` the
+- After the hold, the plan's night heating begins when the coming evening is missing hot water (see
+  [Evening plan](#evening-plan-1985)). Without the plan, the night boost of #1911 begins (see
+  [Evening draw](#evening-draw-top-up-boost-and-start-on-a-draw)). Without either, the
   normal rules apply: the element starts if the top is under `comfortMin`, and a run that the hold
   cut off does not resume while the top is between `comfortMin` and `comfortMin + hysteresis`.
 - **The floor**: when the top is under `nightTariff.floor` (40 °C), the hold does not apply, and the
@@ -262,6 +387,9 @@ The Home Assistant automation `grid_tariff_by_zone` has the same table for the e
 (`docs/energy-dashboard.md`); change both together.
 
 ### Evening draw: top-up, boost and start on a draw
+
+The day-zone top-up and the night boost below run only without the [evening plan](#evening-plan-1985),
+which replaced them in the committed config (#1985). The start on a draw is unchanged.
 
 On 5 of the 10 evenings from 2026-10-26 to 2026-11-04 a big hot-water draw soon after 22:15 emptied
 the tank: the top fell from about 49 °C to under 30 °C and `emergency_heating_top_cold` fired. The
@@ -282,7 +410,7 @@ the draw began, on `emergency_heating_bottom_cold` (#1911). Three rules fix this
   `emergencyMin`. It heats until the top reaches the target in force: 55 °C in the top-up and the
   boost, else `comfortMin + hysteresis` (50 °C). A draw seen while the top is still at that target
   waits: the element starts when the top falls under it. A draw that has not started the element
-  within `drawLatchMinutes` (30) is dropped, for example when the load gates held it back. So in the
+  within `drawLatchMinutes` (30) is dropped, for example when the load gate held it back. So in the
   day zone the rule starts the element only while the top is under 50 °C (before, it waited for 47 °C
   or a bottom under 30 °C). The bottom sensor sits low in the tank, near the cold inlet, where the cold inflow
   shows first. A new detection needs a new fall of 3 K from the reading that fired the last one. A
@@ -299,9 +427,9 @@ Details:
   so the element could stay off for the whole hold while the top fell to about 20 °C. Now a draw in the
   hold starts the element and heats the top to the draw target (`comfortMin + hysteresis`, 50 °C), then
   the hold applies again. A draw seen with the top still at the target waits, as outside the hold. The
-  house-load cap applies; the dishwasher gate does not (#1986). Other starts still wait for the end of the hold; the night boost starts then.
-- **Load gates** apply to all three starts, like every automatic start except
-  `emergency_heating_top_cold`. The draw start skips the dishwasher gate (#1986).
+  phase A gate applies. Other starts still wait for the end of the hold; the night boost starts then.
+- **The load gate** applies to all three starts, like every automatic start except
+  `emergency_heating_top_cold`.
 - **Zone change days**: the windows follow the month's zone. On 1 April and 1 November the night
   that began the evening before is read with the new table, so the boost of that one night ends an
   hour late (1 April) or early (1 November).
@@ -414,6 +542,8 @@ Tests: `docker/automations/lib/boiler-tank.test.js` (the table above, the senten
 - **Circulation Status:** Solar pump operation
 
 ### Controls
+- **Бани довечера** (number, #1985): the baths of this evening, set by hand; it replaces the learned
+  need for this evening and clears itself at midnight. See [Evening plan](#evening-plan-1985).
 - **Режим на управление** (select): the controller's mode, see [Control modes](#control-modes).
 - **Загрей целия бойлер** (button, "Загрей до 55 °C" before #1976): sends `{"mode": "boost"}` to the mode
   topic. The entity id stays `button.boiler_boost`.
@@ -453,7 +583,7 @@ Tests: `docker/automations/lib/boiler-tank.test.js` (the table above, the senten
 3. **Electric heating:** `boilerController` decides on every temperature update, using the thresholds
    above — it defers to solar when the collector is at least 5 °C above the tank top *and* the pump
    is running, and otherwise holds the top between 47 °C and 50 °C, except in the night tariff hold,
-   the evening top-up and the night boost (55 °C), and starts early on a draw
+   and the evening plan (up to 55 °C), and starts early on a draw
 4. **Energy tracking:** Power consumption monitored separately via energy meter
 5. **Manual override:** Available through Home Assistant for electric heater only
 
@@ -466,65 +596,80 @@ element. Plan for one night (T is the night zone start: 22:00 in winter, 23:00 i
 |---|---|---|
 | T | Car charging starts | By hand (see below) |
 | T + 0:15 | Element may start | The night hold margin (`nightTariff.marginMinutes`, 15) |
-| T + 3:00 | Dishwasher starts | By hand: the dishwasher's delay timer |
+| Any time in the night zone | Dishwasher | By hand: the dishwasher's delay timer (it is on another phase) |
 | All night | Heat pump | Runs on its own |
 
-**Two gates.** The element does not **start** when:
+**The limit is per phase** (#1987). The house has a 3-pole 32 A breaker in front of its busbar, so
+each phase may carry 32 A. There is no known limit for the whole house. The element is on
+**phase A**; the dishwasher is on **phase C**. So the dishwasher does not change the room on phase A,
+and holding the element back for it only cost hot water.
 
-- **Dishwasher:** the dishwasher meter showed more than `dishwasherOnW` (10 W) in the last
-  `dishwasherHoldMs` (10 min). A cycle has pauses with almost no power. A short pause does not mean
-  the cycle is over.
-- **House load:** the mean of the main meter readings in the `mainPowerMeanMs` (5 min) up to the newest
-  reading is at or above `mainPowerCapW` (6000 W). 6 kW is a choice, because the size of the main breaker is not
-  known. A short spike does not block when the mean stays under the cap.
+Data of 12 months (2025-11-20 to 2026-11-20, 1-minute means of the main meter):
 
-When both apply, the reason is `load_wait_dishwasher`. When only the cap applies, it is
-`load_wait_main_power`. A draw start (`draw_heating`) skips the dishwasher gate, so for a draw the
-reason is `load_wait_main_power` when the cap applies, also while the dishwasher runs. The bot decides again when a reading changes a gate, so the element starts
-soon after the load is gone.
+- The highest 1-minute phase currents: A 29.7 A, B 32.1 A, C 23.5 A.
+- While the element and the dishwasher ran together: phase A at most 28.0 A, phase C at most 21.6 A.
+- The element never pushed phase A to 32 A. In the 9 minutes phase A was at 28.8 A (90 %) or more,
+  the element had started while phase A was low, and the oven came on later. A start gate cannot
+  catch that case, and it stayed under the limit.
 
-**The gates only block a start.** An element that is on is never switched off by them, whoever
+The 565 element starts of that year, with each gate checked on the 5–10 minutes before the start, as
+if it had been live all year (the wait is the time until the gate opens):
+
+| Gate | Starts held | Wait in all | Median / longest wait | 18:00–23:00 |
+|---|---|---|---|---|
+| Dishwasher (removed) | 95 | 86.2 h | 54 / 169 min | 42 starts, 42.0 h |
+| House mean 6 kW (removed) | 7 | 0.5 h | 3 / 11 min | 5 starts, 0.5 h |
+| Both together (before #1987) | 98 | 86.4 h | 53 / 169 min | 43 starts, 42.1 h |
+| **Phase A: mean + 12.5 A ≥ 32 A** | **0** | 0 | – | 0 |
+| Phase A, at 28.8 A (90 %) | 1 | 1 min | – | 1 |
+
+An evening wait was about 59 minutes on average. At about 2 kW that is about 2 kWh, close to one
+shower.
+
+**One gate: phase A.** The element does not **start** while the mean of phase A's current (`ac` on
+the main meter reading) over `phaseMeanMs` (5 min) up to the newest reading, plus `elementCurrentA`
+(12.5 A, the element's own current), is at or over `phaseLimitA` (32 A). That is a mean of 19.5 A or
+more. The reason is `load_wait_phase_a`. A short spike does not block when the mean stays under the
+limit. The bot decides again when a reading opens or closes the gate, so the element starts soon
+after the load falls.
+
+**The gate only blocks a start.** An element that is on is never switched off by it, whoever
 turned it on: the bot reads the real contactor state (#1912, see [Contactor feedback](#contactor-feedback)). The
-element itself adds about 2.9 kW to the main power. If the cap could stop it, it would switch on
+element itself adds about 12.5 A (2.9 kW) to phase A. If the gate could stop it, it would switch on
 and off.
 
 **Gated rules** (when the element is off and the rule would switch it on):
 `emergency_heating_bottom_cold`, the floor heating inside the night hold,
-`comfort_heating_insufficient`, `solar_insufficient_boost_needed`, and any other automatic start.
+`comfort_heating_insufficient`, `solar_insufficient_boost_needed`, `draw_heating`, the day top-up,
+the night boost, and any other automatic start.
 **Never gated:** `emergency_heating_top_cold` (the real low-top emergency),
-`safety_shutoff_overheated`, and the manual and vacation modes.
+`safety_shutoff_overheated`, boost, and the manual and vacation modes. The safety checks
+(`maxSafe`, old temperatures, the top limits) come before the gate.
 
-**A draw skips the dishwasher gate** (#1986). `draw_heating` starts the element while the
-dishwasher runs, also in the night hold. The house-load cap still applies to it. Why: a draw empties
-the tank now, and waiting for the dishwasher let the top fall far (once to 29.7 °C, so the top-cold
-emergency fired; once to 19.8 °C, while a draw waited for the dishwasher in the hold). The
-element and the dishwasher are on different phases, so the dishwasher gate does not protect a
-phase; the cap still limits the whole house load. Every other gated rule keeps the dishwasher gate.
+**Missing data never blocks.** If there is no phase reading, or the newest is older than
+`maxLoadInputAgeMs` (10 min, by the message's `_tz`), the gate is ignored (`capIgnored: true`). A
+reading without a number in `ac` is ignored. Only the start offset still applies.
 
-**Missing data never blocks.** If the newest main power reading is older than `maxLoadInputAgeMs`
-(10 min, by the message's `_tz`), the cap is ignored. An old dishwasher reading counts as "not
-running". A reading without a number is ignored. Only the start offset still applies.
-
-**Status.** The status message has `load: { mainPowerMeanW, dishwasherRunning, capIgnored }`. The
-mean is in whole watts, or `null` when there is no recent reading.
+**Status.** The status message has `load: { phaseAMeanA, capIgnored }`. The mean is in amperes with
+one decimal, or `null` when there is no reading in the window.
 
 **Hand settings** (homy cannot do these):
 
 - Car charger: homy has no control of it and it has no timer of its own (it has a meter only). Use
   the car's scheduled charging, if it has one, to start at T or later.
-- Dishwasher: set its delay timer so it starts at about T + 3:00.
+- Dishwasher: it may start any time in the night zone. It is on phase C, so it does not hold back
+  the element.
 
-**To change the values**, edit `dishwasherOnW`, `dishwasherHoldMs`, `mainPowerCapW`,
-`mainPowerMeanMs` and `maxLoadInputAgeMs` in `config/automations/boiler-controller-config.js`. The
-inputs are the topics `dishwasherTopic` (field `p`) and `mainPowerTopic` (field `total_p`). Without
-the topics the gates are off. The tests are in
-`docker/automations/bots/boiler-controller-load-stagger.test.js`.
+**To change the values**, edit `phaseLimitA`, `elementCurrentA`, `phaseMeanMs` and
+`maxLoadInputAgeMs` in `config/automations/boiler-controller-config.js`. The input is the topic
+`mainMeterTopic` (field `ac`, phase A's current in A). Without the topic the gate is off. The tests
+are in `docker/automations/bots/boiler-controller-load-stagger.test.js`.
 
 ### Contactor feedback
 
 On 2026-11-05 the contactor was turned on from the Home Assistant switch while hot water was being
 used. The bot took its own last command ("off") as the state, so 23 minutes later the dishwasher gate
-"held back a start" and switched the element off, while the tank emptied (#1912). Since then the bot
+(removed in #1987) "held back a start" and switched the element off, while the tank emptied (#1912). Since then the bot
 reads `contactorStatusTopic` and uses it as the state of the element.
 
 **Own commands.** Each command the bot sends comes back on the status topic. A change that matches a
@@ -538,7 +683,7 @@ answered with a command against it, so the bot and someone else cannot switch ba
 
 **Outside ON** (a change to ON that the bot did not send): a manual request, reason `external_on`. The
 element stays on until the top reaches the stop target in force: `comfortMin + hysteresis` (50 °C), or
-the target of the day top-up or night boost window (55 °C). It stays on at most `externalOnMaxMs`
+the limit of the plan window in force (55 °C; without the plan: the day top-up or night boost window). It stays on at most `externalOnMaxMs`
 (2 h); after that the usual rules decide, for an element that is on. Only `maxSafe`
 (`safety_shutoff_overheated`), `hotWaterLimit` (`hot_water_limit`, only if a target were above it) and
 old input (`input_stale`) stop it earlier. **It is kept in the night hold (#1740) and with a load gate

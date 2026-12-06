@@ -41,6 +41,7 @@ jest.mock('@influxdata/influxdb-client', () => ({
     floatField(key, value) { this.fields[key] = value; return this }
     booleanField(key, value) { this.fields[key] = value ? 'T' : 'F'; return this }
     timestamp(date) { this.timestampValue = date; return this }
+    toLineProtocol() { return `${this.name} fields` }
   }
 }))
 
@@ -93,7 +94,7 @@ describe('Automation Events Processor Integration', () => {
       '',
       'test_homy/autogen',
       'ms',
-      { defaultTags: [] }
+      expect.objectContaining({ defaultTags: [] })
     )
   })
 
