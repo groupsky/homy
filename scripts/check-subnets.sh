@@ -100,20 +100,29 @@ host_node_usable() {
     [ "$major" -ge 18 ]
 }
 
+# The tool reads its input on stdin (one JSON object), never from paths
 run_node() {
     if host_node_usable; then
-        node "$TOOL_DIR/index.mjs" "$@"
+        node "$TOOL_DIR/index.mjs"
         return
     fi
-    # The tool and the shared lib/ sit under SCRIPT_DIR; the inputs under WORK_DIR
+    # The tool and the shared lib/ sit under SCRIPT_DIR
     docker run --rm -i --network none --user "$(id -u):$(id -g)" \
-        -v "$SCRIPT_DIR:$SCRIPT_DIR:ro" -v "$WORK_DIR:$WORK_DIR:ro" \
-        "$NODE_IMAGE" node "$TOOL_DIR/index.mjs" "$@"
+        -v "$SCRIPT_DIR:$SCRIPT_DIR:ro" \
+        "$NODE_IMAGE" node "$TOOL_DIR/index.mjs"
 }
+
+# 4. One input for the tool; an empty network list is []
+if ! jq -n --slurpfile c "$WORK_DIR/compose.json" --slurpfile n "$WORK_DIR/networks.json" \
+        --rawfile r "$WORK_DIR/routes.txt" \
+        '{compose: $c[0], networks: ($n[0] // []), routes: $r}' > "$WORK_DIR/input.json"; then
+    error "Could not read the compose config or the network list as JSON"
+    exit 2
+fi
 
 # index.mjs exits 1 for a conflict, 2 for a failure: do not let `set -e` or the ERR trap turn 1 into 2
 status=0
-conflicts=$(run_node "$WORK_DIR/compose.json" "$WORK_DIR/networks.json" "$WORK_DIR/routes.txt" 2>&1) || status=$?
+conflicts=$(run_node < "$WORK_DIR/input.json" 2>&1) || status=$?
 case "$status" in
     0) log "Subnet check passed: no pinned subnet overlaps a Docker network or a host route" ;;
     1)

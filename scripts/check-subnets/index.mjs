@@ -1,18 +1,20 @@
-// CLI for scripts/check-subnets.sh. Arguments: three files (the resolved
-// compose config as JSON, `docker network inspect` output as a JSON array,
-// `ip -4 route show` text). Prints each conflict on its own line to stderr;
-// exit 0 when there is none, 1 when there are conflicts, 2 on bad input.
+// CLI for scripts/check-subnets.sh. Reads one JSON object on stdin:
+// { compose: the resolved compose config, networks: the `docker network
+// inspect` array, routes: the `ip -4 route show` text }. It takes no file
+// paths, so it reads nothing but what the caller hands it. Prints each
+// conflict on its own line to stderr; exit 0 when there is none, 1 when
+// there are conflicts, 2 on bad input.
 import { readFileSync } from 'node:fs'
 import { findConflicts, parseRoutes } from './lib.mjs'
 
 try {
-  const [composeFile, networksFile, routesFile] = process.argv.slice(2)
-  if (!routesFile) throw new Error('usage: index.mjs COMPOSE_JSON NETWORKS_JSON ROUTES_TXT')
-  const compose = JSON.parse(readFileSync(composeFile, 'utf8'))
-  const networksText = readFileSync(networksFile, 'utf8').trim()
-  const networks = networksText === '' ? [] : JSON.parse(networksText)
-  const routes = parseRoutes(readFileSync(routesFile, 'utf8'))
-  const problems = findConflicts({ compose, networks, routes })
+  const input = JSON.parse(readFileSync(0, 'utf8'))
+  if (input === null || typeof input !== 'object' || typeof input.compose !== 'object' || input.compose === null) {
+    throw new Error('stdin must be a JSON object with compose, networks and routes')
+  }
+  const networks = Array.isArray(input.networks) ? input.networks : []
+  const routes = parseRoutes(typeof input.routes === 'string' ? input.routes : '')
+  const problems = findConflicts({ compose: input.compose, networks, routes })
   for (const problem of problems) console.error(`  - ${problem}`)
   process.exit(problems.length === 0 ? 0 : 1)
 } catch (err) {
