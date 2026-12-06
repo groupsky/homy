@@ -8,13 +8,10 @@ import { readFileSync } from 'node:fs'
 import { findConflicts, parseRoutes } from './lib.mjs'
 
 try {
-  const input = JSON.parse(readFileSync(0, 'utf8'))
-  if (input === null || typeof input !== 'object' || typeof input.compose !== 'object' || input.compose === null) {
-    throw new Error('stdin must be a JSON object with compose, networks and routes')
-  }
-  const networks = Array.isArray(input.networks) ? input.networks : []
-  const routes = parseRoutes(typeof input.routes === 'string' ? input.routes : '')
-  const problems = findConflicts({ compose: input.compose, networks, routes })
+  // Input that is not this shape (no compose object, a network list that is
+  // not an array, routes that are not text) throws below and exits 2.
+  const { compose, networks = [], routes = '' } = JSON.parse(readFileSync(0, 'utf8'))
+  const problems = findConflicts({ compose, networks, routes: parseRoutes(routes) })
   for (const problem of problems) console.error(`  - ${problem}`)
   process.exit(problems.length === 0 ? 0 : 1)
 } catch (err) {

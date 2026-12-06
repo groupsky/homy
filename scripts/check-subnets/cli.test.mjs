@@ -26,3 +26,7 @@ test('exit 1 and the conflict on stderr when a host network overlaps', () => {
 test('exit 2 on input that is not JSON', () => {
   assert.equal(run('not json').status, 2)
 })
+
+test('exit 2 when the compose config is missing', () => {
+  assert.equal(run(JSON.stringify({ networks: [], routes: '' })).status, 2)
+})
