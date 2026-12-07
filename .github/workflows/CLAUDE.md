@@ -328,14 +328,17 @@ and for *every commit that can become `origin/master`'s tip*, because that is wh
 
 - Stage 5A (`Tag Built Images`) supplies that tag for services this run built.
 - Stage 5B (`Retag Unchanged Images`) supplies it for everything else, by retagging the
-  existing manifest. `to_retag` is *all compose services minus `to_build`* — see
+  existing manifest: the digest in the base commit's signed `image-digests.json` when it
+  has a usable one (`scripts/ci/retag-source.sh`, #2035), else the base commit's SHA tag,
+  with a warning. It never fails on a problem of the signed list. `to_retag` is *all compose services minus `to_build`* — see
   `servicesNeedingShaTag` in `.github/scripts/detect-changes/src/lib/build-strategy.ts`.
 - Stage 5C (`Verify SHA Tag Coverage`) re-reads `docker-compose.yml` and fails the run if
   any service has no manifest at the commit SHA. It trusts neither list.
 - Stages 5D-5F (`Record`, `Sign`, `Publish Image Digests`, #2031) then write
   `image-digests.json` (each service → `IMAGE@sha256:…`, with
   `scripts/ci/image-digests.sh`: the digest from stage 3's build output, else from the
-  base commit's signed list, else from the SHA tag with a warning), sign it with an artifact attestation and publish both as
+  base commit's signed list, else from the SHA tag with a warning; `deploy.sh --digests`
+  refuses such a `"tag"` source unless `--allow-tag-sources`), sign it with an artifact attestation and publish both as
   the assets of the pre-release `image-digests-<SHA>`. `deploy.sh --digests` deploys exactly
   those digests. These jobs need `id-token`/`attestations: write` (5E) and `contents: write`
   (5F, master only). On a same-repo pull request 5D and 5E are a dry run that publishes
@@ -400,7 +403,7 @@ other ~19 images at the new SHA, producing a commit that *looks* deployable and 
 because the services that actually changed have no image at it. The SHA tag is
 all-or-nothing.
 
-#### Stage 5B sources ONLY the base commit's SHA tag
+#### Stage 5B sources ONLY the base commit's image (its signed digest, else its SHA tag)
 
 The first version of this fix fell back to `:latest` whenever the base commit had no SHA
 tag, on the argument that *"this image was not rebuilt, so `:latest` is its current
