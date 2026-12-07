@@ -15,7 +15,9 @@
 #   g. each server user on 1885 can do its own topics and nothing else; no
 #      login, a wrong password and the car's login are refused on 1885;
 #   h. docker-compose.yml publishes 1883, 1884 and 1885 (1883 stays open
-#      until #2018).
+#      until #2018);
+#   i. the wall tablet's user on 1884 can publish only its Fully topics,
+#      reads nothing, and fleet-fully-metrics on 1885 reads what it sent.
 # The broker drops a publish the ACL denies without an error, so every check
 # reads a retained message back.
 #
@@ -56,6 +58,8 @@ dc build --quiet
 # The password file, made the way docs/mqtt-car-user.md says.
 dc run --rm --no-deps -T -v "$SECRETS_DIR:/out" --entrypoint mosquitto_passwd broker \
   -c -b /out/passwd ioniq test-password
+dc run --rm --no-deps -T -v "$SECRETS_DIR:/out" --entrypoint mosquitto_passwd broker \
+  -b /out/passwd fully-kitchen-display pw-fully-kitchen-display
 SERVER_USERS="fleet-checker fleet-relay fleet-zigbee-availability fleet-media-volume fleet-homeconnect-derived fleet-fully-metrics"
 first=-c
 for u in $SERVER_USERS; do
@@ -123,6 +127,36 @@ refused broker -p 1884 -u ioniq -P wrong -t ioniq/status -m bad ||
   fail "e: a wrong password could publish on 1884"
 log "ok: e: a wrong password is refused on 1884"
 is "$(retained ioniq/status)" '{"online":true}' "e: ioniq/status unchanged"
+
+# i. the wall tablet (Fully Kiosk) on 1884: its own topics only.
+FULLY=fully-kitchen-display
+pub_fully() { dc exec -T broker mosquitto_pub -p 1884 -u "$FULLY" -P "pw-$FULLY" -q 1 -r "$@"; }
+read_fully() { dc exec -T broker mosquitto_sub -p 1884 -u "$FULLY" -P "pw-$FULLY" -C 1 -W 3 -t "$1" 2>/dev/null || true; }
+wait_for 30 "wall tablet can log in" dc exec -T broker mosquitto_sub -p 1884 -u "$FULLY" -P "pw-$FULLY" -t fully/x -E
+pub_fully -t fully/deviceInfo/tablet-1 -m '{"batteryLevel":80}'
+is "$(retained fully/deviceInfo/tablet-1)" '{"batteryLevel":80}' "i: tablet publishes fully/deviceInfo/<id>"
+pub_fully -t fully/event/screenOn/tablet-1 -m '{"event":"screenOn"}'
+is "$(retained fully/event/screenOn/tablet-1)" '{"event":"screenOn"}' "i: tablet publishes fully/event/<event>/<id>"
+is "$(dc exec -T broker mosquitto_sub -p 1885 -u fleet-fully-metrics -P pw-fleet-fully-metrics -C 1 -W 3 -t fully/deviceInfo/tablet-1 2>/dev/null || true)" \
+  '{"batteryLevel":80}' "i: fleet-fully-metrics on 1885 reads what the tablet sent"
+pub_fully -t fully/other/tablet-1 -m from-tablet || true
+is "$(retained fully/other/tablet-1)" "" "i: tablet cannot publish fully/other/<id>"
+pub_fully -t fully/deviceInfo/tablet-1/extra -m from-tablet || true
+is "$(retained fully/deviceInfo/tablet-1/extra)" "" "i: tablet cannot publish below fully/deviceInfo/<id>"
+pub_fully -t ioniq/status -m from-tablet || true
+is "$(retained ioniq/status)" '{"online":true}' "i: tablet cannot publish ioniq/status"
+pub_fully -t homy/other/state -m from-tablet || true
+is "$(retained homy/other/state)" other-1 "i: tablet cannot publish homy/other/state"
+is "$(read_fully fully/deviceInfo/tablet-1)" "" "i: tablet cannot read fully/deviceInfo/<id>"
+is "$(read_fully homy/other/state)" "" "i: tablet cannot read homy/other/state"
+pub_car -t fully/deviceInfo/tablet-1 -m from-car || true
+is "$(retained fully/deviceInfo/tablet-1)" '{"batteryLevel":80}' "i: car cannot publish fully/deviceInfo/<id>"
+refused broker -p 1884 -u "$FULLY" -P wrong -t fully/deviceInfo/tablet-1 -m bad ||
+  fail "i: a wrong password could publish on 1884"
+log "ok: i: a wrong tablet password is refused on 1884"
+refused broker -p 1885 -u "$FULLY" -P "pw-$FULLY" -t fully/deviceInfo/tablet-1 -m x ||
+  fail "i: the tablet's login works on 1885"
+log "ok: i: the tablet's login is refused on 1885"
 
 # f. no password file.
 SVC=broker-nopass
