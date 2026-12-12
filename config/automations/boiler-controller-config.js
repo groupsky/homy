@@ -116,18 +116,23 @@ module.exports = {
       externalOnMaxMs: 2 * 60 * 60 * 1000,
       externalOffHoldMs: 30 * 60 * 1000,
       // The `boost` mode (the Home Assistant button "Загрей целия бойлер") and
-      // `manual_on` heat the whole tank (#1976): they heat until the bottom
-      // reaches `boostBottomTarget` and stop when the top reaches
-      // the top limit of the mode. The top may get hotter than the 55 °C of
-      // the automatic rules, so only a person starts it. `boost` may heat the
-      // top to `boostTopLimit` (60 °C); it runs at most 2 h, then goes back to
-      // automatic. `manual_on` can run up to 24 h, so it keeps 55 °C
-      // (`manualOnTopLimit`) until a mixing valve is fitted (#1473). The
+      // `manual_on` heat the whole tank (#1976, #2074). `boost` heats until
+      // the bottom reaches `boostBottomTarget` (60 °C); it runs at most 2 h,
+      // then goes back to automatic. `manual_on` (up to 24 h) heats while the
+      // bottom is under `manualOnBottomTarget` (55 °C), and starts again when
+      // the bottom is `hysteresis` under it. Both stop when the top reaches
+      // `modeTopGuard` (70 °C): it protects the taps (no mixing valve, #1473)
+      // if the bottom reading is wrong. The top may get hotter than the 55 °C
+      // of the automatic rules, so only a person starts these modes. The
       // bottom sensor sits in the solar coil: while the solar pump runs it
-      // reads the coil, so a boost may end early then.
-      boostBottomTarget: 50,
-      boostTopLimit: 60,
-      manualOnTopLimit: 55,
+      // reads the coil, so a boost may end early then. The tank's own
+      // thermostat cuts the element at about 60-65 °C; then a boost runs on
+      // until its 2 h end.
+      boostBottomTarget: 60,
+      manualOnBottomTarget: 55,
+      modeTopGuard: 70,
+      // No automatic rule heats a top at or over this, also after a boost.
+      automaticTopStop: 60,
       boostDurationMs: 2 * 60 * 60 * 1000,
       // Baths ready (#1984): the status says how many baths the tank holds
       // now and the minutes to one more. Only computed and published; no

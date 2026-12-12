@@ -93,9 +93,10 @@ phase A, the element's phase, has no room for it (see [Load stagger](#load-stagg
 | `solarDisadvantageMax` | -100 °C | Effectively disables the "solar insufficient, boost" branch |
 | `nightTariff.floor` | 40 °C | The night tariff hold does not apply below this (until 43 °C once on) |
 | `hotWaterLimit` | 55 °C | The automatic rules (the plan, the draw rule) never heat the top above this (no mixing valve, #1473) |
-| `boostBottomTarget` | 50 °C | `boost` and `manual_on` heat until the bottom is at this (#1976) |
-| `boostTopLimit` | 60 °C | `boost` never heats the top to this (#1976) |
-| `manualOnTopLimit` | 55 °C | `manual_on` never heats the top to this. It can run 24 h, so it keeps the old limit until a mixing valve is fitted (#1473) |
+| `boostBottomTarget` | 60 °C | `boost` heats until the bottom is at this (#1976, #2074) |
+| `manualOnBottomTarget` | 55 °C | `manual_on` heats while the bottom is under this (#2074) |
+| `modeTopGuard` | 70 °C | `boost` and `manual_on` stop when the top reaches this. It protects the taps (no mixing valve, #1473) if the bottom reading is wrong (#2074) |
+| `automaticTopStop` | 60 °C | No automatic rule heats a top at or over this, so a boost that ended with a hot top does not go on (#1976) |
 | `eveningPlan` | see [Evening plan](#evening-plan-1985) | Heat only what the coming evening is missing (#1985). It replaces `dayTopUp` and `nightBoostTarget`, which are no longer in the committed config |
 | `drawDropK` / `drawWindowMinutes` | 3 K / 10 min | A fall of the bottom reading this big this fast is a draw: start the element |
 | `drawLatchMinutes` | 30 min (default) | A draw that has not started the element in this time is dropped |
@@ -112,16 +113,16 @@ phase A, the element's phase, has no room for it (see [Load stagger](#load-stagg
 1. An outside OFF in the last `externalOffHoldMs` → OFF, `external_off`; an outside ON →
    ON, `external_on`, until it ends (see [Contactor feedback](#contactor-feedback))
 2. A mode (see [Control modes](#control-modes)): `boost` → ON, `manual_boost`, until the bottom reaches
-   `boostBottomTarget` (then `automatic` and the rules below) or the top `boostTopLimit` (then `automatic`
-   and OFF, `top_at_limit`, at once); it is OFF with old input (`input_stale`) and before a first reading of
-   both the top and the bottom (`input_missing`); `manual_on` → ON
-   until the bottom reaches `boostBottomTarget` or the top `manualOnTopLimit`;
+   `boostBottomTarget` (60 °C; then `automatic` and the rules below) or the top `modeTopGuard` (70 °C; then
+   `automatic` and OFF, `top_at_limit`, at once); it is OFF with old input (`input_stale`) and before a first
+   reading of both the top and the bottom (`input_missing`); `manual_on` → ON
+   until the bottom reaches `manualOnBottomTarget` (55 °C) or the top `modeTopGuard` (70 °C);
    `manual_off` / `vacation_*` → OFF
 3. Boiler top or bottom temperature older than `maxInputAgeMs` → OFF, `input_stale` (see
    [Old input](#old-input))
 4. `top >= maxSafe` → OFF, `safety_shutoff_overheated`
-5. `top >= boostTopLimit` → OFF, `top_at_limit`: no automatic rule heats the top to 60 °C, so a boost
-   that ended there does not go on (#1976)
+5. `top >= automaticTopStop` → OFF, `top_at_limit`: no automatic rule heats the top to 60 °C, so a boost
+   that ended with a hot top does not go on (#1976)
 6. `top < emergencyMin` → ON, `emergency_heating_top_cold`
 7. `bottom < emergencyMin` → ON, `emergency_heating_bottom_cold`
 8. In the night tariff hold **and** `top >= nightTariff.floor` (plus `hysteresis` while the element is on):
@@ -194,7 +195,7 @@ and draw rules are unchanged.
 a hot top and a cold bottom (after a draw, before the bottom is heated) therefore gets no plan
 heating until the top falls; the draw rule or the boost button fill it. The one exception is the
 existing emergency rule `emergency_heating_bottom_cold`: it runs first and heats when the bottom is
-under `emergencyMin`, also with a top over 55 °C (up to `boostTopLimit`). The plan does not change it.
+under `emergencyMin`, also with a top over 55 °C (up to `automaticTopStop`, 60 °C). The plan does not change it.
 
 **Plan runs.** A plan run needs fresh top and bottom readings; with one of them missing (for
 example just after a start) no plan run starts. A plan run stops as soon as the plan target is met.
@@ -271,36 +272,41 @@ committed config.
 The topic is `homy/features/control_mode/boiler_controller/set`. Modes: `automatic`, `boost`,
 `manual_on`, `manual_off`, `vacation_3d`, `vacation_5d`, `vacation_7d`, `vacation_10d`, `vacation_14d`, `vacation_until`.
 
-`boost` (#1912) is the Home Assistant button **Загрей целия бойлер**. It heats the whole tank (#1976): it starts
-the element at once, also in the night hold and with a load gate closed, reason `manual_boost`, and runs until
-the **bottom** reaches `boostBottomTarget` (50 °C). It stops early when the **top** reaches `boostTopLimit`
-(60 °C) or after `boostDurationMs` (2 h). Then the mode goes back to `automatic` by itself. At the top limit
-the element goes OFF at once (`top_at_limit`): 60 °C is a hard stop, and the automatic rules do not start it
-again there (for example the cold-bottom rule). `maxSafe` and old
+`boost` (#1912) is the Home Assistant button **Загрей целия бойлер**. It heats the whole tank (#1976, #2074): it
+starts the element at once, also in the night hold and with a load gate closed, reason `manual_boost`, and runs
+until the **bottom** reaches `boostBottomTarget` (60 °C). It stops early when the **top** reaches `modeTopGuard`
+(70 °C) or after `boostDurationMs` (2 h). Then the mode goes back to `automatic` by itself. At the top guard
+the element goes OFF at once (`top_at_limit`): 70 °C is a hard stop, and the automatic rules do not start it
+again there (for example the cold-bottom rule). When the bottom reaches 60 °C with the top at 60 °C or more,
+the automatic rules do not heat either (`top_at_limit`, rule 5 above). The tank's own thermostat sits next to
+the element and cuts it out at about 60–65 °C; if it cuts out before the bottom reaches 60 °C, the boost simply
+runs until its 2 h end. `maxSafe` and old
 input (`input_stale`) stop it earlier; old input does not end the mode, so it heats again when the readings
 come back within the 2 h. It heats only when both the top and the bottom have a reading younger than
 `maxInputAgeMs`: before the first reading of both it stays OFF (`input_missing`), as the limits cannot be
 checked. A second press while it runs starts the 2 h again. The mode select shows `boost`
-while it runs. A `boost` is refused (#1975, #1976) when the top is already at or above `boostTopLimit`
-(`top_at_limit`) or the bottom at or above `boostBottomTarget` (`bottom_at_target`): the boost would end at
+while it runs. A `boost` is refused (#1975, #1976, #2074) when the top is already at or above `modeTopGuard`
+(70 °C, `top_at_limit`) or the bottom at or above `boostBottomTarget` (60 °C, `bottom_at_target`): the boost would end at
 once, so the mode and its end time stay as they were, and `lastCommand` says why (see below).
 
 Why the bottom: until #1976 boost stopped at 55 °C at the top. With the top at 56.2 °C and the bottom at
 43 °C, every boost ended at once though the lower half of the tank was cold. Heating on by hand until the
-bottom rose from 41 °C to 54 °C kept the top over 52 °C through a large draw. The top may reach up to 60 °C in a boost, above the 55 °C of the automatic rules
-(there is no mixing valve, #1473); a person chooses it, and 60 °C is the hard cap.
+bottom rose from 41 °C to 54 °C kept the top over 52 °C through a large draw. Then, on 2026-12-11, a boost
+with the top at 51.5 °C and the bottom at 50.5 °C was refused (`bottom_at_target`, the old 50 °C target), so
+the targets moved to the bottom: 60 °C for `boost` and 55 °C for `manual_on` (#2074). The top may get hotter
+than the 55 °C of the automatic rules (there is no mixing valve, #1473); a person chooses it, and the 70 °C
+`modeTopGuard` is the hard cap.
 
-`manual_on` keeps the mode for `manualOverrideExpiry` (24 h). It has the same bottom limit as `boost`, but a lower
-top limit (#1976): without a mixing valve (#1473), tap water above 55 °C can scald, and `manual_on` can run for
-24 h. It heats while the bottom is under `boostBottomTarget` (50 °C), and goes OFF when the bottom reaches it or
-the top reaches `manualOnTopLimit` (55 °C), reason `manual_on_limit_reached (expires: …)`. Once off, it starts again when
-the bottom is under `boostBottomTarget - hysteresis` (47 °C) and the top under `manualOnTopLimit - hysteresis`
-(52 °C). A missing reading does not block it. `top >= maxSafe` is OFF, `safety_shutoff_overheated`. As before
+`manual_on` keeps the mode for `manualOverrideExpiry` (24 h). It heats while the bottom is under
+`manualOnBottomTarget` (55 °C), and goes OFF when the bottom reaches it or the top reaches `modeTopGuard`
+(70 °C), reason `manual_on_limit_reached (expires: …)` (#2074). Once off, it starts again when the bottom is
+under `manualOnBottomTarget - hysteresis` (52 °C) and the top under `modeTopGuard - hysteresis` (67 °C). A
+missing reading does not block it. `top >= maxSafe` is OFF, `safety_shutoff_overheated`. As before
 (#1743), old input does not stop `manual_on`; the limits then use the last reading.
 
 **The bottom sensor sits inside the solar coil** (see [Temperature Sensors](#temperature-sensors)). While the
 solar pump runs, it reads the coil, which is then warmer than the water around it. So a boost may end early
-and `manual_on` may pause on a sunny day. That is the safe side: the top limit still holds.
+and `manual_on` may pause on a sunny day. That is the safe side: the top guard still holds.
 
 `vacation_until` (#1756) is a vacation mode with an end time from the command:
 `{"mode": "vacation_until", "until": <epoch ms>}`. The heater is off until `until`, then the mode goes back to
@@ -317,7 +323,7 @@ Every mode command gets a result (#1975). It goes out with the mode status on
 {
   "mode": "automatic",
   "manualOverrideExpires": null,
-  "lastCommand": {"mode": "boost", "result": "refused", "reason": "bottom_at_target", "top": 58.1, "bottom": 50.4, "limit": 60, "bottomTarget": 50, "at": 1795633440000}
+  "lastCommand": {"mode": "boost", "result": "refused", "reason": "bottom_at_target", "top": 62.1, "bottom": 60.4, "limit": 70, "bottomTarget": 60, "at": 1795633440000}
 }
 ```
 
@@ -325,15 +331,17 @@ Every mode command gets a result (#1975). It goes out with the mode status on
 - `result`: `applied` (the mode was set) or `refused` (the mode and its end time stay as they were).
 - `reason`:
   - `ok`: applied, nothing to add.
-  - `top_at_limit`: the top is at or above the top limit of the mode (`boostTopLimit` for `boost`,
-    `manualOnTopLimit` for `manual_on`). With `refused`, a `boost`. With `applied`, a
-    `manual_on`: the mode is set, but the element heats only once the top falls under the limit.
-  - `bottom_at_target`: the bottom is at or above `boostBottomTarget` (and the top is under its limit). With
+  - `top_at_limit`: the top is at or above `modeTopGuard` (70 °C). With `refused`, a `boost`. With
+    `applied`, a `manual_on`: the mode is set, but the element heats only once the top falls under the guard.
+  - `bottom_at_target`: the bottom is at or above the bottom target of the mode (`boostBottomTarget`, 60 °C,
+    for `boost`; `manualOnBottomTarget`, 55 °C, for `manual_on`), and the top is under the guard. With
     `refused`, a `boost`. With `applied`, a `manual_on` that heats only once the bottom falls.
   - `invalid_until`: refused, a `vacation_until` without a valid `until`.
   - `unknown_mode`: refused, a mode that is not in the list above.
 - `top` and `bottom`: the last top and bottom readings in °C when the command came (`null` before the first
-  one); `limit`: the top limit of the mode in the command (`boostTopLimit` for `boost`, `manualOnTopLimit` for `manual_on`, `hotWaterLimit` for every other mode); `bottomTarget`: `boostBottomTarget`.
+  one); `limit`: the top limit of the mode in the command (`modeTopGuard` for `boost` and `manual_on`,
+  `hotWaterLimit` for every other mode); `bottomTarget`: the bottom target of the mode (`boostBottomTarget`
+  for `boost`, `manualOnBottomTarget` for `manual_on`, `null` for every other mode).
 - `at`: the time of the command, in ms.
 
 The result stays in the status until the next command; later statuses repeat it. It is kept in memory only, so
@@ -344,8 +352,8 @@ day whose top temperature never exceeds it got all of its heat from the immersio
 basis of the `boiler-solar-no-contribution` alert. That limit was 50 °C (step 12) until #1911 and is
 55 °C (`hotWaterLimit`) since; the alert thresholds moved with it — see
 `config/grafana/dashboards/BOILER_CONTROLLER_README.md`. **If `hotWaterLimit` goes up (after a mixing
-valve is fitted), move the two solar alert limits up too.** A `boost` can heat the top up to
-`boostTopLimit` (60 °C) since #1976, so on a day with one of them `boiler-solar-no-contribution` may stay
+valve is fitted), move the two solar alert limits up too.** A `boost` or `manual_on` can heat the top up to
+`modeTopGuard` (70 °C) since #2074, so on a day with one of them `boiler-solar-no-contribution` may stay
 quiet though the sun gave nothing. Those are rare, manual days.
 
 ### Night tariff hold
@@ -435,9 +443,9 @@ Details:
   hour late (1 April) or early (1 November).
 - **55 °C limit**: there is no thermostatic mixing valve (#1473), so water at the tank top reaches
   the taps unmixed. `hotWaterLimit` (55 °C) caps the targets of all three rules, whatever their own
-  values. Do not raise it before a valve is fitted. Only `boost`, which a person
-  starts and which runs at most 2 h, may heat the top up to `boostTopLimit` (60 °C); `manual_on` (up to 24 h) keeps
-  55 °C (`manualOnTopLimit`) until a mixing valve is fitted. The owner chose these limits (#1976). `maxSafe` (85 °C) and the emergency rules are
+  values. Do not raise it before a valve is fitted. Only `boost` and `manual_on`, which a person
+  starts, may heat the top over it: they heat the bottom to 60 °C and 55 °C, and stop at a top of
+  `modeTopGuard` (70 °C), as decided on #2074. `maxSafe` (85 °C) and the emergency rules are
   unchanged.
 - **Why 3 K in 10 min** (data of 2026-10-20 to 2026-11-05, one-minute means of the bottom reading):
   every fall of 3 K within 10 minutes with the element off was a real draw, after which the bottom
@@ -502,7 +510,7 @@ with the element on.
 | `bathsReady` | usable litres ÷ `bathLitres`, one decimal |
 | `usableLitres` | litres of 40 °C water at the tap, whole litres |
 | `minutesToNextBath` | minutes to one more bath while the element runs; `null` when it does not run |
-| `boostMinutesToNextBath` | the same if a boost started the element now; `null` while the element runs, or when a boost would be refused (top at `boostTopLimit`, or bottom at `boostBottomTarget`) |
+| `boostMinutesToNextBath` | the same if a boost started the element now; `null` while the element runs, or when a boost would be refused: it is shown while the bottom is under `boostBottomTarget` (60 °C) and the top under `modeTopGuard` (70 °C) |
 | `bathInputs` | `{ top, bottom, cold }`: the values the numbers come from |
 | `bathText` | the Bulgarian sentence of the Home Assistant sensor |
 
@@ -553,7 +561,7 @@ Tests: `docker/automations/lib/boiler-tank.test.js` (the table above, the senten
   is unknown while the readings are old or missing. Its attributes are the numbers; see
   [Baths ready](#baths-ready-1984).
 - **Последна команда** (sensor, #1975): the `lastCommand` result as a short Bulgarian sentence, for example
-  "Загряването не започна: долу е 50.4 °C, целта е 50 °C." Its attributes are the fields of `lastCommand`.
+  "Загряването не започна: долу е 60.4 °C, целта е 60 °C." Its attributes are the fields of `lastCommand`.
 - **Контактор**: read only since #1912 (a binary sensor; it was a switch). The switch started the
   element without the controller, and the controller then stopped it. The empty retained config of
   `haBoilerContactorSwitchRemoved` (`config/automations/config.js`) removes the old switch entity.

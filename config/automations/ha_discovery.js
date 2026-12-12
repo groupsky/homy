@@ -1069,9 +1069,9 @@ const config = {
       }
     }),
 
-    // Heat the whole tank now: until the bottom is at 50 °C, never the top
-    // to 60 °C, for at most 2 h, whatever the night hold and the load gates
-    // say; then the controller goes back to automatic (#1912, #1976).
+    // Heat the whole tank now: until the bottom is at 60 °C, never the top
+    // to 70 °C, for at most 2 h, whatever the night hold and the load gates
+    // say; then the controller goes back to automatic (#1912, #1976, #2074).
     ...haButton({
       name: 'boilerBoost',
       feature: 'boiler_boost',
