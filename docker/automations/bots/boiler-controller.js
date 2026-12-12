@@ -84,14 +84,17 @@ module.exports = (name, {
   // mixing valve (#1473). The automatic rules (top-up, night boost, draw)
   // never heat the top above this, whatever their own targets say.
   hotWaterLimit = 55,
-  // The `boost` and `manual_on` modes heat the whole tank (#1976): they heat
-  // while the bottom is under boostBottomTarget, and never let the top reach
-  // their top limit. `boost` runs at most 2 h and may heat the top to
-  // boostTopLimit. `manual_on` can run up to 24 h, so it keeps the old top
-  // limit manualOnTopLimit until a mixing valve is fitted (#1473). All in °C.
-  boostBottomTarget = 50,
-  boostTopLimit = 60,
-  manualOnTopLimit = 55,
+  // The `boost` and `manual_on` modes heat the whole tank (#1976, #2074):
+  // they heat while the bottom is under their bottom target (boost:
+  // boostBottomTarget, manual_on: manualOnBottomTarget), and stop when the
+  // top reaches modeTopGuard. The guard protects the taps (no mixing valve,
+  // #1473) if the bottom reading is wrong. All in °C.
+  boostBottomTarget = 60,
+  manualOnBottomTarget = 55,
+  modeTopGuard = 70,
+  // No automatic rule heats a top at or over this (°C), so a boost that
+  // ended with a hot top is not started again by them.
+  automaticTopStop = 60,
   // Night tariff extras (#1911), all off unless set; they need `nightTariff`.
   // nightBoostTarget: from the end of the hold to the end of the night zone,
   // heat the top to this (°C).
@@ -508,14 +511,19 @@ module.exports = (name, {
     // Keeps the result of a mode command for the mode status (#1975), so
     // any client that sends a command can see what became of it and why.
     // result: 'applied' or 'refused'. reason: 'ok', 'top_at_limit' (the top
-    // is at or above the top limit of the mode: boostTopLimit for boost,
-    // manualOnTopLimit for manual_on, hotWaterLimit for the other modes),
-    // 'bottom_at_target' (the bottom is at or
-    // above boostBottomTarget), 'invalid_until' or 'unknown_mode'.
+    // is at or above the top limit of the mode: modeTopGuard for boost and
+    // manual_on, hotWaterLimit for the other modes), 'bottom_at_target' (the
+    // bottom is at or above the bottom target of the mode), 'invalid_until'
+    // or 'unknown_mode'.
     const topLimitOf = (mode) => {
-      if (mode === 'boost') return boostTopLimit
-      if (mode === 'manual_on') return manualOnTopLimit
+      if (mode === 'boost' || mode === 'manual_on') return modeTopGuard
       return hotWaterLimit
+    }
+    // The bottom the mode heats to (#2074); null for the modes without one.
+    const bottomTargetOf = (mode) => {
+      if (mode === 'boost') return boostBottomTarget
+      if (mode === 'manual_on') return manualOnBottomTarget
+      return null
     }
     const commandResult = (mode, result, reason) => {
       currentState.lastCommand = {
@@ -526,7 +534,7 @@ module.exports = (name, {
         top: currentState.temperatureTop,
         bottom: currentState.temperatureBottom,
         limit: topLimitOf(mode),
-        bottomTarget: boostBottomTarget,
+        bottomTarget: bottomTargetOf(mode),
         at: Date.now()
       }
     }
@@ -549,11 +557,13 @@ module.exports = (name, {
       if (verbose) console.log(`[${name}] outside ON ends: ${why}`)
     }
 
-    // Why boost or manual_on cannot heat now (#1976), or null: the top at the
-    // limit of the mode wins over the bottom at boostBottomTarget.
-    const boostLimitReason = (mode, top, bottom) => {
-      if (top !== null && top >= topLimitOf(mode)) return 'top_at_limit'
-      if (bottom !== null && bottom >= boostBottomTarget) return 'bottom_at_target'
+    // Why boost or manual_on cannot heat now (#1976, #2074), or null: the top
+    // at modeTopGuard wins over the bottom at the bottom target of the mode.
+    // `band` lowers both, for the restart of manual_on.
+    const boostLimitReason = (mode, top, bottom, band = 0) => {
+      if (top !== null && top >= topLimitOf(mode) - band) return 'top_at_limit'
+      const bottomTarget = bottomTargetOf(mode)
+      if (bottom !== null && bottomTarget !== null && bottom >= bottomTarget - band) return 'bottom_at_target'
       return null
     }
 
@@ -603,9 +613,9 @@ module.exports = (name, {
       }
 
       // boost: heat the whole tank now, whatever the night hold and the load
-      // gate says (#1976): until the bottom reaches boostBottomTarget, but
-      // never the top to boostTopLimit; then go back to automatic. Old
-      // readings and maxSafe stop it first. It heats only on a recent reading
+      // gate says (#1976, #2074): until the bottom reaches boostBottomTarget
+      // (60 °C) or the top modeTopGuard (70 °C); then go back to automatic.
+      // Old readings and maxSafe stop it first. It heats only on a recent reading
       // of both the top and the bottom: before the first reading the limits
       // cannot be checked.
       if (mode === 'boost') {
@@ -614,19 +624,19 @@ module.exports = (name, {
         const done = overheated ? 'top_at_max_safe' : boostLimitReason('boost', top, bottom)
         if (!done) return { decision: true, reason: 'manual_boost' }
         backToAutomatic(`boost done (${done}): top ${top}°C, bottom ${bottom}°C`)
-        // boostTopLimit is a hard stop: the automatic rules do not run on.
+        // modeTopGuard is a hard stop: the automatic rules do not run on.
         if (done === 'top_at_limit') return { decision: false, reason: 'top_at_limit' }
       }
 
       if (mode === 'manual_on') {
-        // Like boost (#1976): on while the bottom is under boostBottomTarget,
-        // but never with the top at manualOnTopLimit (55 °C: it can run 24 h
-        // and there is no mixing valve yet, #1473) or maxSafe.
-        // Once off it starts again when both are hysteresis under them. Old
-        // readings do not stop it (#1743): the limits use the last reading.
+        // Like boost (#1976, #2074): on while the bottom is under
+        // manualOnBottomTarget (55 °C), but never with the top at
+        // modeTopGuard (70 °C) or maxSafe. Once off it starts again when both
+        // are hysteresis under them. Old readings do not stop it (#1743): the
+        // limits use the last reading.
         if (overheated) return { decision: false, reason: 'safety_shutoff_overheated' }
         const band = heaterOn() ? 0 : hysteresis
-        if ((top !== null && top >= manualOnTopLimit - band) || (bottom !== null && bottom >= boostBottomTarget - band)) {
+        if (boostLimitReason('manual_on', top, bottom, band)) {
           return { decision: false, reason: `manual_on_limit_reached${expires}` }
         }
         return { decision: true, reason: `manual_on${expires}` }
@@ -678,9 +688,10 @@ module.exports = (name, {
         return { decision: false, reason: 'safety_shutoff_overheated' }
       }
 
-      // No rule heats the top to boostTopLimit, also not the cold-bottom and
-      // draw rules below, so a boost that ended there is not started again.
-      if (temperatureTop !== null && temperatureTop >= boostTopLimit) {
+      // No rule heats the top to automaticTopStop (60 °C), also not the
+      // cold-bottom and draw rules below, so a boost that ended with a hot
+      // top is not started again.
+      if (temperatureTop !== null && temperatureTop >= automaticTopStop) {
         return { decision: false, reason: 'top_at_limit' }
       }
 
@@ -1345,11 +1356,11 @@ module.exports = (name, {
           const bottom = currentState.temperatureBottom
           const limitReason = boostLimitReason(newMode, top, bottom)
           // A boost ends when the bottom reaches boostBottomTarget or the top
-          // boostTopLimit. Already there, it would end at once, so it is
+          // modeTopGuard. Already there, it would end at once, so it is
           // refused and the mode and its end time stay as they were (#1975,
-          // #1976).
+          // #1976, #2074).
           if (newMode === 'boost' && limitReason) {
-            console.log(`[${name}] boost refused (${limitReason}): top ${top}°C (limit ${topLimitOf(newMode)}°C), bottom ${bottom}°C (target ${boostBottomTarget}°C)`)
+            console.log(`[${name}] boost refused (${limitReason}): bottom ${bottom}°C (target ${boostBottomTarget}°C), top ${top}°C (guard ${modeTopGuard}°C)`)
             refuseCommand(newMode, limitReason)
             return
           }
@@ -1457,8 +1468,9 @@ module.exports = (name, {
         nightTariff,
         hotWaterLimit,
         boostBottomTarget,
-        boostTopLimit,
-        manualOnTopLimit,
+        manualOnBottomTarget,
+        modeTopGuard,
+        automaticTopStop,
         nightBoostTarget: boostTarget,
         eveningPlan: planOn ? eveningPlan : null,
         dayTopUp: topUpTarget === null ? null : { minutesBeforeHold: dayTopUp.minutesBeforeHold, target: topUpTarget },

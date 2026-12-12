@@ -93,8 +93,8 @@ describe('boiler-controller baths ready (#1984)', () => {
 
   test('element off, boost refused at the top limit: baths only', () => {
     const c = startAt(MIDDAY)
-    c.temperatures({ top: 60, bottom: 45 })
-    c.controlMode('boost') // refused: the top is at boostTopLimit
+    c.temperatures({ top: 70, bottom: 45 })
+    c.controlMode('boost') // refused: the top is at the modeTopGuard (70 °C)
     jest.advanceTimersByTime(STARTUP)
     const s = c.status()
     expect(s.heaterState).toBe(false)
@@ -105,11 +105,23 @@ describe('boiler-controller baths ready (#1984)', () => {
 
   test('element off, boost refused with the bottom at its target: baths only', () => {
     const c = startAt(MIDDAY)
-    c.temperatures({ top: 55, bottom: 50 })
+    c.temperatures({ top: 62, bottom: 60 })
     jest.advanceTimersByTime(STARTUP)
     const s = c.status()
     expect(s.boostMinutesToNextBath).toBeNull()
     expect(s.bathText).toMatch(/^Готови: [\d,]+ бани\.$/)
+  })
+
+  test.each([
+    [{ top: 62, bottom: 50.5 }],
+    [{ top: 69.9, bottom: 59.9 }]
+  ])('element off, a boost would start it while the bottom is under 60 °C and the top under 70 °C (#2074): %o', (temperatures) => {
+    const c = startAt(MIDDAY)
+    c.temperatures(temperatures)
+    jest.advanceTimersByTime(STARTUP)
+    const s = c.status()
+    expect(s.heaterState).toBe(false)
+    expect(s.boostMinutesToNextBath).toBeGreaterThan(0)
   })
 
   test('exactly one bath: the sentence uses the singular "баня"', () => {

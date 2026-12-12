@@ -1069,9 +1069,9 @@ const config = {
       }
     }),
 
-    // Heat the whole tank now: until the bottom is at 50 °C, never the top
-    // to 60 °C, for at most 2 h, whatever the night hold and the load gates
-    // say; then the controller goes back to automatic (#1912, #1976).
+    // Heat the whole tank now: until the bottom is at 60 °C, never the top
+    // to 70 °C, for at most 2 h, whatever the night hold and the load gates
+    // say; then the controller goes back to automatic (#1912, #1976, #2074).
     ...haButton({
       name: 'boilerBoost',
       feature: 'boiler_boost',
@@ -1163,8 +1163,8 @@ const config = {
           "{%- elif c.result == 'refused' and c.reason == 'invalid_until' -%}Отпуската не започна: няма валиден час за край.",
           "{%- elif c.result == 'refused' and c.reason == 'unknown_mode' -%}Командата не е приета: непознат режим.",
           "{%- elif c.result == 'refused' -%}Командата не е приета.",
-          "{%- elif c.reason == 'top_at_limit' -%}Ръчно включен, но горе е {{ c.top }} °C, границата е {{ c.limit }} °C. Ще грее, когато горе падне под границата.",
-          "{%- elif c.reason == 'bottom_at_target' -%}Ръчно включен, но долу е {{ c.bottom }} °C, целта е {{ c.bottomTarget }} °C. Ще грее, когато долу падне под целта.",
+          "{%- elif c.reason == 'top_at_limit' -%}Ръчно включен, но горе е {{ c.top }} °C, границата е {{ c.limit }} °C. Ще грее, когато горе падне с 3 °C под границата.",
+          "{%- elif c.reason == 'bottom_at_target' -%}Ръчно включен, но долу е {{ c.bottom }} °C, целта е {{ c.bottomTarget }} °C. Ще грее, когато долу падне с 3 °C под целта.",
           "{%- else -%}Прието: {{ modes.get(c.mode, c.mode) }}.",
           '{%- endif -%}'
         ].join(''),
