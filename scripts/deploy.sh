@@ -643,6 +643,38 @@ fi
 export IMAGE_TAG="$NEW_VERSION"
 log "Using IMAGE_TAG: $IMAGE_TAG"
 
+# The subnets this code pins must not collide with what this host already has
+# (Docker networks, routes). example.env is not the host's .env, so only the
+# host can tell; fail now, before the pull, the snapshot or any restart (#1559).
+# Only a sure overlap (exit 1) and a broken compose config (exit 2) stop the
+# deploy. A check that cannot run (3, or any other status) is one warning, and an
+# older commit without the script (a --tag rollback) skips it: the check must
+# never stop a deploy or a rollback that works without it.
+SUBNET_CHECK="$SCRIPT_DIR/check-subnets.sh"
+if [ ! -f "$SUBNET_CHECK" ]; then
+    warn "This version has no scripts/check-subnets.sh: the subnet check is skipped"
+else
+    log "Checking the pinned subnets against this host..."
+    subnet_status=0
+    bash "$SUBNET_CHECK" || subnet_status=$?
+    case "$subnet_status" in
+        0) ;;
+        1|2)
+            if [ "$subnet_status" -eq 1 ]; then
+                reason="a pinned subnet overlaps a Docker network or route on this host"
+            else
+                reason="docker compose config failed with this host's .env"
+            fi
+            error "The subnet check failed: $reason; nothing was restarted."
+            restore_previous_code || true
+            notify "Deployment of $(format_version_short "$NEW_VERSION") stopped: $reason. Nothing was restarted."
+            exit 1
+            ;;
+        3) ;; # it could not run, and has said why in one warning line
+        *) warn "The subnet check could not run (exit $subnet_status); the deploy goes on without it" ;;
+    esac
+fi
+
 CONFIG_JSON="$WORK_DIR/config.json"
 if [ "$FROM_DIGESTS" -eq 1 ]; then
     # 2 and 3 with --digests: the override pins every service to its digest
