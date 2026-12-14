@@ -100,9 +100,13 @@ old_node() {
     old_node
     export CHECK_SUBNETS_NODE_IMAGE=example/node:local
     echo '[{"RepoTags": ["example/node:local"]}]' > "$MOCK_DIR/images.json"
+    # The mocked `docker run` prints what the tool in the image would
+    echo '{"conflicts": ["network homy_ingress overlaps something"], "warnings": []}' > "$MOCK_DIR/provision.out"
     run check
+    assert_failure 1
+    assert_output --partial "network homy_ingress overlaps something"
     run cat "$MOCK_DIR/calls.log"
-    assert_output --partial "docker run --rm -i --network none"
+    assert_output --partial "docker run --rm -i --pull never --network none"
     assert_output --partial "example/node:local node"
     refute_output --partial "docker pull"
 }

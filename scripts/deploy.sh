@@ -647,7 +647,7 @@ log "Using IMAGE_TAG: $IMAGE_TAG"
 # (Docker networks, routes). example.env is not the host's .env, so only the
 # host can tell; fail now, before the pull, the snapshot or any restart (#1559).
 # Only a sure overlap (exit 1) and a broken compose config (exit 2) stop the
-# deploy. A check that cannot run (3, or any other status) is a warning, and an
+# deploy. A check that cannot run (3, or any other status) is one warning, and an
 # older commit without the script (a --tag rollback) skips it: the check must
 # never stop a deploy or a rollback that works without it.
 SUBNET_CHECK="$SCRIPT_DIR/check-subnets.sh"
@@ -670,6 +670,7 @@ else
             notify "Deployment of $(format_version_short "$NEW_VERSION") stopped: $reason. Nothing was restarted."
             exit 1
             ;;
+        3) ;; # it could not run, and has said why in one warning line
         *) warn "The subnet check could not run (exit $subnet_status); the deploy goes on without it" ;;
     esac
 fi

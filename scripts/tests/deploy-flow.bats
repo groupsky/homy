@@ -243,7 +243,7 @@ up_count() { cat "$MOCK_DIR/up-count" 2>/dev/null || echo 0; }
     run deploy
     assert_success
     assert_output --partial "the subnet check is skipped"
-    assert_output --partial "The subnet check could not run (exit 3); the deploy goes on without it"
+    assert_equal "$(grep -c 'subnet check' <<<"$output")" "1"
     # Nothing pulled or run for the check: no docker pull or run before the
     # deploy's own compose pull (ha-provision uses the node image later, as before)
     run sed -n '1,/compose pull/p' "$MOCK_DIR/calls.log"

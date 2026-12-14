@@ -109,3 +109,16 @@ test('a main-table route equal to the pinned subnet is a conflict', () => {
   const out = findConflicts({ compose, networks: [], routes: parseRoutes('10.28.29.0/24 dev tun0\n') })
   assert.equal(out.length, 1)
 })
+
+test('a route on a bridge with its own name (com.docker.network.bridge.name) is covered by the network list', () => {
+  const nets = [{ Id: 'abc', Name: 'homy_ingress', Options: { 'com.docker.network.bridge.name': 'homy-ingress' }, IPAM: { Config: [{ Subnet: '10.28.29.0/24' }] } }]
+  const routes = parseRoutes('10.28.29.0/24 dev homy-ingress proto kernel\n')
+  assert.deepEqual(findConflicts({ compose, networks: nets, routes }), [])
+})
+
+test('the WireGuard range given to two services is one range, not an overlap with itself', () => {
+  const two = structuredClone(compose)
+  two.services.monitor = { environment: ['INTERNAL_SUBNET=10.13.13.0'] }
+  assert.equal(wantedSubnets(two).filter((w) => w.name === null).length, 1)
+  assert.deepEqual(findConflicts({ compose: two, networks: [], routes: [] }), [])
+})

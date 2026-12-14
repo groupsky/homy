@@ -33,7 +33,7 @@ source "$HELPER_SCRIPT" || {
 # other failure is "the check could not run", 3, never set -e's 1. errtrace:
 # the trap also covers a failure inside a function (log, warn, error)
 set -o errtrace
-trap 'exit 3' ERR
+trap 'echo "WARNING: the subnet check stopped on an error (line $LINENO); it is skipped" >&2; exit 3' ERR
 
 TOOL_DIR="$SCRIPT_DIR/check-subnets"
 NODE_IMAGE="${CHECK_SUBNETS_NODE_IMAGE:-ghcr.io/groupsky/homy/node:22.22.0-alpine3.23}"
@@ -77,7 +77,6 @@ cd "$PROJECT_DIR"
 
 WORK_DIR=$(mktemp -d)
 trap 'rm -rf "$WORK_DIR"' EXIT
-trap 'exit 3' ERR
 
 # 1. The compose config with the host's .env: stops here on a missing required variable
 if ! dc_base config --format json > "$WORK_DIR/compose.json"; then
@@ -150,7 +149,7 @@ if host_node_usable; then
     NODE_CMD=(node "$TOOL_DIR/index.mjs")
 elif docker image inspect "$NODE_IMAGE" > /dev/null 2>&1; then
     # The tool and the shared lib/ sit under SCRIPT_DIR
-    NODE_CMD=(docker run --rm -i --network none --user "$(id -u):$(id -g)"
+    NODE_CMD=(docker run --rm -i --pull never --network none --user "$(id -u):$(id -g)"
         -v "$SCRIPT_DIR:$SCRIPT_DIR:ro" "$NODE_IMAGE" node "$TOOL_DIR/index.mjs")
 else
     warn "No Node 18+ on this host and no $NODE_IMAGE image: the subnet check is skipped"

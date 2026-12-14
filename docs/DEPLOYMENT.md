@@ -644,6 +644,8 @@ change cannot be applied that way. Deploy such a change by hand instead:
 #    existing Docker network, a host route or another pinned subnet.
 #    It stops, pulls and changes nothing. Exit 0 ok (read the warnings),
 #    1 overlap, 2 compose config failed, 3 the check could not run.
+#    Run this step alone, not pasted with the rest: go on only when it ends
+#    with "Subnet check passed".
 ./scripts/check-subnets.sh
 
 # 2. Stop only the services attached to the network being changed.
@@ -653,7 +655,9 @@ docker compose stop ingress ha grafana z2m-home1 mongo-express
 docker network rm homy_ingress
 
 # 4. Bring them back, with --force-recreate; compose recreates the network
-#    from the compose file.
+#    from the compose file. If this host has a docker-compose.override.yml,
+#    add -f docker-compose.override.yml before the deploy file: the check
+#    read it too.
 docker compose -f docker-compose.yml -f docker-compose.deploy.yml up -d --force-recreate ingress ha grafana z2m-home1 mongo-express
 ```
 

@@ -5,9 +5,9 @@
 
 import { cidrsOverlap, parseCidr } from '../lib/cidr.mjs'
 
-// Docker's own bridges. Their routes are the Docker networks, which the
-// network list already covers (and the network being recreated must not
-// count against itself).
+// Docker's own bridges (also the ones findConflicts reads from the network
+// list). Their routes are the Docker networks, which the network list already
+// covers (and the network being recreated must not count against itself).
 const DOCKER_BRIDGE = /^(docker0|br-[0-9a-f]+)$/
 
 const prefixLength = (cidr) => Number(cidr.split('/')[1])
@@ -33,7 +33,10 @@ export function wantedSubnets (compose) {
     const vpn = Array.isArray(env)
       ? env.find((e) => e.startsWith('INTERNAL_SUBNET='))?.slice('INTERNAL_SUBNET='.length)
       : env?.INTERNAL_SUBNET
-    if (vpn) out.push({ what: 'the WireGuard range', name: null, cidr: `${vpn}/24` })
+    // One range, however many services are given it
+    if (vpn && !out.some((w) => w.name === null && w.cidr === `${vpn}/24`)) {
+      out.push({ what: 'the WireGuard range', name: null, cidr: `${vpn}/24` })
+    }
   }
   return out
 }
@@ -84,7 +87,13 @@ export function findConflicts ({ compose, networks, routes, otherRoutes = [] }) 
       valid.push(w)
     }
   }
-  const outsideDocker = (route) => !DOCKER_BRIDGE.test(route.dev)
+  // A network's bridge is br-<first 12 of its Id>, or the name set in its
+  // com.docker.network.bridge.name option
+  const bridges = new Set(networks.flatMap((n) => [
+    n.Options?.['com.docker.network.bridge.name'],
+    typeof n.Id === 'string' ? `br-${n.Id.slice(0, 12)}` : undefined
+  ]).filter(Boolean))
+  const outsideDocker = (route) => !DOCKER_BRIDGE.test(route.dev) && !bridges.has(route.dev)
   valid.forEach((w, i) => {
     for (const other of valid.slice(i + 1)) {
       if (cidrsOverlap(w.cidr, other.cidr)) {
