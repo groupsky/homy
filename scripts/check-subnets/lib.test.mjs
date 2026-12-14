@@ -18,8 +18,8 @@ const net = (name, ...subnets) => ({ Name: name, IPAM: { Config: subnets.map((Su
 
 test('wantedSubnets lists the pinned networks only, plus the WireGuard range', () => {
   assert.deepEqual(wantedSubnets(compose), [
-    { what: 'network homy_dmz', name: 'homy_dmz', cidr: '10.28.28.0/24' },
-    { what: 'network homy_ingress', name: 'homy_ingress', cidr: '10.28.29.0/24' },
+    { what: 'network homy_dmz', name: 'homy_dmz', cidr: '10.28.28.0/24', driver: undefined },
+    { what: 'network homy_ingress', name: 'homy_ingress', cidr: '10.28.29.0/24', driver: undefined },
     { what: 'the WireGuard range', name: null, cidr: '10.13.13.0/24' }
   ])
 })
@@ -121,4 +121,10 @@ test('the WireGuard range given to two services is one range, not an overlap wit
   two.services.monitor = { environment: ['INTERNAL_SUBNET=10.13.13.0'] }
   assert.equal(wantedSubnets(two).filter((w) => w.name === null).length, 1)
   assert.deepEqual(findConflicts({ compose: two, networks: [], routes: [] }), [])
+})
+
+test('a pinned macvlan network is not a conflict with the host route to its own LAN', () => {
+  const lan = { name: 'homy', networks: { lan: { name: 'homy_lan', driver: 'macvlan', ipam: { config: [{ subnet: '192.168.1.0/24' }] } } } }
+  const routes = parseRoutes('192.168.1.0/24 dev eth0 proto kernel scope link\n')
+  assert.deepEqual(findAll({ compose: lan, networks: [], routes }), { conflicts: [], warnings: [] })
 })

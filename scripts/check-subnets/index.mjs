@@ -15,9 +15,9 @@ try {
   const { compose, networks = [], routes = '', allRoutes = '' } = JSON.parse(readFileSync(0, 'utf8'))
   const main = parseRoutes(routes)
   const result = findConflicts({ compose, networks, routes: main, otherRoutes: otherTableRoutes(allRoutes, main) })
+  // No process.exit here: it can cut a long report written to a pipe
   process.stdout.write(JSON.stringify(result) + '\n')
-  process.exit(0)
 } catch (err) {
   console.error(`check-subnets: ${err.message}`)
-  process.exit(2)
+  process.exitCode = 2
 }

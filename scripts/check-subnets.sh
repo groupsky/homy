@@ -33,7 +33,7 @@ source "$HELPER_SCRIPT" || {
 # other failure is "the check could not run", 3, never set -e's 1. errtrace:
 # the trap also covers a failure inside a function (log, warn, error)
 set -o errtrace
-trap 'echo "WARNING: the subnet check stopped on an error (line $LINENO); it is skipped" >&2; exit 3' ERR
+trap 'warn "The subnet check stopped on an error (line $LINENO): it is skipped" || true; exit 3' ERR
 
 TOOL_DIR="$SCRIPT_DIR/check-subnets"
 NODE_IMAGE="${CHECK_SUBNETS_NODE_IMAGE:-ghcr.io/groupsky/homy/node:22.22.0-alpine3.23}"

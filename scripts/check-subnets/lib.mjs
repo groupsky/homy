@@ -10,6 +10,8 @@ import { cidrsOverlap, parseCidr } from '../lib/cidr.mjs'
 // covers (and the network being recreated must not count against itself).
 const DOCKER_BRIDGE = /^(docker0|br-[0-9a-f]+)$/
 
+const LAN_DRIVERS = new Set(['macvlan', 'ipvlan'])
+
 const prefixLength = (cidr) => Number(cidr.split('/')[1])
 
 /**
@@ -25,7 +27,7 @@ export function wantedSubnets (compose) {
     const name = network?.name ?? `${compose.name}_${key}`
     for (const conf of network?.ipam?.config ?? []) {
       if (conf.subnet === undefined) continue
-      out.push({ what: `network ${name}`, name, cidr: conf.subnet })
+      out.push({ what: `network ${name}`, name, cidr: conf.subnet, driver: network?.driver })
     }
   }
   for (const service of Object.values(compose.services ?? {})) {
@@ -108,6 +110,9 @@ export function findConflicts ({ compose, networks, routes, otherRoutes = [] }) 
         }
       }
     }
+    // A macvlan or ipvlan network shares the subnet of its parent's LAN, so
+    // the host's own route to that LAN is expected, not a conflict
+    if (LAN_DRIVERS.has(w.driver)) return
     for (const route of routes.filter(outsideDocker)) {
       if (!cidrsOverlap(w.cidr, route.cidr)) continue
       if (prefixLength(route.cidr) < prefixLength(w.cidr)) {

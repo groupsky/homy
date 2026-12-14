@@ -41,3 +41,10 @@ test('exit 2 on input that is not JSON', () => {
 test('exit 2 when the compose config is missing', () => {
   assert.equal(run(JSON.stringify({ networks: [], routes: '' })).status, 2)
 })
+
+test('a long report on a pipe is written in full', () => {
+  const networks = Array.from({ length: 3000 }, (_, i) => ({ Name: `net${i}`, IPAM: { Config: [{ Subnet: '10.28.0.0/16' }] } }))
+  const r = run(compose, networks, '')
+  assert.equal(r.status, 0)
+  assert.equal(JSON.parse(r.stdout).conflicts.length, 3000)
+})

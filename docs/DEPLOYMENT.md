@@ -655,9 +655,9 @@ docker compose stop ingress ha grafana z2m-home1 mongo-express
 docker network rm homy_ingress
 
 # 4. Bring them back, with --force-recreate; compose recreates the network
-#    from the compose file. If this host has a docker-compose.override.yml,
-#    add -f docker-compose.override.yml before the deploy file: the check
-#    read it too.
+#    from the compose file. Use the same compose files the check read (the
+#    host's COMPOSE_FILE, or docker-compose.override.yml when there is one),
+#    each with -f, before the deploy file.
 docker compose -f docker-compose.yml -f docker-compose.deploy.yml up -d --force-recreate ingress ha grafana z2m-home1 mongo-express
 ```
 
