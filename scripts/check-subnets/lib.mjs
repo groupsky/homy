@@ -50,40 +50,61 @@ export function parseRoutes (text) {
 }
 
 /**
- * Human-readable conflicts; an empty list means the host is safe to create the
- * pinned networks on.
+ * Routes from `ip -4 route show table all` that are not in the main table
+ * (`main` from `ip -4 route show`). Unicast routes only: parseRoutes skips
+ * `local`, `broadcast` and the other typed routes, whose line starts with
+ * the type, not the destination.
  */
-export function findConflicts ({ compose, networks, routes }) {
+export function otherTableRoutes (allText, main) {
+  const inMain = new Set(main.map((r) => `${r.cidr} ${r.dev}`))
+  return parseRoutes(allText).filter((r) => !inMain.has(`${r.cidr} ${r.dev}`))
+}
+
+/**
+ * What the pinned subnets collide with on this host, as human-readable lines.
+ * `conflicts` are sure overlaps that would break the deploy: with an existing
+ * Docker network, a route in the main table, or another pinned subnet.
+ * `warnings` are found but not sure to break it: a route only in another
+ * routing table (`otherRoutes`, for example a VPN's policy table), or a pinned
+ * subnet this check cannot read (IPv6, no /prefix).
+ */
+export function findConflicts ({ compose, networks, routes, otherRoutes = [] }) {
   const wanted = wantedSubnets(compose)
-  const problems = []
+  const conflicts = []
+  const warnings = []
   const valid = []
   for (const w of wanted) {
     if (parseCidr(w.cidr) === null) {
-      problems.push(`${w.what}: '${w.cidr}' is not a valid IPv4 CIDR (is a variable in .env empty or missing a /prefix?)`)
+      warnings.push(`${w.what}: '${w.cidr}' is not an IPv4 CIDR with a /prefix, so it is not checked`)
     } else {
       valid.push(w)
     }
   }
+  const outsideDocker = (route) => !DOCKER_BRIDGE.test(route.dev)
   valid.forEach((w, i) => {
     for (const other of valid.slice(i + 1)) {
       if (cidrsOverlap(w.cidr, other.cidr)) {
-        problems.push(`${w.what} (${w.cidr}) overlaps ${other.what} (${other.cidr})`)
+        conflicts.push(`${w.what} (${w.cidr}) overlaps ${other.what} (${other.cidr})`)
       }
     }
     for (const existing of networks) {
       if (w.name !== null && existing.Name === w.name) continue // it is the one being recreated
       for (const conf of existing.IPAM?.Config ?? []) {
         if (conf.Subnet && cidrsOverlap(w.cidr, conf.Subnet)) {
-          problems.push(`${w.what} (${w.cidr}) overlaps the existing Docker network ${existing.Name} (${conf.Subnet})`)
+          conflicts.push(`${w.what} (${w.cidr}) overlaps the existing Docker network ${existing.Name} (${conf.Subnet})`)
         }
       }
     }
-    for (const route of routes) {
-      if (DOCKER_BRIDGE.test(route.dev)) continue
+    for (const route of routes.filter(outsideDocker)) {
       if (cidrsOverlap(w.cidr, route.cidr)) {
-        problems.push(`${w.what} (${w.cidr}) overlaps the host route ${route.cidr} (dev ${route.dev})`)
+        conflicts.push(`${w.what} (${w.cidr}) overlaps the host route ${route.cidr} (dev ${route.dev})`)
+      }
+    }
+    for (const route of otherRoutes.filter(outsideDocker)) {
+      if (cidrsOverlap(w.cidr, route.cidr)) {
+        warnings.push(`${w.what} (${w.cidr}) overlaps the route ${route.cidr} (dev ${route.dev}) in a routing table other than main`)
       }
     }
   })
-  return problems
+  return { conflicts, warnings }
 }

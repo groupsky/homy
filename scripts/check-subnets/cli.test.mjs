@@ -12,15 +12,26 @@ function run (compose, networks, routes) {
 
 const compose = { name: 'homy', networks: { ingress: { name: 'homy_ingress', ipam: { config: [{ subnet: '10.28.29.0/24' }] } } } }
 
-test('exit 0 when the host is free of the pinned subnet (an empty network list too)', () => {
-  assert.equal(run(compose, [], '').status, 0)
+test('exit 0 and no conflicts when the host is free of the pinned subnet (an empty network list too)', () => {
+  const r = run(compose, [], '')
+  assert.equal(r.status, 0)
+  assert.deepEqual(JSON.parse(r.stdout), { conflicts: [], warnings: [] })
 })
 
-test('exit 1 and the conflict on stderr when a host network overlaps', () => {
+test('exit 0 and the conflict in the JSON when a host network overlaps', () => {
   const networks = [{ Name: 'homy_dmz', IPAM: { Config: [{ Subnet: '10.28.0.0/16' }] } }]
   const r = run(compose, networks, '')
-  assert.equal(r.status, 1)
-  assert.match(r.stderr, /homy_ingress.*homy_dmz/)
+  assert.equal(r.status, 0)
+  assert.match(JSON.parse(r.stdout).conflicts[0], /homy_ingress.*homy_dmz/)
+})
+
+test('a route only in another table is a warning', () => {
+  const input = JSON.stringify({ compose, networks: [], routes: '', allRoutes: '10.28.0.0/16 dev tun0 table 52\n' })
+  const r = run(input)
+  assert.equal(r.status, 0)
+  const out = JSON.parse(r.stdout)
+  assert.deepEqual(out.conflicts, [])
+  assert.match(out.warnings[0], /routing table other than main/)
 })
 
 test('exit 2 on input that is not JSON', () => {

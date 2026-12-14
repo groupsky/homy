@@ -1,6 +1,9 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { findConflicts, parseRoutes, wantedSubnets } from './lib.mjs'
+import { findConflicts as findAll, otherTableRoutes, parseRoutes, wantedSubnets } from './lib.mjs'
+
+// The sure conflicts only; findAll gives the warnings too
+const findConflicts = (input) => findAll(input).conflicts
 
 const compose = {
   name: 'homy',
@@ -57,16 +60,35 @@ test('two pinned subnets that overlap each other conflict', () => {
   assert.match(out.join('\n'), /network homy_dmz \(10\.28\.28\.0\/24\) overlaps network homy_ingress/)
 })
 
-test('a malformed pinned subnet is an error, not a silent pass', () => {
+test('a pinned subnet without a /prefix is a warning, not a conflict', () => {
   const bad = structuredClone(compose)
   bad.networks.ingress.ipam.config[0].subnet = '10.28.29.0'
-  assert.match(findConflicts({ compose: bad, networks: [], routes: [] })[0], /not a valid IPv4 CIDR/)
+  const out = findAll({ compose: bad, networks: [], routes: [] })
+  assert.deepEqual(out.conflicts, [])
+  assert.match(out.warnings[0], /network homy_ingress: '10\.28\.29\.0' is not an IPv4 CIDR with a \/prefix, so it is not checked/)
 })
 
-test('a pinned subnet left empty by a missing variable is an error', () => {
-  const bad = structuredClone(compose)
-  bad.networks.ingress.ipam.config[0].subnet = ''
-  assert.match(findConflicts({ compose: bad, networks: [], routes: [] })[0], /not a valid IPv4 CIDR/)
+test('an IPv6 pinned subnet is a warning, never a stop', () => {
+  const v6 = structuredClone(compose)
+  v6.networks.ingress.ipam.config.push({ subnet: 'fd00:28::/64' })
+  const out = findAll({ compose: v6, networks: [], routes: [] })
+  assert.deepEqual(out.conflicts, [])
+  assert.equal(out.warnings.length, 1)
+})
+
+test('an overlap only with a route in another routing table is a warning, not a conflict', () => {
+  const main = parseRoutes('default via 192.0.2.1 dev eth0\n')
+  const all = 'default via 192.0.2.1 dev eth0\n10.28.0.0/16 dev tun0 table 52\nlocal 10.28.28.1 dev tun0 table local proto kernel\nbroadcast 10.28.29.255 dev tun0 table local\n'
+  const out = findAll({ compose, networks: [], routes: main, otherRoutes: otherTableRoutes(all, main) })
+  assert.deepEqual(out.conflicts, [])
+  assert.equal(out.warnings.length, 2)
+  assert.match(out.warnings.join('\n'), /network homy_ingress \(10\.28\.29\.0\/24\) overlaps the route 10\.28\.0\.0\/16 \(dev tun0\) in a routing table other than main/)
+})
+
+test('otherTableRoutes: unicast routes not in the main table; local and broadcast are skipped', () => {
+  const main = parseRoutes('192.0.2.0/24 dev eth0 proto kernel\n')
+  const all = '192.0.2.0/24 dev eth0 proto kernel\n198.51.100.0/24 dev wg0 table 52\nlocal 192.0.2.5 dev eth0 table local\nbroadcast 192.0.2.255 dev eth0 table local\n'
+  assert.deepEqual(otherTableRoutes(all, main), [{ cidr: '198.51.100.0/24', dev: 'wg0' }])
 })
 
 test('parseRoutes: host routes get /32, default and blackhole noise is skipped', () => {

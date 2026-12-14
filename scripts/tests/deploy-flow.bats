@@ -202,7 +202,7 @@ up_count() { cat "$MOCK_DIR/up-count" 2>/dev/null || echo 0; }
     run deploy
     assert_failure
     assert_output --partial "overlaps the existing Docker network homy_dmz"
-    assert_output --partial "The subnet check failed; nothing was restarted"
+    assert_output --partial "The subnet check failed: a pinned subnet overlaps a Docker network or route on this host; nothing was restarted"
 
     run calls
     refute_output --partial "compose pull"
@@ -222,6 +222,53 @@ up_count() { cat "$MOCK_DIR/up-count" 2>/dev/null || echo 0; }
     run deploy
     assert_success
     assert_output --partial "Subnet check passed"
+}
+
+@test "deploy.sh: a version without check-subnets.sh (an older --tag) skips the check with one warning and deploys (#1559)" {
+    rm "$PROJECT_DIR/scripts/check-subnets.sh"
+
+    run deploy
+    assert_success
+    assert_output --partial "This version has no scripts/check-subnets.sh: the subnet check is skipped"
+    assert_equal "$(grep -c 'subnet check' <<<"$output")" "1"
+    run calls
+    assert_output --partial "compose pull"
+}
+
+@test "deploy.sh: a subnet check that cannot run (no Node 18+, no node image) warns and deploys, with no pull of the node image (#1559)" {
+    printf '#!/bin/bash\necho 16\n' > "$MOCK_BIN/node"
+    chmod +x "$MOCK_BIN/node"
+    echo '[{"Id": "n1", "Name": "homy_dmz", "IPAM": {"Config": [{"Subnet": "10.28.0.0/16"}]}}]' > "$MOCK_DIR/networks.json"
+
+    run deploy
+    assert_success
+    assert_output --partial "the subnet check is skipped"
+    assert_output --partial "The subnet check could not run (exit 3); the deploy goes on without it"
+    run grep -E 'docker (pull|run) .*homy/node' "$MOCK_DIR/calls.log"
+    assert_failure
+    run calls
+    assert_output --partial "compose pull"
+}
+
+@test "deploy.sh: a subnet check that says the compose config is broken (exit 2) stops the deploy and puts the code back (#1559)" {
+    printf '#!/bin/bash\necho "compose config failed" >&2\nexit 2\n' > "$PROJECT_DIR/scripts/check-subnets.sh"
+
+    run deploy
+    assert_failure
+    assert_output --partial "The subnet check failed: docker compose config failed with this host's .env; nothing was restarted"
+    run calls
+    refute_output --partial "compose pull"
+    refute_output --partial "compose up"
+    assert_equal "$(wc -l < "$MOCK_DIR/zfs/snapshots")" "0"
+    assert_equal "$(cat "$MOCK_DIR/head")" "$OLD"
+}
+
+@test "deploy.sh: any other status of the subnet check (here 126) warns and deploys (#1559)" {
+    printf '#!/bin/bash\nexit 126\n' > "$PROJECT_DIR/scripts/check-subnets.sh"
+
+    run deploy
+    assert_success
+    assert_output --partial "The subnet check could not run (exit 126); the deploy goes on without it"
 }
 
 @test "deploy.sh: a failed pull leaves no snapshot" {
