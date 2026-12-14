@@ -96,3 +96,16 @@ test('parseRoutes: host routes get /32, default and blackhole noise is skipped',
     { cidr: '192.0.2.7/32', dev: 'eth1' }
   ])
 })
+
+test('a wider main-table route that holds the pinned subnet (a VPN 0.0.0.0/1, a static /8) is a warning, not a conflict', () => {
+  const routes = parseRoutes('0.0.0.0/1 via 192.0.2.9 dev tun0\n10.0.0.0/8 via 192.0.2.1 dev eth0\n')
+  const out = findAll({ compose, networks: [], routes })
+  assert.deepEqual(out.conflicts, [])
+  assert.equal(out.warnings.length, 6)
+  assert.match(out.warnings[0], /network homy_dmz \(10\.28\.28\.0\/24\) is inside the wider host route 0\.0\.0\.0\/1 \(dev tun0\)/)
+})
+
+test('a main-table route equal to the pinned subnet is a conflict', () => {
+  const out = findConflicts({ compose, networks: [], routes: parseRoutes('10.28.29.0/24 dev tun0\n') })
+  assert.equal(out.length, 1)
+})

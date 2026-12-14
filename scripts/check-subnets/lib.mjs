@@ -10,6 +10,8 @@ import { cidrsOverlap, parseCidr } from '../lib/cidr.mjs'
 // count against itself).
 const DOCKER_BRIDGE = /^(docker0|br-[0-9a-f]+)$/
 
+const prefixLength = (cidr) => Number(cidr.split('/')[1])
+
 /**
  * The subnets the compose file pins, as `{ what, name, cidr }`. `name` is the
  * Docker network's name (null for what is not a Docker network).
@@ -63,8 +65,10 @@ export function otherTableRoutes (allText, main) {
 /**
  * What the pinned subnets collide with on this host, as human-readable lines.
  * `conflicts` are sure overlaps that would break the deploy: with an existing
- * Docker network, a route in the main table, or another pinned subnet.
- * `warnings` are found but not sure to break it: a route only in another
+ * Docker network, a route in the main table that is the pinned subnet or
+ * inside it, or another pinned subnet.
+ * `warnings` are found but not sure to break it: a wider main-table route
+ * that holds the pinned subnet, a route only in another
  * routing table (`otherRoutes`, for example a VPN's policy table), or a pinned
  * subnet this check cannot read (IPv6, no /prefix).
  */
@@ -96,7 +100,13 @@ export function findConflicts ({ compose, networks, routes, otherRoutes = [] }) 
       }
     }
     for (const route of routes.filter(outsideDocker)) {
-      if (cidrsOverlap(w.cidr, route.cidr)) {
+      if (!cidrsOverlap(w.cidr, route.cidr)) continue
+      if (prefixLength(route.cidr) < prefixLength(w.cidr)) {
+        // A wider route (a VPN's 0.0.0.0/1, a static 10.0.0.0/8) holds the
+        // pinned subnet; the bridge's own, narrower route wins over it, so
+        // it is not sure to break anything
+        warnings.push(`${w.what} (${w.cidr}) is inside the wider host route ${route.cidr} (dev ${route.dev})`)
+      } else {
         conflicts.push(`${w.what} (${w.cidr}) overlaps the host route ${route.cidr} (dev ${route.dev})`)
       }
     }

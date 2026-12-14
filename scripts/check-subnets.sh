@@ -30,7 +30,9 @@ source "$HELPER_SCRIPT" || {
 }
 
 # Exit status 1 means "conflict" and 2 "the compose config is broken"; any
-# other failure is "the check could not run", 3, never set -e's 1
+# other failure is "the check could not run", 3, never set -e's 1. errtrace:
+# the trap also covers a failure inside a function (log, warn, error)
+set -o errtrace
 trap 'exit 3' ERR
 
 TOOL_DIR="$SCRIPT_DIR/check-subnets"
