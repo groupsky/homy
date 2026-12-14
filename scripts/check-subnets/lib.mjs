@@ -104,6 +104,7 @@ export function findConflicts ({ compose, networks, routes, otherRoutes = [] }) 
     }
     for (const existing of networks) {
       if (w.name !== null && existing.Name === w.name) continue // it is the one being recreated
+      if (existing.ConfigOnly === true) continue // a template: it reserves no subnet
       for (const conf of existing.IPAM?.Config ?? []) {
         if (conf.Subnet && cidrsOverlap(w.cidr, conf.Subnet)) {
           conflicts.push(`${w.what} (${w.cidr}) overlaps the existing Docker network ${existing.Name} (${conf.Subnet})`)

@@ -120,7 +120,7 @@ old_node() {
 }
 
 @test "check-subnets.sh: an empty pinned-subnet variable is a warning that names it" {
-    printf 'networks:\n  dmz:\n    ipam:\n      config:\n        - subnet: $INGRESS_SUBNET\n  ingress:\n    ipam:\n      config:\n        - subnet: ${PROXY_BACKEND_SUBNET:?set it}\n' \
+    printf 'networks:\n  dmz:\n    ipam:\n      config:\n        - subnet: "$INGRESS_SUBNET"\n  ingress:\n    ipam:\n      config:\n        - subnet: ${PROXY_BACKEND_SUBNET:?set it}\n' \
         >> "$PROJECT_DIR/docker-compose.yml"
     printf 'INGRESS_SUBNET=\nPROXY_BACKEND_SUBNET=10.28.29.0/24\n' > "$PROJECT_DIR/.env"
     echo '{"name": "homy", "networks": {"dmz": {"name": "homy_dmz", "ipam": {"config": [{}]}}}}' > "$MOCK_DIR/config.json"
@@ -138,4 +138,13 @@ old_node() {
     assert_success
     assert_output --partial "WARNING: network homy_ingress (10.28.29.0/24) overlaps the route 10.28.29.0/24 (dev tun0) in a routing table other than main"
     assert_equal "$(grep -c 'WARNING' <<<"$output")" "1"
+}
+
+@test "check-subnets.sh: an ip that fails is a warning; the Docker networks are still checked" {
+    printf '#!/bin/bash\necho "Cannot open netlink socket" >&2\nexit 2\n' > "$MOCK_BIN/ip"
+    echo '[{"Id": "a", "Name": "homy_dmz", "IPAM": {"Config": [{"Subnet": "10.28.0.0/16"}]}}]' > "$MOCK_DIR/networks.json"
+    run check
+    assert_failure 1
+    assert_output --partial "'ip -4 route show' failed"
+    assert_output --partial "overlaps the existing Docker network homy_dmz"
 }

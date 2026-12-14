@@ -128,3 +128,8 @@ test('a pinned macvlan network is not a conflict with the host route to its own 
   const routes = parseRoutes('192.168.1.0/24 dev eth0 proto kernel scope link\n')
   assert.deepEqual(findAll({ compose: lan, networks: [], routes }), { conflicts: [], warnings: [] })
 })
+
+test('a --config-only network reserves no subnet, so it is not a conflict', () => {
+  const nets = [{ Name: 'homy_template', ConfigOnly: true, IPAM: { Config: [{ Subnet: '10.28.29.0/24' }] } }]
+  assert.deepEqual(findConflicts({ compose, networks: nets, routes: [] }), [])
+})

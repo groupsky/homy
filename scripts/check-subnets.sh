@@ -103,7 +103,10 @@ fi
 : > "$WORK_DIR/routes.txt"
 : > "$WORK_DIR/all-routes.txt"
 if command -v ip &> /dev/null; then
-    ip -4 route show > "$WORK_DIR/routes.txt"
+    if ! ip -4 route show > "$WORK_DIR/routes.txt" 2>/dev/null; then
+        warn "'ip -4 route show' failed: host routes are not checked, only Docker networks"
+        : > "$WORK_DIR/routes.txt"
+    fi
     if ! ip -4 route show table all > "$WORK_DIR/all-routes.txt" 2>/dev/null; then
         warn "'ip -4 route show table all' failed: only the main routing table is checked"
         : > "$WORK_DIR/all-routes.txt"
@@ -122,7 +125,7 @@ empty_subnet_vars() {
     local IFS=':'
     for f in $files; do
         [ -f "$f" ] || continue
-        sed -n -E 's/^[[:space:]]*-?[[:space:]]*subnet:[[:space:]]*\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?[[:space:]]*$/\1/p' "$f"
+        sed -n -E 's/^[[:space:]]*-?[[:space:]]*subnet:[[:space:]]*["'"'"']?\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?["'"'"']?[[:space:]]*$/\1/p' "$f"
     done | sort -u | while read -r var; do
         if [ -n "${!var+set}" ]; then
             [ -n "${!var}" ] || echo "$var"
@@ -187,6 +190,8 @@ if [ "$(jq '.conflicts | length' "$WORK_DIR/result.json")" -eq 0 ]; then
     exit 0
 fi
 error "A pinned subnet overlaps something already on this host (nothing was changed):"
-jq -r '.conflicts[] | "  - " + .' "$WORK_DIR/result.json" >&2
+while IFS= read -r line; do
+    error "  - $line"
+done <<< "$(jq -r '.conflicts[]' "$WORK_DIR/result.json")"
 error "Change the subnet in this host's .env, or remove the old network, before deploying. See docs/DEPLOYMENT.md, 'Network topology changes'."
 exit 1
