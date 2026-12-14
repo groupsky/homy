@@ -1,7 +1,8 @@
-# MQTT logins: the car user and the server users
+# MQTT logins: the device users and the server users
 
-The car app keeps its MQTT user name and password in plain text on its
-device. So the user it holds may do very little (#1962).
+The car app and the wall tablet (Fully Kiosk Browser) keep their MQTT user
+name and password in plain text on the device. So the user each one holds
+may do very little (#1962).
 
 ## Three listeners
 
@@ -11,7 +12,7 @@ its own settings (`per_listener_settings true`):
 | Port | Login | Rights | Published on routy | Used by |
 |---|---|---|---|---|
 | 1883 | none (anonymous) | everything | yes (closing it to the outside is #2018) | every service on the docker networks (`broker:1883`), and the clients that have not moved to 1884 or 1885 yet |
-| 1884 | required, `passwd` | only what `config/mosquitto/car.acl` gives | yes | the car app |
+| 1884 | required, `passwd` | only what `config/mosquitto/car.acl` gives | yes | the devices: the car app and the wall tablet |
 | 1885 | required, `servers.passwd` | only what `config/mosquitto/servers.acl` gives | yes | the server clients outside docker (#1964) |
 
 Port 1883 stays open and anonymous for now. #2018 publishes it on routy's
@@ -31,6 +32,7 @@ client.
 | Client id | User | Port to use | Publishes | Reads |
 |---|---|---|---|---|
 | `ioniq-logger` (the car app) | `ioniq` | 1884 | see `car.acl` | see `car.acl` |
+| the wall tablet's Fully Kiosk Browser (on 1884 the client id is the user name) | `fully-kitchen-display` | 1884 | `fully/deviceInfo/<deviceId>`, `fully/event/<event>/<deviceId>` | nothing |
 | `fleet-<pid>` (the fleet checkers on the hosts other than routy) | `fleet-checker` | 1885 | `fleet/<host>/alert`, `fleet/<host>/influx`, `fleet/<host>/health` | nothing |
 | `fleet-relay`, `fleet-relay-check` | `fleet-relay` | 1885 | nothing | `fleet/#` |
 | `fleet-zigbee-availability-<pid>` | `fleet-zigbee-availability` | 1885 | nothing | `z2m/house1/#` |
@@ -59,11 +61,29 @@ User `ioniq` (the user name the car app already sends):
 On 1884 the broker uses the user name as the client id
 (`use_username_as_clientid`), so the car cannot take the id of another client.
 
+## What the wall tablet's user may do (`car.acl`)
+
+User `fully-kitchen-display`, for Fully Kiosk Browser's built-in MQTT on the
+wall tablet:
+
+- **write only** Fully's two default topics, `fully/deviceInfo/+` (one JSON
+  object with battery, screen, Wi-Fi, memory ...) and `fully/event/+/+` (one
+  message per event, such as `screenOn` or `unplugged`). The `+` is one
+  topic level: the device id, and the event name.
+- **read nothing.** Fully only publishes.
+
+Port 1884, not 1885: 1885 is for servers we manage, and Fully keeps the
+password in plain text in its settings, like the car app. Also on 1884 the
+broker uses the user name as the client id, so the tablet cannot push
+another client off. `fleet-fully-metrics` reads `fully/#` on 1885
+(`servers.acl`) and sends the values on to the metrics store.
+
 A user on port 1884 that `car.acl` does not name may do nothing.
 
 ## The password files the deploy must provide
 
-`${SECRETS_PATH}/mosquitto/passwd` (port 1884: the user `ioniq`) and
+`${SECRETS_PATH}/mosquitto/passwd` (port 1884: the users `ioniq` and
+`fully-kitchen-display`) and
 `${SECRETS_PATH}/mosquitto/servers.passwd` (port 1885: the users in
 `servers.acl`), mosquitto password files. They are never in the repo. `docker-compose.yml` mounts the folder `${SECRETS_PATH}/mosquitto`
 read-only, and `docker/mosquitto/entrypoint.sh` copies each file to a place
@@ -84,6 +104,11 @@ docker compose restart broker
 ```
 
 Then, in the car app's settings: port 1884, user `ioniq`, and the password.
+The wall tablet's user goes in the same file the same way (leave out `-c`):
+`... broker /out/passwd fully-kitchen-display`. Then, in Fully's MQTT
+settings: the broker URL `tcp://<broker host>:1884`, user
+`fully-kitchen-display`, the password, and the client id
+`fully-kitchen-display`.
 
 A server user goes in `servers.passwd` the same way, for example
 `... broker /out/servers.passwd fleet-relay` (add `-c` only for the first

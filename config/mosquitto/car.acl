@@ -1,4 +1,5 @@
-# Rights of the users on the login-only listener (port 1884, #1962).
+# Rights of the users on the login-only listener for devices (port 1884,
+# #1962).
 # A user not named here may do nothing. No passwords here: those are in the
 # password file the deploy provides (docs/mqtt-car-user.md).
 
@@ -14,3 +15,11 @@ topic readwrite ioniq/status
 topic read homy/ioniq/journeys
 topic read homy/ioniq/road_check
 topic read homy/ioniq/home
+
+# The wall tablet's Fully Kiosk Browser. It publishes its device info and its
+# events, nothing else: fully/deviceInfo/<deviceId> and
+# fully/event/<event>/<deviceId> (Fully's default topics). It reads nothing.
+# The bridge reads these as fleet-fully-metrics on port 1885 (servers.acl).
+user fully-kitchen-display
+topic write fully/deviceInfo/+
+topic write fully/event/+/+
