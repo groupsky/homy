@@ -619,3 +619,22 @@ second line"
     run grep -rnE -- '--arg(json)? label\b' "${BATS_TEST_DIRNAME}/.."
     assert_failure
 }
+
+@test "service helpers read both Compose arrays and one object per line" {
+    source_docker_helper "$PROJECT_DIR/docker-helper.sh"
+    local rows='[{"Name":"a","State":"running","Health":"starting"},
+                 {"Name":"b","State":"running","Health":"unhealthy"},
+                 {"Name":"c","State":"exited","Health":""}]'
+    dc_run() { echo "$format"; }
+    for format in "$rows" "$(jq -c '.[]' <<< "$rows")"; do
+        run get_running_services_count
+        assert_success
+        assert_output 2
+        run get_unhealthy_services
+        assert_success
+        assert_output b
+        run get_starting_services
+        assert_success
+        assert_output a
+    done
+}

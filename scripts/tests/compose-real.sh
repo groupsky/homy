@@ -140,4 +140,8 @@ else
     echo "note: this compose did not recreate the dependent even with every service passed"
 fi
 
+dc_run stop -t 1 client
+[ "$(get_running_services_count)" = 1 ] || fail "expected only broker to be running"
+pass "running service count is one after stopping client"
+
 echo "all checks passed"
