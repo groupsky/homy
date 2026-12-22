@@ -1431,14 +1431,14 @@ determine_previous_version() {
     prev_version=$(get_previous_version)
 
     if [ -z "$prev_version" ]; then
-        log "No saved previous version, calculating from git history..."
+        log "No saved previous version, calculating from git history..." >&2
         if [ "$current_version" != "unknown" ] && [ ${#current_version} -ge 7 ]; then
-            prev_version=$(git rev-parse "$current_version^" 2>/dev/null || echo "latest")
+            prev_version=$(git rev-parse --verify --end-of-options "$current_version^" 2>/dev/null || echo "latest")
         else
             prev_version="latest"
         fi
     else
-        log "Using saved previous version"
+        log "Using saved previous version" >&2
     fi
 
     echo "$prev_version"
@@ -1460,13 +1460,12 @@ checkout_git_version() {
     log "Checking out version: $version"
     log "WARNING: This will put the repository in detached HEAD state"
 
-    # Non-recursive: submodule.recurse applies to checkout too, and a rollback
-    # that fails here degrades to "continuing with current code" - a rollback
-    # that silently does not roll the code back. See git_no_submodules(), #1406.
+    # Non-recursive: submodule.recurse applies to checkout too, and a broken
+    # submodule must not make a rollback fail. See git_no_submodules(), #1406.
     if ! git_no_submodules checkout "$version" 2>&1 | tee -a "$log_file"; then
         log "WARNING: git checkout failed. Trying with --force..."
         if ! git_no_submodules checkout --force "$version" 2>&1 | tee -a "$log_file"; then
-            log "WARNING: Could not checkout version. Continuing with current code."
+            log "WARNING: Could not checkout version."
             return 1
         fi
     fi
