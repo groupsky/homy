@@ -4,7 +4,8 @@
 # From the rendered file:
 #   a. the broker is on `automation` and `mqtt-ports` only;
 #   b. no other service is on `mqtt-ports`;
-#   c. the pinned subnets (with the default of `mqtt-ports`) do not overlap.
+#   c. the pinned subnets (with the default of `mqtt-ports`) are valid and do
+#      not overlap.
 # With throw-away containers, on networks made from the same file:
 #   d. a client on the host can use every published port;
 #   e. a container on `automation` can use the broker;
@@ -24,7 +25,8 @@ WORK="$(mktemp -d)"
 IMAGE=mqtt-networks-test-broker
 mkdir "$WORK/secrets"
 
-dc() { docker compose -p mqtt-networks-test -f "$WORK/test.json" "$@"; }
+PROJECT="mqtt-networks-test-$$"
+dc() { docker compose -p "$PROJECT" -f "$WORK/test.json" "$@"; }
 cleanup() {
   status=$?
   if [ -f "$WORK/test.json" ]; then
@@ -41,7 +43,8 @@ ok() { echo "ok: $*"; }
 bad() { echo "FAIL: $*"; FAILED=1; }
 is() { if [ "$1" = "$2" ]; then ok "$3"; else bad "$3: got '$1', want '$2'"; fi; }
 
-docker compose --project-directory "$ROOT" -f "$SOURCE" --env-file "$ROOT/example.env" \
+# All profiles, so a service that is off by default counts too.
+docker compose --project-directory "$ROOT" -f "$SOURCE" --env-file "$ROOT/example.env" --profile '*' \
   config --format json >"$WORK/rendered.json"
 
 is "$(jq -r '.services.broker.networks | keys | join(" ")' "$WORK/rendered.json")" \
@@ -50,10 +53,11 @@ is "$(jq -r '[.services | to_entries[] | select(.value.networks // {} | has("mqt
   "$WORK/rendered.json")" "broker" "b: only the broker is on mqtt-ports"
 # The host's own networks and routes are not part of this: check-subnets.sh
 # looks at them before a deploy.
+# Its warnings count too: a subnet that it cannot read is one.
 # Assigned first, so the script stops when the tool fails.
 conflicts=$(jq '{compose: ., networks: [], routes: ""}' "$WORK/rendered.json" |
-  node "$ROOT/scripts/check-subnets/index.mjs" | jq -er '.conflicts | join("; ")')
-is "$conflicts" "" "c: the pinned subnets do not overlap"
+  node "$ROOT/scripts/check-subnets/index.mjs" | jq -er '.conflicts + .warnings | join("; ")')
+is "$conflicts" "" "c: the pinned subnets are valid and do not overlap"
 
 docker build --quiet -t "$IMAGE" "$ROOT/docker/mosquitto" >/dev/null
 passwd() { docker run --rm -v "$WORK/secrets:/out" --entrypoint mosquitto_passwd "$IMAGE" "$@"; }
