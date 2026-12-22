@@ -31,6 +31,7 @@ describe('bath-lights', () => {
             bathLights.start({mqtt})
 
             // toggle status
+            publish('switch/status', {state: false}) // initial state
             publish('switch/status', {state: true})
             publish('switch/status', {state: false})
 
@@ -53,6 +54,7 @@ describe('bath-lights', () => {
             publish('lights/status', {state: true})
 
             // toggle status
+            publish('switch/status', {state: false}) // initial state
             publish('switch/status', {state: true})
             publish('switch/status', {state: false})
 
@@ -75,6 +77,7 @@ describe('bath-lights', () => {
             publish('lights/status', {state: false})
 
             // toggle status
+            publish('switch/status', {state: false}) // initial state
             publish('switch/status', {state: true})
             publish('switch/status', {state: false})
 
@@ -100,6 +103,7 @@ describe('bath-lights', () => {
             publish('lights/status', {state: false})
 
             // toggle status
+            publish('switch/status', {state: false}) // initial state
             publish('switch/status', {state: true})
             publish('switch/status', {state: false})
 
@@ -135,6 +139,7 @@ describe('bath-lights', () => {
             publish('lights/status', {state: false})
 
             // toggle status
+            publish('switch/status', {state: false}) // initial state
             publish('switch/status', {state: true})
             publish('switch/status', {state: false})
 
@@ -165,6 +170,7 @@ describe('bath-lights', () => {
             bathLights.start({mqtt})
 
             // toggle status
+            publish('switch/status', {state: false}) // initial state
             publish('switch/status', {state: true})
 
             // should turn on the lights
@@ -265,6 +271,7 @@ describe('bath-lights', () => {
             bathLights.start({mqtt})
 
             // lock
+            publish('lock/status', {state: false}) // initial state
             publish('lock/status', {state: true})
 
             // should turn on the lights
@@ -442,6 +449,7 @@ describe('bath-lights', () => {
             publish('lock/status', {state: true})
             publish('lights/status', {state: true})
             mockPublish.mockClear()
+            publish('switch/status', {state: false}) // initial state
             publish('switch/status', {state: true})
 
             // should not turn off the lights
@@ -463,10 +471,12 @@ describe('bath-lights', () => {
             // start the bot
             bathLights.start({mqtt})
 
+            publish('lock/status', {state: false}) // initial state
             publish('lock/status', {state: true})
             mockPublish.mockClear()
             publish('lock/status', {state: false})
             expect(mockPublish).not.toHaveBeenCalled()
+            publish('door/status', {state: false}) // initial state
             publish('door/status', {state: true})
 
             // should turn off the lights
@@ -486,8 +496,10 @@ describe('bath-lights', () => {
             // start the bot
             bathLights.start({mqtt})
 
+            publish('lock/status', {state: false}) // initial state
             publish('lock/status', {state: true})
             publish('lock/status', {state: false})
+            publish('door/status', {state: false}) // initial state
             publish('door/status', {state: true})
             mockPublish.mockClear()
             jest.advanceTimersByTime(1000)
@@ -511,6 +523,7 @@ describe('bath-lights', () => {
 
             publish('lock/status', {state: true})
             publish('lights/status', {state: true})
+            publish('door/status', {state: true}) // initial state
             publish('door/status', {state: false})
             mockPublish.mockClear()
             jest.advanceTimersByTime(1000)
@@ -533,6 +546,7 @@ describe('bath-lights', () => {
             bathLights.start({mqtt})
 
             // lock then unlock (starts unlock timer)
+            publish('lock/status', {state: false}) // initial state
             publish('lock/status', {state: true})
             publish('lock/status', {state: false})
             mockPublish.mockClear()
@@ -541,6 +555,7 @@ describe('bath-lights', () => {
             jest.advanceTimersByTime(1000)
 
             // door opens - should cancel unlock timer and turn off lights immediately
+            publish('door/status', {state: false}) // initial state
             publish('door/status', {state: true})
             expect(mockPublish).toHaveBeenCalledWith('lights/command', expect.objectContaining({state: false, r: 'don-unl'}))
             mockPublish.mockClear()
@@ -654,11 +669,13 @@ describe('bath-lights', () => {
         bathLights.start({mqtt})
 
         // close door (unlocked) - lights on and timeout set
+        publish('door/status', {state: true}) // initial state
         publish('door/status', {state: false})
         expect(mockPublish).toHaveBeenCalledWith('lights/command', expect.objectContaining({state: true}))
         mockPublish.mockClear()
 
         // lock door before timeout expires
+        publish('lock/status', {state: false}) // initial state
         publish('lock/status', {state: true})
 
         // advance time past the closed timeout
@@ -681,6 +698,7 @@ describe('bath-lights', () => {
         bathLights.start({mqtt})
 
         // close door - lights on and timeout set
+        publish('door/status', {state: true}) // initial state
         publish('door/status', {state: false})
         expect(mockPublish).toHaveBeenCalledWith('lights/command', expect.objectContaining({state: true}))
         mockPublish.mockClear()
@@ -708,6 +726,7 @@ describe('bath-lights', () => {
         bathLights.start({mqtt})
 
         // door closes - lights on
+        publish('door/status', {state: true}) // initial state
         publish('door/status', {state: false})
         expect(mockPublish).toHaveBeenCalledWith('lights/command', expect.objectContaining({state: true}))
         mockPublish.mockClear()
@@ -745,6 +764,7 @@ describe('bath-lights', () => {
         bathLights.start({mqtt})
 
         // lock door - lights on
+        publish('lock/status', {state: false}) // initial state
         publish('lock/status', {state: true})
         expect(mockPublish).toHaveBeenCalledWith('lights/command', expect.objectContaining({state: true}))
         mockPublish.mockClear()
@@ -757,6 +777,7 @@ describe('bath-lights', () => {
         jest.advanceTimersByTime(500)
 
         // door opens - should turn lights off immediately (cancelling unlock timeout)
+        publish('door/status', {state: false}) // initial state
         publish('door/status', {state: true})
         expect(mockPublish).toHaveBeenCalledWith('lights/command', expect.objectContaining({state: false, r: 'don-unl'}))
         mockPublish.mockClear()
@@ -789,6 +810,7 @@ describe('bath-lights', () => {
         bathLights.start({mqtt})
 
         // Guest enters and manually turns on lights (like manual switch)
+        publish('switch/status', {state: false}) // initial state
         publish('switch/status', {state: true})
         expect(mockPublish).toHaveBeenCalledWith('lights/command', expect.objectContaining({state: true}))
         mockPublish.mockClear()
@@ -797,6 +819,7 @@ describe('bath-lights', () => {
         publish('lights/status', {state: true})
 
         // Guest closes door - this should NOT override the manual toggle timeout
+        publish('door/status', {state: true}) // initial state
         publish('door/status', {state: false})
         expect(mockPublish).toHaveBeenCalledWith('lights/command', expect.objectContaining({state: true}))
         mockPublish.mockClear()
@@ -828,6 +851,7 @@ describe('bath-lights', () => {
         bathLights.start({mqtt})
 
         // close door - lights on and 2-second timeout set
+        publish('door/status', {state: true}) // initial state
         publish('door/status', {state: false})
         expect(mockPublish).toHaveBeenCalledWith('lights/command', expect.objectContaining({state: true}))
         mockPublish.mockClear()
@@ -840,6 +864,7 @@ describe('bath-lights', () => {
         expect(mockPublish).not.toHaveBeenCalled() // no new light command
 
         // lock the door after repeated event
+        publish('lock/status', {state: false}) // initial state
         publish('lock/status', {state: true})
 
         // wait another second (original timeout would have fired here)
@@ -865,6 +890,7 @@ describe('bath-lights', () => {
             publish('lights/status', {state: false})
 
             // toggle to turn on lights
+            publish('switch/status', {state: false}) // initial state
             publish('switch/status', {state: true})
             expect(mockPublish).toHaveBeenCalledWith('lights/command', expect.objectContaining({state: true}))
             mockPublish.mockClear()
@@ -897,6 +923,7 @@ describe('bath-lights', () => {
             publish('lights/status', {state: false})
 
             // first toggle (press + release)
+            publish('switch/status', {state: false}) // initial state
             publish('switch/status', {state: true})
             publish('switch/status', {state: false})
             expect(mockPublish).toHaveBeenCalledWith('lights/command', expect.objectContaining({state: true}))
@@ -945,9 +972,11 @@ describe('bath-lights', () => {
 
             // lights off, unlocked
             publish('lights/status', {state: false})
+            publish('lock/status', {state: true}) // initial state
             publish('lock/status', {state: false})
 
             // toggle to turn on lights
+            publish('switch/status', {state: false}) // initial state
             publish('switch/status', {state: true})
             expect(mockPublish).toHaveBeenCalledWith('lights/command', expect.objectContaining({state: true}))
             mockPublish.mockClear()
@@ -966,55 +995,42 @@ describe('bath-lights', () => {
         })
     })
 
-    describe('door state initialization', () => {
-        test('should handle door opening without prior close event', () => {
-            const bathLights = BathLights('test-bath-lights', {
-                door: {statusTopic: 'door/status'},
+    describe.each([true, false])('startup with light state %s', lightOn => {
+        test.each([
+            ['door', false, true, 'don'],
+            ['door', true, true, 'doff'],
+            ['lock', false, true, 'lck'],
+            ['lock', true, null, null],
+            ['switch', false, !lightOn, lightOn ? 'tgl-lon' : 'tgl-loff'],
+            ['switch', true, !lightOn, lightOn ? 'tgl-lon' : 'tgl-loff'],
+        ])('%s starts at %s', (input, initial, state, r) => {
+            const send = jest.fn()
+            BathLights('bath', {
                 light: {commandTopic: 'lights/command', statusTopic: 'lights/status'},
-                timeouts: {opened: 1000},
-            })
-            const mockPublish = jest.fn()
-            const mqtt = {subscribe, publish: mockPublish}
-
-            bathLights.start({mqtt})
-
-            // door opens without prior state (doorState is null)
-            publish('door/status', {state: true})
-
-            // should turn on lights and set timeout
-            expect(mockPublish).toHaveBeenCalledWith('lights/command', expect.objectContaining({state: true}))
-            mockPublish.mockClear()
-
-            // wait for timeout
-            jest.advanceTimersByTime(1000)
-
-            // should turn off lights
-            expect(mockPublish).toHaveBeenCalledWith('lights/command', expect.objectContaining({state: false}))
-        })
-
-        test('should handle door closing without prior open event', () => {
-            const bathLights = BathLights('test-bath-lights', {
                 door: {statusTopic: 'door/status'},
-                light: {commandTopic: 'lights/command', statusTopic: 'lights/status'},
-                timeouts: {closed: 1000},
-            })
-            const mockPublish = jest.fn()
-            const mqtt = {subscribe, publish: mockPublish}
+                lock: {statusTopic: 'lock/status'},
+                toggle: {statusTopic: 'switch/status', type: 'switch'},
+                timeouts: {opened: 1000, closed: 1000, unlocked: 1000, toggled: 1000}
+            }).start({mqtt: {subscribe, publish: send}})
+            publish('lights/status', {state: lightOn})
+            const timers = jest.getTimerCount()
+            const topic = input + '/status'
+            publish(topic, {state: initial})
+            expect(send).not.toHaveBeenCalled()
+            expect(jest.getTimerCount()).toBe(timers)
 
-            bathLights.start({mqtt})
-
-            // door closes without prior state (doorState is null)
-            publish('door/status', {state: false})
-
-            // should turn on lights since doorStateChanged is true (null !== false)
-            expect(mockPublish).toHaveBeenCalledWith('lights/command', expect.objectContaining({state: true, r: 'doff'}))
-            mockPublish.mockClear()
-
-            // should also set closed timeout
-            jest.advanceTimersByTime(1000)
-            expect(mockPublish).toHaveBeenCalledWith('lights/command', expect.objectContaining({state: false}))
+            publish(topic, {state: !initial})
+            if (r) {
+                expect(send).toHaveBeenCalledWith('lights/command', expect.objectContaining({state, r}))
+            } else {
+                // Unlocking starts the exit timer without changing the light.
+                expect(send).not.toHaveBeenCalled()
+                expect(jest.getTimerCount()).toBe(timers + 1)
+            }
         })
+    })
 
+    describe('door state changes', () => {
         test('should handle rapid door state changes correctly', () => {
             const bathLights = BathLights('test-bath-lights', {
                 door: {statusTopic: 'door/status'},
@@ -1027,6 +1043,7 @@ describe('bath-lights', () => {
             bathLights.start({mqtt})
 
             // rapid changes: open -> close -> open -> close
+            publish('door/status', {state: false}) // initial state
             publish('door/status', {state: true})  // open
             expect(mockPublish).toHaveBeenCalledWith('lights/command', expect.objectContaining({state: true, r: 'don'}))
             
@@ -1058,6 +1075,7 @@ describe('bath-lights', () => {
             bathLights.start({mqtt})
 
             // first door open
+            publish('door/status', {state: false}) // initial state
             publish('door/status', {state: true})
             expect(mockPublish).toHaveBeenCalledWith('lights/command', expect.objectContaining({state: true}))
             mockPublish.mockClear()
@@ -1108,6 +1126,7 @@ describe('bath-lights', () => {
             bathLights.start({mqtt})
 
             // door opens
+            publish('door/status', {state: false}) // initial state
             publish('door/status', {state: true})
             expect(mockPublish).toHaveBeenCalledWith('lights/command', expect.objectContaining({state: true}))
             mockPublish.mockClear()
@@ -1116,6 +1135,7 @@ describe('bath-lights', () => {
             jest.advanceTimersByTime(1000)
 
             // lock during timeout
+            publish('lock/status', {state: false}) // initial state
             publish('lock/status', {state: true})
 
             // wait for remaining timeout
@@ -1168,6 +1188,7 @@ describe('bath-lights', () => {
 
             // toggle lights on
             publish('lights/status', {state: false})
+            publish('switch/status', {state: false}) // initial state
             publish('switch/status', {state: true})
             expect(mockPublish).toHaveBeenCalledWith('lights/command', expect.objectContaining({state: true}))
             mockPublish.mockClear()
@@ -1176,6 +1197,7 @@ describe('bath-lights', () => {
             publish('lights/status', {state: true})
 
             // door closes (should not start close timeout due to toggle timeout)
+            publish('door/status', {state: true}) // initial state
             publish('door/status', {state: false})
             expect(mockPublish).toHaveBeenCalledWith('lights/command', expect.objectContaining({state: true}))
             mockPublish.mockClear()
@@ -1207,6 +1229,7 @@ describe('bath-lights', () => {
 
             // toggle lights on
             publish('lights/status', {state: false})
+            publish('switch/status', {state: false}) // initial state
             publish('switch/status', {state: true})
             expect(mockPublish).toHaveBeenCalledWith('lights/command', expect.objectContaining({state: true}))
             mockPublish.mockClear()
@@ -1215,6 +1238,7 @@ describe('bath-lights', () => {
             publish('lights/status', {state: true})
 
             // door opens (should not start open timeout due to toggle timeout)
+            publish('door/status', {state: true}) // initial state
             publish('door/status', {state: false})
             publish('door/status', {state: true})
             expect(mockPublish).toHaveBeenCalledWith('lights/command', expect.objectContaining({state: true}))
@@ -1249,8 +1273,10 @@ describe('bath-lights', () => {
             // set up multiple potential timers
             publish('lock/status', {state: true})
             publish('lock/status', {state: false}) // unlock timer
+            publish('door/status', {state: true}) // initial state
             publish('door/status', {state: false}) // close timer
             publish('lights/status', {state: false})
+            publish('switch/status', {state: false}) // initial state
             publish('switch/status', {state: true}) // toggle timer
             mockPublish.mockClear()
 
@@ -1280,6 +1306,7 @@ describe('bath-lights', () => {
             bathLights.start({mqtt})
 
             // lock when light state is null
+            publish('lock/status', {state: false}) // initial state
             publish('lock/status', {state: true})
             expect(mockPublish).toHaveBeenCalledWith('lights/command', expect.objectContaining({state: true}))
         })
@@ -1319,6 +1346,7 @@ describe('bath-lights', () => {
             bathLights.start({mqtt})
 
             // door operations should work without timeouts
+            publish('door/status', {state: true}) // initial state
             publish('door/status', {state: false})
             expect(mockPublish).toHaveBeenCalledWith('lights/command', expect.objectContaining({state: true}))
 
@@ -1353,6 +1381,7 @@ describe('bath-lights', () => {
             bathLights.start({mqtt})
 
             // door open
+            publish('door/status', {state: false}) // initial state
             publish('door/status', {state: true})
             expect(mockPublish).toHaveBeenCalledWith('lights/command', expect.objectContaining({state: true}))
             mockPublish.mockClear()
@@ -1363,6 +1392,7 @@ describe('bath-lights', () => {
             mockPublish.mockClear()
 
             // lock before close timeout (should turn on lights)
+            publish('lock/status', {state: false}) // initial state
             publish('lock/status', {state: true})
             expect(mockPublish).toHaveBeenCalledWith('lights/command', expect.objectContaining({state: true}))
             mockPublish.mockClear()
@@ -1393,6 +1423,7 @@ describe('bath-lights', () => {
             bathLights.start({mqtt})
 
             // start locked
+            publish('lock/status', {state: false}) // initial state
             publish('lock/status', {state: true})
             expect(mockPublish).toHaveBeenCalledWith('lights/command', expect.objectContaining({state: true}))
             mockPublish.mockClear()
@@ -1401,12 +1432,14 @@ describe('bath-lights', () => {
             publish('lock/status', {state: false})
 
             // close door (would start close timer but lock state prevents it)
+            publish('door/status', {state: true}) // initial state
             publish('door/status', {state: false})
             expect(mockPublish).toHaveBeenCalledWith('lights/command', expect.objectContaining({state: true}))
             mockPublish.mockClear()
 
             // toggle (starts toggle timer: 4s, but lights already on so toggles off)
             publish('lights/status', {state: true})
+            publish('switch/status', {state: false}) // initial state
             publish('switch/status', {state: true})
             expect(mockPublish).toHaveBeenCalledWith('lights/command', expect.objectContaining({state: false}))
             mockPublish.mockClear()
@@ -1445,6 +1478,7 @@ describe('bath-lights', () => {
         /////////////////////////
 
         // switch - lights on
+        publish('switch/status', {state: false}) // initial state
         publish('switch/status', {state: true})
         publish('switch/status', {state: false})
         expect(state).toEqual({lights: true})
@@ -1462,6 +1496,7 @@ describe('bath-lights', () => {
         /////////////////////////
 
         // close door - lights on
+        publish('door/status', {state: true}) // initial state
         publish('door/status', {state: false})
         expect(state).toEqual({lights: true})
 
@@ -1511,6 +1546,7 @@ describe('bath-lights', () => {
         expect(state).toEqual({lights: false})
 
         // lock door - lights on
+        publish('lock/status', {state: false}) // initial state
         publish('lock/status', {state: true})
         expect(state).toEqual({lights: true})
 
@@ -1561,6 +1597,7 @@ describe('bath-lights', () => {
             publish('lights/status', {state: false})
 
             // toggle to turn on lights
+            publish('switch/status', {state: false}) // initial state
             publish('switch/status', {state: true})
 
             // should log with interpolated name, not literal string
@@ -1600,6 +1637,7 @@ describe('bath-lights', () => {
             publish('lights/status', {state: false})
 
             // toggle to turn on lights
+            publish('switch/status', {state: false}) // initial state
             publish('switch/status', {state: true})
 
             // should log correct minute calculation (120000 / 60000 = 2)
@@ -1625,6 +1663,7 @@ describe('bath-lights', () => {
             publish('lights/status', {state: false})
 
             // first toggle press (true state) - should turn lights ON since they're off
+            publish('switch/status', {state: false}) // initial state
             publish('switch/status', {state: true})
             expect(mockPublish).toHaveBeenCalledWith('lights/command', expect.objectContaining({state: true}))
             mockPublish.mockClear()
@@ -1657,6 +1696,7 @@ describe('bath-lights', () => {
             publish('lights/status', {state: false})
 
             // toggle to turn on lights with timeout
+            publish('switch/status', {state: false}) // initial state
             publish('switch/status', {state: true})
             expect(mockPublish).toHaveBeenCalledWith('lights/command', expect.objectContaining({state: true}))
             mockPublish.mockClear()
@@ -1665,6 +1705,7 @@ describe('bath-lights', () => {
             publish('lights/status', {state: true})
 
             // lock the door - this should prevent toggle timeout from turning off lights
+            publish('lock/status', {state: false}) // initial state
             publish('lock/status', {state: true})
 
             // wait for toggle timeout to fire
@@ -1686,6 +1727,7 @@ describe('bath-lights', () => {
             })
             let mockPublish = jest.fn()
             lockBot.start({mqtt: {subscribe, publish: mockPublish}})
+            publish('lock/status', {state: false}) // initial state
             publish('lock/status', {state: true})
             expect(mockPublish).toHaveBeenCalledWith('lights/command', expect.objectContaining({r: 'lck'}))
 
@@ -1697,6 +1739,7 @@ describe('bath-lights', () => {
             mockPublish = jest.fn()
             toggleOffBot.start({mqtt: {subscribe, publish: mockPublish}})
             publish('lights/status', {state: false})
+            publish('switch/status', {state: false}) // initial state
             publish('switch/status', {state: true})
             expect(mockPublish).toHaveBeenCalledWith('lights/command', expect.objectContaining({r: 'tgl-loff'}))
 
@@ -1708,6 +1751,7 @@ describe('bath-lights', () => {
             mockPublish = jest.fn()
             toggleOnBot.start({mqtt: {subscribe, publish: mockPublish}})
             publish('lights/status', {state: true})
+            publish('switch/status', {state: false}) // initial state
             publish('switch/status', {state: true})
             expect(mockPublish).toHaveBeenCalledWith('lights/command', expect.objectContaining({r: 'tgl-lon'}))
 
@@ -1718,7 +1762,8 @@ describe('bath-lights', () => {
             })
             mockPublish = jest.fn()
             doorBot.start({mqtt: {subscribe, publish: mockPublish}})
-            publish('door/status', {state: true}) // door opens (no prior state)
+            publish('door/status', {state: false}) // initial state
+            publish('door/status', {state: true}) // door opens
             expect(mockPublish).toHaveBeenCalledWith('lights/command', expect.objectContaining({r: 'don'}))
 
             // Test 'doff' - door closed
@@ -1742,6 +1787,7 @@ describe('bath-lights', () => {
 
             // Test 'tgl-tout' - toggle timeout
             publish('lights/status', {state: false})
+            publish('switch/status', {state: false}) // initial state
             publish('switch/status', {state: true})
             publish('lights/status', {state: true})
             mockPublish.mockClear()
@@ -1750,6 +1796,7 @@ describe('bath-lights', () => {
 
             // Test 'don-tout' - door open timeout
             mockPublish.mockClear()
+            publish('door/status', {state: true}) // initial state
             publish('door/status', {state: false})
             publish('door/status', {state: true})
             publish('lights/status', {state: true})
@@ -1767,6 +1814,7 @@ describe('bath-lights', () => {
 
             // Test 'don-unl' - door opened during unlock timeout
             mockPublish.mockClear()
+            publish('lock/status', {state: false}) // initial state
             publish('lock/status', {state: true})
             publish('lock/status', {state: false})
             publish('door/status', {state: true})
@@ -1881,11 +1929,13 @@ describe('bath-lights', () => {
             bathLights.start({mqtt})
 
             // Start with door already open
+            publish('door/status', {state: false}) // initial state
             publish('door/status', {state: true})
             expect(mockPublish).toHaveBeenCalledWith('lights/command', expect.objectContaining({state: true}))
             mockPublish.mockClear()
 
             // Lock then unlock (should start unlock timer)
+            publish('lock/status', {state: false}) // initial state
             publish('lock/status', {state: true})
             expect(mockPublish).toHaveBeenCalledWith('lights/command', expect.objectContaining({state: true}))
             mockPublish.mockClear()
@@ -1914,6 +1964,7 @@ describe('bath-lights', () => {
 
             // Test toggle timeout validation (line 113: lightState !== false && !lockState)
             publish('lights/status', {state: false})
+            publish('switch/status', {state: false}) // initial state
             publish('switch/status', {state: true}) // start toggle timer
             publish('lights/status', {state: true}) // simulate lights on
             
@@ -1964,10 +2015,12 @@ describe('bath-lights', () => {
             bathLights.start({mqtt})
 
             // Test door open timeout validation
+            publish('door/status', {state: false}) // initial state
             publish('door/status', {state: true})
             publish('lights/status', {state: true})
             
             // Lock door before timeout
+            publish('lock/status', {state: false}) // initial state
             publish('lock/status', {state: true})
             mockPublish.mockClear()
             
@@ -1999,6 +2052,7 @@ describe('bath-lights', () => {
 
             // Start toggle timer with lights off
             publish('lights/status', {state: false})
+            publish('switch/status', {state: false}) // initial state
             publish('switch/status', {state: true})
             expect(mockPublish).toHaveBeenCalledWith('lights/command', expect.objectContaining({state: true}))
             
@@ -2036,11 +2090,13 @@ describe('bath-lights', () => {
 
             // Start toggle timer first
             publish('lights/status', {state: false})
+            publish('switch/status', {state: false}) // initial state
             publish('switch/status', {state: true})
             publish('lights/status', {state: true})
             mockPublish.mockClear()
 
             // Door opens - should turn on lights but NOT create opened timer due to toggledTimer
+            publish('door/status', {state: true}) // initial state
             publish('door/status', {state: false})
             publish('door/status', {state: true})
             expect(mockPublish).toHaveBeenCalledWith('lights/command', expect.objectContaining({state: true}))
@@ -2069,10 +2125,12 @@ describe('bath-lights', () => {
             bathLights.start({mqtt})
 
             // Lock door first
+            publish('lock/status', {state: false}) // initial state
             publish('lock/status', {state: true})
             mockPublish.mockClear()
 
             // Close door - should turn on lights but NOT create closed timer due to lockState
+            publish('door/status', {state: true}) // initial state
             publish('door/status', {state: false})
             expect(mockPublish).toHaveBeenCalledWith('lights/command', expect.objectContaining({state: true}))
             mockPublish.mockClear()
@@ -2095,6 +2153,7 @@ describe('bath-lights', () => {
 
             // First toggle (press + release) - creates timer
             publish('lights/status', {state: false})
+            publish('switch/status', {state: false}) // initial state
             publish('switch/status', {state: true})
             publish('switch/status', {state: false})  // release
             publish('lights/status', {state: true})
@@ -2132,11 +2191,13 @@ describe('bath-lights', () => {
 
             // Start toggle timer first
             publish('lights/status', {state: false})
+            publish('switch/status', {state: false}) // initial state
             publish('switch/status', {state: true})
             publish('lights/status', {state: true})
             mockPublish.mockClear()
 
             // Door closes - should turn on lights but NOT create closed timer due to toggledTimer
+            publish('door/status', {state: true}) // initial state
             publish('door/status', {state: false})
             expect(mockPublish).toHaveBeenCalledWith('lights/command', expect.objectContaining({state: true}))
             mockPublish.mockClear()
@@ -2194,14 +2255,17 @@ describe('bath-lights', () => {
 
             // Set up multiple potential timers
             // 1. Lock then unlock (starts unlock timer)
+            publish('lock/status', {state: false}) // initial state
             publish('lock/status', {state: true})
             publish('lock/status', {state: false})
             
             // 2. Close door (starts close timer, but prevented by lock state) 
+            publish('door/status', {state: true}) // initial state
             publish('door/status', {state: false})
             
             // 3. Toggle on lights (starts toggle timer)
             publish('lights/status', {state: false})
+            publish('switch/status', {state: false}) // initial state
             publish('switch/status', {state: true})
             
             mockPublish.mockClear()
@@ -2230,12 +2294,14 @@ describe('bath-lights', () => {
             bathLights.start({mqtt})
 
             // Start unlock timer
+            publish('lock/status', {state: false}) // initial state
             publish('lock/status', {state: true})
             publish('lock/status', {state: false})
             mockPublish.mockClear()
 
             // Door opens right before unlock timer fires (immediate action)
             jest.advanceTimersByTime(999)
+            publish('door/status', {state: false}) // initial state
             publish('door/status', {state: true})
             
             expect(mockPublish).toHaveBeenCalledWith('lights/command', expect.objectContaining({state: false, r: 'don-unl'}))
@@ -2270,7 +2336,9 @@ describe('bath-lights', () => {
             // Establish steady state via genuine transitions: unlocked, door open,
             // light on, and no unlock timer pending (the unlock timer was already
             // consumed by the genuine door-open below).
+            publish('lock/status', {state: true}) // initial state
             publish('lock/status', {state: false})   // genuine unlock -> arms unlock timer
+            publish('door/status', {state: false}) // initial state
             publish('door/status', {state: true})     // genuine open while unlock pending -> don-unl, clears timer
             publish('lights/status', {state: true})   // user turns the light back on
             mockPublish.mockClear()
@@ -2301,6 +2369,7 @@ describe('bath-lights', () => {
             bathLights.start({mqtt})
 
             // Genuine lock - turns lights on once.
+            publish('lock/status', {state: false}) // initial state
             publish('lock/status', {state: true})
             expect(mockPublish).toHaveBeenCalledWith('lights/command', expect.objectContaining({state: true, r: 'lck'}))
             mockPublish.mockClear()
@@ -2322,6 +2391,7 @@ describe('bath-lights', () => {
             bathLights.start({mqtt})
 
             // Genuine close: turns light on ('doff') and arms the closed timer.
+            publish('door/status', {state: true}) // initial state
             publish('door/status', {state: false})
             publish('lights/status', {state: true})
 
@@ -2388,12 +2458,14 @@ describe('bath-lights', () => {
             bathLights.start({mqtt})
 
             // Door closes first - sets closedTimer (no toggledTimer at this point)
+            publish('door/status', {state: true}) // initial state
             publish('door/status', {state: false})
             expect(mockPublish).toHaveBeenCalledWith('lights/command', expect.objectContaining({state: true, r: 'doff'}))
             mockPublish.mockClear()
 
             // User presses toggle AFTER door close but BEFORE light status arrives
             // lightState is still null (falsy), so toggle turns on lights and sets toggledTimer
+            publish('switch/status', {state: false}) // initial state
             publish('switch/status', {state: true})
             publish('switch/status', {state: false})  // release
             expect(mockPublish).toHaveBeenCalledWith('lights/command', expect.objectContaining({state: true, r: 'tgl-loff'}))
@@ -2429,6 +2501,7 @@ describe('bath-lights', () => {
             bathLights.start({mqtt})
 
             // Door closes then opens - sets openedTimer (no toggledTimer at this point)
+            publish('door/status', {state: true}) // initial state
             publish('door/status', {state: false})
             publish('door/status', {state: true})
             expect(mockPublish).toHaveBeenCalledWith('lights/command', expect.objectContaining({state: true, r: 'don'}))
@@ -2436,6 +2509,7 @@ describe('bath-lights', () => {
 
             // User presses toggle AFTER door open but BEFORE light status arrives
             // lightState is still null (falsy), so toggle turns on lights and sets toggledTimer
+            publish('switch/status', {state: false}) // initial state
             publish('switch/status', {state: true})
             publish('switch/status', {state: false})  // release
             expect(mockPublish).toHaveBeenCalledWith('lights/command', expect.objectContaining({state: true, r: 'tgl-loff'}))
@@ -2472,10 +2546,12 @@ describe('bath-lights', () => {
 
             // Light starts off, then unlock event sets unlockedTimer
             publish('lights/status', {state: false})
+            publish('lock/status', {state: true}) // initial state
             publish('lock/status', {state: false})
             expect(mockPublish).not.toHaveBeenCalled()  // no immediate action on unlock
 
             // User presses toggle AFTER unlock - lightState is false, so toggle turns on lights
+            publish('switch/status', {state: false}) // initial state
             publish('switch/status', {state: true})
             publish('switch/status', {state: false})  // release
             expect(mockPublish).toHaveBeenCalledWith('lights/command', expect.objectContaining({state: true, r: 'tgl-loff'}))
@@ -2512,6 +2588,7 @@ describe('bath-lights', () => {
             publish('lights/status', {state: false})
 
             // Button pressed - turns on lights
+            publish('switch/status', {state: false}) // initial state
             publish('switch/status', {state: true})
             expect(mockPublish).toHaveBeenCalledTimes(1)
             expect(mockPublish).toHaveBeenCalledWith('lights/command', expect.objectContaining({state: true}))
@@ -2675,6 +2752,7 @@ describe('bath-lights', () => {
             const mockPublishSmall = jest.fn()
             bathLightsSmall.start({mqtt: {subscribe, publish: mockPublishSmall}})
 
+            publish('door/status', {state: true}) // initial state
             publish('door/status', {state: false})
             expect(mockPublishSmall).toHaveBeenCalledWith('lights/command', expect.objectContaining({state: true}))
             mockPublishSmall.mockClear()
@@ -2824,6 +2902,7 @@ describe('bath-lights', () => {
 
             // Current implementation will throw - this documents the behavior
             expect(() => {
+                publish('lock/status', {state: false}) // initial state
                 publish('lock/status', {state: true})
             }).toThrow('MQTT connection lost')
             
@@ -2847,6 +2926,7 @@ describe('bath-lights', () => {
 
             // Current implementation will throw when trying to publish
             expect(() => {
+                publish('lock/status', {state: false}) // initial state
                 publish('lock/status', {state: true})
             }).toThrow('mqtt.publish is not a function')
         })
@@ -2945,6 +3025,7 @@ describe('bath-lights', () => {
             bathLights.start({mqtt})
 
             // Start normal operation
+            publish('door/status', {state: true}) // initial state
             publish('door/status', {state: false})
             expect(mockPublish).toHaveBeenCalledWith('lights/command', expect.objectContaining({state: true}))
             
@@ -2954,6 +3035,7 @@ describe('bath-lights', () => {
             
             // Current implementation will throw during disconnection
             expect(() => {
+                publish('lock/status', {state: false}) // initial state
                 publish('lock/status', {state: true})
             }).toThrow('MQTT disconnected')
         })
@@ -3021,6 +3103,7 @@ describe('bath-lights', () => {
 
             // Should not crash if publish validation fails
             expect(() => {
+                publish('lock/status', {state: false}) // initial state
                 publish('lock/status', {state: true})
             }).not.toThrow()
             
@@ -3099,6 +3182,7 @@ describe('bath-lights', () => {
                     bathLights.start({mqtt: {subscribe, publish: mockPublish}})
                     
                     // Trigger door close which would use timeout
+                    publish('door/status', {state: true}) // initial state
                     publish('door/status', {state: false})
                 }).not.toThrow(`Failed on config ${index}: ${JSON.stringify(config)}`)
             })
@@ -3126,6 +3210,7 @@ describe('bath-lights', () => {
                     
                     // Should default to 'button' behavior
                     publish('lights/status', {state: false})
+                    publish('switch/status', {state: false}) // initial state
                     publish('switch/status', {state: true})
                     expect(mockPublish).toHaveBeenCalledWith('lights/command', expect.objectContaining({state: true}))
                 }).not.toThrow(`Failed on toggle config ${index}: ${JSON.stringify(toggleConfig)}`)
@@ -3181,6 +3266,7 @@ describe('bath-lights', () => {
                     bathLights.start({mqtt: {subscribe, publish: mockPublish}})
                     
                     // Test verbose logging doesn't crash
+                    publish('lock/status', {state: false}) // initial state
                     publish('lock/status', {state: true})
                     expect(mockPublish).toHaveBeenCalled()
                 }).not.toThrow(`Failed on verbose config ${index}: ${JSON.stringify(config)}`)
@@ -3244,6 +3330,7 @@ describe('bath-lights', () => {
             }).not.toThrow()
 
             // Test that system still works despite type coercion
+            publish('door/status', {state: true}) // initial state
             publish('door/status', {state: false})
             expect(mockPublish).toHaveBeenCalledWith('lights/command', expect.objectContaining({state: true}))
         })
@@ -3303,6 +3390,7 @@ describe('bath-lights', () => {
                 bathLights.start({mqtt})
 
                 // Trigger command
+                publish('lock/status', {state: false}) // initial state
                 publish('lock/status', {state: true})
                 
                 // Should publish directly without verification
@@ -3327,6 +3415,7 @@ describe('bath-lights', () => {
                 bathLights.start({mqtt})
 
                 // Trigger command
+                publish('lock/status', {state: false}) // initial state
                 publish('lock/status', {state: true})
                 
                 // Should publish directly without verification
@@ -3354,6 +3443,7 @@ describe('bath-lights', () => {
                 bathLights.start({mqtt})
 
                 // Trigger command
+                publish('lock/status', {state: false}) // initial state
                 publish('lock/status', {state: true})
                 
                 // Should publish command
@@ -3386,6 +3476,7 @@ describe('bath-lights', () => {
 
                 // Start with lights off and trigger toggle
                 publish('lights/status', {state: false})
+                publish('switch/status', {state: false}) // initial state
                 publish('switch/status', {state: true})
                 expect(mockPublish).toHaveBeenCalledTimes(1)
                 mockPublish.mockClear()
@@ -3428,6 +3519,7 @@ describe('bath-lights', () => {
 
                 // Start with lights off and trigger toggle
                 publish('lights/status', {state: false})
+                publish('switch/status', {state: false}) // initial state
                 publish('switch/status', {state: true})
                 expect(mockPublish).toHaveBeenCalledTimes(1)
                 mockPublish.mockClear()
@@ -3476,6 +3568,7 @@ describe('bath-lights', () => {
                 publish('lights/status', {state: false})
                 
                 // User presses toggle (should send command to turn lights ON)
+                publish('switch/status', {state: false}) // initial state
                 publish('switch/status', {state: true})
                 expect(mockPublish).toHaveBeenCalledWith('lights/command', 
                     expect.objectContaining({state: true})
@@ -3511,6 +3604,7 @@ describe('bath-lights', () => {
 
                 // Start with lights off and trigger toggle
                 publish('lights/status', {state: false})
+                publish('switch/status', {state: false}) // initial state
                 publish('switch/status', {state: true})
                 mockPublish.mockClear()
 
@@ -3550,6 +3644,7 @@ describe('bath-lights', () => {
 
                 // Start with lights off and trigger toggle
                 publish('lights/status', {state: false})
+                publish('switch/status', {state: false}) // initial state
                 publish('switch/status', {state: true})
                 mockPublish.mockClear()
 
@@ -3599,6 +3694,7 @@ describe('bath-lights', () => {
                 bathLights.start({mqtt})
 
                 // Test normal operation
+                publish('homy/features/lock/bath1_door_lock/status', {state: false}) // initial state
                 publish('homy/features/lock/bath1_door_lock/status', {state: true})
                 
                 expect(mockPublish).toHaveBeenCalledWith('homy/features/light/bath1_ceiling_light/set', 
@@ -3642,6 +3738,7 @@ describe('bath-lights', () => {
                 bathLights.start({mqtt})
 
                 // Test verification mode
+                publish('homy/features/lock/bath1_door_lock/status', {state: false}) // initial state
                 publish('homy/features/lock/bath1_door_lock/status', {state: true})
                 expect(mockPublish).toHaveBeenCalledWith('homy/features/light/bath1_ceiling_light/set', 
                     expect.objectContaining({state: true, r: 'lck'})
@@ -3680,6 +3777,7 @@ describe('bath-lights restart', () => {
         const first = jest.fn()
         BathLights('bath', config).start({mqtt: {subscribe, publish: first}, persistedCache: cache})
         publish('lights/status', {state: false})
+        publish('switch/status', {state: false}) // initial state
         publish('switch/status', {state: true})
         expect(first).toHaveBeenCalledWith('lights/command', {state: true, r: 'tgl-loff'})
         jest.advanceTimersByTime(before)
@@ -3716,7 +3814,9 @@ describe('bath-lights restart', () => {
         const first = jest.fn()
         BathLights('bath', config).start({mqtt: {subscribe, publish: first}, persistedCache: cache})
         publish('lights/status', {state: false})
+        publish('lock/status', {state: true}) // initial state
         publish('lock/status', {state: false}) // arms unlocked (3 min)
+        publish('door/status', {state: true}) // initial state
         publish('door/status', {state: false}) // arms closed (2 min)
         expect(cache.deadlines.unlocked).not.toBeNull()
         expect(cache.deadlines.closed).not.toBeNull()
@@ -3767,6 +3867,7 @@ describe('bath-lights restart', () => {
         cache.deadlines.closed = Date.now() + MIN
         const mock = jest.fn()
         BathLights('bath', config).start({mqtt: {subscribe, publish: mock}, persistedCache: cache})
+        publish('lock/status', {state: false}) // initial state
         publish('lock/status', {state: true})
         publish('lights/status', {state: true})
         expect(cache.deadlines.closed).toBeNull()
@@ -3780,6 +3881,7 @@ describe('bath-lights restart', () => {
         cache.deadlines.unlocked = Date.now() + MIN
         const mock = jest.fn()
         BathLights('bath', config).start({mqtt: {subscribe, publish: mock}, persistedCache: cache})
+        publish('door/status', {state: false}) // initial state
         publish('door/status', {state: true})
         publish('lights/status', {state: true})
         expect(cache.deadlines.unlocked).toBeNull()

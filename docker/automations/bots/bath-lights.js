@@ -300,7 +300,7 @@ module.exports = (name, {
                 if (verbose) {
                     console.log(`[${name}] toggle ${toggleType} changed`, payload)
                 }
-                const changed = toggleState !== payload.state
+                const changed = toggleState !== null && toggleState !== payload.state
                 toggleState = payload.state
                 if ((toggleType === 'switch' && changed) || (toggleType === 'button' && changed && payload.state)) {
                     if (lightState) {
@@ -330,7 +330,7 @@ module.exports = (name, {
                 if (verbose) {
                     console.log(`[${name}] lock changed`, payload)
                 }
-                const lockStateChanged = lockState !== payload.state
+                const lockStateChanged = lockState !== null && lockState !== payload.state
                 lockState = payload.state
                 // Ignore redundant re-published lock states. All dry-switch
                 // features on a Modbus DI module re-publish together whenever any
@@ -360,7 +360,7 @@ module.exports = (name, {
                 if (verbose) {
                     console.log(`[${name}] door changed`, payload)
                 }
-                const doorStateChanged = doorState !== payload.state
+                const doorStateChanged = doorState !== null && doorState !== payload.state
                 doorState = payload.state
                 
                 // Only react to genuine transitions. A re-published "still
