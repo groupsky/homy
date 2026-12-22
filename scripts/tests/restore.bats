@@ -41,7 +41,6 @@ exit 0
 EOF
     chmod +x "$TEST_DIR/docker"
     export PATH="$TEST_DIR:$PATH"
-
 }
 
 teardown() {

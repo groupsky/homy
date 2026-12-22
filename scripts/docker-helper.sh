@@ -103,6 +103,7 @@ get_running_services_count() {
         help=$(dc_run ps --help) || return 1
         if [[ "$help" != *--format* ]]; then
             rows=$(dc_run ps) || return 1
+            # \b: match "Up", "Up 5 seconds" or "Up (healthy)", not a name like "UpgradeDB".
             # grep prints zero and exits 1 when no service is Up.
             grep -cE " Up\b" <<< "$rows" || [ "$?" -eq 1 ]
             return
