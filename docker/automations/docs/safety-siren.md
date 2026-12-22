@@ -171,7 +171,8 @@ reports.
   or that message failed: the bot sends it once more.
 - **Somebody else sends `{"alarm": false}`** (for example the siren's own switch
   in Home Assistant): the bot does not start that sound again. A later repeat
-  of the alert still sounds.
+  of the alert still sounds. Before the bot's own `{"alarm": true}` it is
+  ignored, so it cannot drop a safety sound that is about to start.
 
 A stop, a clear or the mute during the four messages means no sound. A sound
 that the mute drops this way does not count as one of the alert's sounds. The test

@@ -60,7 +60,7 @@ module.exports = (name, config) => {
       }
     },
 
-    start: async ({ mqtt, persistedCache }) => {
+    start: async ({ mqtt, persistedCache, isEnabled }) => {
       let timers = []
       let doorState = persistedCache.doorState
       // lib/siren.js knows the sounds since the start. A sound from before a
@@ -73,6 +73,7 @@ module.exports = (name, config) => {
       const siren = createSiren({
         name,
         mqtt,
+        isEnabled,
         ...alarmDevice,
         onError: (what, error) => log(`failed to publish ${what}:`, error.message)
       })

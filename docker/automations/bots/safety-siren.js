@@ -95,6 +95,7 @@ module.exports = (name, config) => {
       const output = createSiren({
         name,
         mqtt,
+        isEnabled,
         ...siren,
         priority: 1,
         onError: (what, error) => console.error(`[${name}] failed to publish ${what}:`, error.message)

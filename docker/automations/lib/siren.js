@@ -46,6 +46,7 @@ const sirensByTopic = new Map()
  * @param {number} [options.priority]
  * @param {number} [options.settingGapMs] shortest wait after each setting
  * @param {number} [options.settingMaxMs] longest wait for a setting to be reported
+ * @param {function(): boolean} [options.isEnabled] the bot may send
  * @param {function(string, Error)} options.onError a message was not sent
  */
 module.exports = ({
@@ -56,6 +57,7 @@ module.exports = ({
   priority = 0,
   settingGapMs = 1000,
   settingMaxMs = 2000,
+  isEnabled = () => true,
   onError
 }) => {
   if (!sirensByTopic.has(commandTopic)) sirensByTopic.set(commandTopic, new Map())
@@ -71,6 +73,7 @@ module.exports = ({
   //   endAt             when the sound should end; null before the first alarm
   //   confirmed         the siren reported `alarm: true` since the last one was sent
   //   everConfirmed     the same, since play()
+  //   reportedSounded   onSounded was called
   //   stoppedByOther    somebody else sent `alarm: false`
   let current = null
   let stepTimer = null
@@ -127,33 +130,46 @@ module.exports = ({
     }, run.sound.durationSec * 1000 + END_TOLERANCE_MS)
   }
 
+  // A bot that is disabled in the middle of the messages must not go on with
+  // the rest of them when it is enabled again.
+  const dropWhenDisabled = () => {
+    if (isEnabled()) return false
+    finish()
+    return true
+  }
+
   const confirmLater = (run) => {
     clearTimeout(confirmTimer)
-    confirmTimer = setTimeout(async () => {
+    confirmTimer = setTimeout(() => {
       if (run.confirmed || run.stoppedByOther || (run.endAt != null && Date.now() >= run.endAt)) return
-      await send({ alarm: true }, 'alarm')
-      // Maybe the siren starts only now, so it gets the whole time
-      if (run === current && !run.everConfirmed && !run.stoppedByOther) setEnd(run)
+      if (!dropWhenDisabled()) publishAlarm(run, true)
     }, CONFIRM_MS)
   }
 
-  const sendAlarm = async () => {
+  const publishAlarm = async (run, again) => {
+    // Set before the message is sent: a publish may never settle
+    if (!again) confirmLater(run)
+    const sent = await send({ alarm: true }, 'alarm')
+    if (run !== current) return
+    if (sent && !run.reportedSounded) {
+      run.reportedSounded = true
+      run.onSounded?.()
+    }
+    if (run.stoppedByOther) return
+    run.alarmAt = Date.now()
+    // After the second message the siren maybe starts only now, so it gets the
+    // whole time
+    if (run.endAt == null || (again && !run.everConfirmed)) setEnd(run)
+  }
+
+  const sendAlarm = () => {
     const run = current
     // A repeat after an early stop: its time may be over by now
     if (run.alarmSent && (run.stoppedByOther || Date.now() >= run.endAt)) return
     run.alarmSent = true
     run.confirmed = false
-    // Set before the message is sent: a publish may never settle
-    confirmLater(run)
     if (run.endAt == null) endTimer = setTimeout(finish, run.sound.durationSec * 1000 + UNSENT_MAX_MS)
-    const sent = await send({ alarm: true }, 'alarm')
-    if (run !== current) return
-
-    run.alarmAt = Date.now()
-    confirmLater(run)
-    if (run.endAt != null) return
-    setEnd(run)
-    if (sent) run.onSounded?.()
+    publishAlarm(run, false)
   }
 
   const sendSettings = () => {
@@ -164,6 +180,7 @@ module.exports = ({
     const settings = [['volume', volume], ['melody', melody], ['duration', duration]]
 
     const next = () => {
+      if (dropWhenDisabled()) return
       if (settings.length === 0) return sendAlarm()
       const [key, value] = settings.shift()
       send({ [key]: value }, `alarm setting ${key}`)
@@ -196,6 +213,7 @@ module.exports = ({
       endAt: null,
       confirmed: false,
       everConfirmed: false,
+      reportedSounded: false,
       stoppedByOther: false
     }
     sendSettings()
@@ -224,7 +242,10 @@ module.exports = ({
   // This helper sends `alarm: false` only when its sound is over, so one that
   // comes during a sound is from somebody else, for example a person who turns
   // the siren off in Home Assistant. That sound is not started again.
+  // One that comes before the first `alarm: true` is ignored: it is meant for
+  // another sound, and must not drop this one.
   const onCommand = (payload) => {
+    if (payload?.alarm === true) clearTimeout(stopTimer)
     if (!current?.alarmSent || typeof payload?.alarm !== 'boolean') return
     current.stoppedByOther = !payload.alarm
   }

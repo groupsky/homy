@@ -102,6 +102,39 @@ describe('siren', () => {
       expect(siren.isActive()).toBe(false)
     })
 
+    it('sounds the whole time when the first alarm never settles and the siren stops early', async () => {
+      use({ maxSec: 10 })
+      const online = fake.mqtt.publish.getMockImplementation()
+      let hang = true
+      fake.mqtt.publish.mockImplementation((topic, payload) => {
+        if (payload.alarm && hang) { hang = false; return new Promise(() => {}) }
+        return online(topic, payload)
+      })
+      const onSounded = jest.fn()
+      create().play(SOUND, { onSounded })
+      await seconds(120)
+      expect(onSounded).toHaveBeenCalledTimes(1)
+      expect(fake.siren.heard.length).toBeGreaterThanOrEqual(4)
+    })
+
+    it('sends the alarm at most twice to a siren that never reports', async () => {
+      use({ silent: true })
+      create().play(SOUND)
+      await seconds(60)
+      expect(alarms()).toEqual([5, 10])
+    })
+
+    it('does not go on after the bot was disabled for a moment', async () => {
+      let enabled = true
+      create({ isEnabled: () => enabled }).play(SOUND)
+      await seconds(1.5)
+      enabled = false
+      await seconds(3)
+      enabled = true
+      await seconds(60)
+      expect(alarms()).toEqual([])
+    })
+
     it('sets all settings again before the next sound', async () => {
       const siren = create()
       siren.play(SOUND)
@@ -180,6 +213,17 @@ describe('siren', () => {
       await seconds(120)
       expect(payloads().filter((payload) => 'alarm' in payload)).toEqual([])
       expect(siren.isActive()).toBe(false)
+    })
+
+    it('is not sent again when somebody else started a sound', async () => {
+      const siren = create()
+      siren.play(SOUND)
+      await seconds(20)
+      await siren.silence()
+      await seconds(2)
+      fake.haSwitch(true)
+      await seconds(6)
+      expect(fake.siren.state.alarm).toBe(true)
     })
 
     it('is sent once more when the publish failed', async () => {
