@@ -96,21 +96,24 @@ dc_run() {
 # Returns count of running services
 # Works with both v1.x (text parsing) and v2.x (JSON)
 get_running_services_count() {
-    if supports_json_format; then
-        # v2.x or v1.28+ with JSON support
-        require_jq
-        dc_run ps --format json 2>/dev/null | jq -rs '[.[] | select(.State == "running")] | length' || echo "0"
-    else
-        # v1.27.4 and earlier - parse text output
-        # Count lines with "Up" status, excluding header
-        # Use word boundary (\b) to match " Up" followed by non-word char:
-        # - "Up" (simple running, end of line)
-        # - "Up (health: starting)" (with health check)
-        # - "Up 5 seconds" (with uptime)
-        # - "Up       0.0.0.0:..." (with port mappings)
-        # Prevents false positives like "UpgradeDB" in command column
-        dc_run ps 2>/dev/null | grep -cE " Up\b" || echo "0"
+    local rows
+    # Only legacy standalone Compose may lack JSON. A failed ps is never a format probe.
+    if [ "$DOCKER_COMPOSE_CMD" = "docker-compose" ]; then
+        local help
+        help=$(dc_run ps --help) || return 1
+        if [[ "$help" != *--format* ]]; then
+            rows=$(dc_run ps) || return 1
+            # \b: match "Up", "Up 5 seconds" or "Up (healthy)", not a name like "UpgradeDB".
+            # grep prints zero and exits 1 when no service is Up.
+            grep -cE " Up\b" <<< "$rows" || [ "$?" -eq 1 ]
+            return
+        fi
     fi
+
+    require_jq
+    rows=$(dc_run ps --format json) || return 1
+    # Compose 2.18 emits an array, newer versions emit one object per line.
+    jq -rs 'flatten | map(select(.State == "running")) | length' <<< "$rows"
 }
 
 # Get unhealthy service names (version-aware)
@@ -120,7 +123,7 @@ get_unhealthy_services() {
         # v2.x or v1.28+ with JSON support
         require_jq
         dc_run ps --format json 2>/dev/null | \
-            jq -rs '[.[] | select(.Health == "unhealthy")] | .[].Name' 2>/dev/null | \
+            jq -rs 'flatten | [.[] | select(.Health == "unhealthy")] | .[].Name' 2>/dev/null | \
             head -5 || echo ""
     else
         # v1.27.4 and earlier - parse text output
@@ -137,7 +140,7 @@ get_starting_services() {
         # v2.x or v1.28+ with JSON support
         require_jq
         dc_run ps --format json 2>/dev/null | \
-            jq -rs '[.[] | select(.Health == "starting")] | .[].Name' 2>/dev/null | \
+            jq -rs 'flatten | [.[] | select(.Health == "starting")] | .[].Name' 2>/dev/null | \
             head -5 || echo ""
     else
         # v1.27.4 and earlier - parse text output
@@ -405,7 +408,7 @@ validate_image_tag() {
 # Works with both v1.x (text parsing) and v2.x (JSON)
 services_running() {
     local running_count
-    running_count=$(get_running_services_count)
+    running_count=$(get_running_services_count) || return 2
 
     if [ "$running_count" = "0" ]; then
         return 1  # No services running
@@ -1410,7 +1413,10 @@ validate_backup_or_exit() {
 # Works with both docker-compose 1.x and 2.x
 require_services_stopped() {
     local running_count
-    running_count=$(get_running_services_count)
+    if ! running_count=$(get_running_services_count) || ! [[ "$running_count" =~ ^[0-9]+$ ]]; then
+        error "Cannot verify that services are stopped. Refusing to restore."
+        return 1
+    fi
 
     if [ "$running_count" -gt 0 ]; then
         error "Services are still running. Stop them first:"

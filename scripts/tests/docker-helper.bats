@@ -619,3 +619,48 @@ second line"
     run grep -rnE -- '--arg(json)? label\b' "${BATS_TEST_DIRNAME}/.."
     assert_failure
 }
+
+@test "service helpers read both Compose arrays and one object per line" {
+    source_docker_helper "$PROJECT_DIR/docker-helper.sh"
+    local rows='[{"Name":"a","State":"running","Health":"starting"},
+                 {"Name":"b","State":"running","Health":"unhealthy"},
+                 {"Name":"c","State":"exited","Health":""}]'
+    dc_run() { echo "$format"; }
+    for format in "$rows" "$(jq -c '.[]' <<< "$rows")"; do
+        run get_running_services_count
+        assert_success
+        assert_output 2
+        run get_unhealthy_services
+        assert_success
+        assert_output b
+        run get_starting_services
+        assert_success
+        assert_output a
+    done
+}
+
+@test "running service count reads the text table of a compose without --format" {
+    export DOCKER_COMPOSE_CMD=docker-compose
+    source_docker_helper "$PROJECT_DIR/docker-helper.sh"
+    dc_run() {
+        if [ "$*" = "ps --help" ]; then echo "Usage: ps [options]"; return; fi
+        echo "$table"
+        return "$status_ps"
+    }
+    local status_ps=0
+    local table="a   UpgradeDB   Up 5 seconds
+b   run.sh      Exit 0"
+    run get_running_services_count
+    assert_success
+    assert_output 1
+
+    table="b   UpgradeDB   Exit 0"
+    run get_running_services_count
+    assert_success
+    assert_output 0
+
+    status_ps=1
+    run require_services_stopped
+    assert_failure
+    assert_output --partial "Cannot verify that services are stopped"
+}

@@ -31,9 +31,8 @@ if [ "$1" = "compose" ]; then
             exit 0
         fi
     elif [ "$1" = "ps" ]; then
-        # No services running (required for restore)
-        echo "NAME    STATE"
-        exit 0
+        echo "${PS_OUTPUT-[]}"
+        exit "${PS_STATUS-0}"
     elif [ "$1" = "up" ]; then
         exit 0
     fi
@@ -42,14 +41,6 @@ exit 0
 EOF
     chmod +x "$TEST_DIR/docker"
     export PATH="$TEST_DIR:$PATH"
-
-    # Create jq mock (required for restore)
-    cat > "$TEST_DIR/jq" <<'EOF'
-#!/bin/bash
-echo "0"
-exit 0
-EOF
-    chmod +x "$TEST_DIR/jq"
 }
 
 teardown() {
@@ -118,7 +109,7 @@ if [ "$1" = "compose" ] && [ "$2" = "run" ]; then
     echo "Restore failed!" >&2
     exit 1
 elif [ "$1" = "compose" ] && [ "$2" = "ps" ]; then
-    echo "NAME    STATE"
+    echo "[]"
     exit 0
 fi
 exit 0
@@ -131,28 +122,8 @@ EOF
 }
 
 @test "restore.sh: requires services to be stopped" {
-    skip "TODO: restore.sh does not currently check for running services"
     cd "$PROJECT_DIR"
-
-    # Mock shows services running
-    cat > "$TEST_DIR/docker" <<'EOF'
-#!/bin/bash
-if [ "$1" = "compose" ] && [ "$2" = "ps" ]; then
-    if [[ "$*" == *"--format json"* ]]; then
-        echo '{"Name":"test","State":"running","Health":"healthy"}'
-    else
-        echo "NAME    STATE"
-        echo "test    Up"
-    fi
-    exit 0
-fi
-if [ "$1" = "compose" ] && [ "$2" = "run" ]; then
-    exit 0
-fi
-exit 0
-EOF
-    chmod +x "$TEST_DIR/docker"
-
+    export PS_OUTPUT='[{"Name":"test","State":"running"}]'
     run scripts/restore.sh -y test-backup
     assert_failure
     assert_output --partial "Services are still running"
@@ -183,4 +154,22 @@ MOCK
     assert_failure
     assert_output --partial "has no COMPLETE manifest"
     assert_output --partial "Restore failed for backup: 2026_09_08_06_58_54 (the reason is printed above)"
+}
+
+@test "restore.sh: refuses when compose ps fails even with empty JSON results" {
+    cd "$PROJECT_DIR"
+    export PS_STATUS=1
+    run scripts/restore.sh -y test-backup
+    assert_failure
+    assert_output --partial "Cannot verify that services are stopped"
+    refute_output --partial "Restoring from backup"
+}
+
+@test "restore.sh: refuses malformed compose output" {
+    cd "$PROJECT_DIR"
+    export PS_OUTPUT='[{'
+    run scripts/restore.sh -y test-backup
+    assert_failure
+    assert_output --partial "Cannot verify that services are stopped"
+    refute_output --partial "Restoring from backup"
 }
