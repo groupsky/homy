@@ -1460,13 +1460,12 @@ checkout_git_version() {
     log "Checking out version: $version"
     log "WARNING: This will put the repository in detached HEAD state"
 
-    # Non-recursive: submodule.recurse applies to checkout too, and a rollback
-    # that fails here degrades to "continuing with current code" - a rollback
-    # that silently does not roll the code back. See git_no_submodules(), #1406.
+    # Non-recursive: submodule.recurse applies to checkout too, and a broken
+    # submodule must not make a rollback fail. See git_no_submodules(), #1406.
     if ! git_no_submodules checkout "$version" 2>&1 | tee -a "$log_file"; then
         log "WARNING: git checkout failed. Trying with --force..."
         if ! git_no_submodules checkout --force "$version" 2>&1 | tee -a "$log_file"; then
-            log "WARNING: Could not checkout version. Continuing with current code."
+            log "WARNING: Could not checkout version."
             return 1
         fi
     fi
