@@ -15,6 +15,11 @@ its own settings (`per_listener_settings true`):
 | 1884 | required, `passwd` | only what `config/mosquitto/car.acl` gives | yes | the devices: the car app and the wall tablet |
 | 1885 | required, `servers.passwd` | only what `config/mosquitto/servers.acl` gives | yes | the server clients outside docker (#1964) |
 
+In `docker-compose.yml` the broker is on two networks. The services reach it on
+`automation`, which is internal, so Docker publishes no port there.
+`mqtt-ports` is there only for the three published ports, and no other service
+joins it. `.github/scripts/test-mqtt-car-user/networks.sh` checks this.
+
 Port 1883 stays open and anonymous for now. #2018 publishes it on routy's
 `127.0.0.1` only, after the clients outside routy log in on 1884 or 1885.
 

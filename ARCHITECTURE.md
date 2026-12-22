@@ -199,6 +199,7 @@ The system is actively running in production with:
 - Blue-green deployment capability through Docker Compose
 - Environment-specific configuration via Docker secrets
 - Health checks and automatic restart policies
-- Network isolation through Docker networks (automation, ingress, egress)
+- Network isolation through Docker networks (automation, ingress, egress, dmz)
+- The MQTT broker is on `automation` and on `mqtt-ports`, a network of its own that is there only for its published ports
 
 This architecture provides a solid foundation for intelligent home automation while positioning the system for evolution toward more sophisticated event-driven and reactive programming paradigms.
