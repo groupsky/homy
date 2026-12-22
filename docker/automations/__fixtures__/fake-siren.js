@@ -10,7 +10,8 @@ module.exports = (jest, {
   silent = false, // it never reports anything
   maxSec = Infinity, // it stops by itself after this time
   neverStops = false, // it ignores its duration
-  dropAlarms = 0 // the first alarm commands do not reach it
+  dropAlarms = 0, // the first alarm commands do not reach it
+  dropStops = 0 // the first stop commands do not reach it
 } = {}) => {
   const callbacks = {}
   const state = { alarm: false, volume: 'medium', melody: 1 }
@@ -32,13 +33,13 @@ module.exports = (jest, {
     startedAt: Date.now()
   }
 
-  const receive = (payload) => {
+  const receive = (payload, echo = true) => {
     siren.sent.push([Date.now() - siren.startedAt, payload])
-    deliver(commandTopic, payload)
+    if (echo) deliver(commandTopic, payload)
     const [[key, value]] = Object.entries(payload)
     if (key === 'duration') { duration = value; return }
     if (key === 'alarm') {
-      if (value && dropAlarms-- > 0) return
+      if (value ? dropAlarms-- > 0 : dropStops-- > 0) return
       clearTimeout(offTimer)
       if (value) {
         const sound = { melody: state.melody, volume: state.volume, duration }
@@ -57,5 +58,10 @@ module.exports = (jest, {
     subscribe: jest.fn((topic, cb) => { (callbacks[topic] ??= []).push(cb); return Promise.resolve() }),
     publish: jest.fn(async (topic, payload) => { if (topic === commandTopic) receive(payload) })
   }
-  return { mqtt, siren, callbacks, deliver, receive }
+  // The switch that zigbee2mqtt makes for Home Assistant
+  const haSwitch = (alarm) => {
+    deliver(`${commandTopic}/alarm`, alarm)
+    receive({ alarm }, false)
+  }
+  return { mqtt, siren, callbacks, deliver, receive, haSwitch }
 }

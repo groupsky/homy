@@ -84,12 +84,22 @@ describe('siren', () => {
         waiting.push(() => online(topic, payload).then(resolve))
       }))
       create().play(SOUND)
-      await seconds(300)
-      expect(waiting).toHaveLength(4)
+      await seconds(100)
+      expect(waiting).toHaveLength(5) // with the second `alarm: true`
       publish.mockImplementation(online)
       for (const go of waiting) go()
       await seconds(59)
-      expect(fake.siren.log).toEqual([HEARD])
+      expect(fake.siren.log).toEqual([HEARD, HEARD])
+    })
+
+    it('a publish that never settles does not hold back other sounds for ever', async () => {
+      fake.mqtt.publish.mockImplementation(() => new Promise(() => {}))
+      const siren = create()
+      siren.play(SOUND)
+      await seconds(100)
+      expect(siren.isActive()).toBe(true)
+      await seconds(30)
+      expect(siren.isActive()).toBe(false)
     })
 
     it('sets all settings again before the next sound', async () => {
@@ -121,6 +131,25 @@ describe('siren', () => {
       expect(fake.siren.heard).toEqual([HEARD])
     })
 
+    it('a siren that starts only with the second alarm gets the whole time', async () => {
+      use({ dropAlarms: 1 })
+      create().play(SOUND)
+      await seconds(67)
+      expect(fake.siren.log).toEqual([HEARD])
+      expect(fake.siren.state.alarm).toBe(true)
+      await seconds(10)
+      expect(fake.siren.state.alarm).toBe(false)
+    })
+
+    it('a late report about the sound before does not count as its own', async () => {
+      use({ silent: true, dropAlarms: 1 })
+      create().play(SOUND)
+      await seconds(5.1)
+      await fake.deliver(STATE, { alarm: true, melody: 8, volume: 'medium' })
+      await seconds(5)
+      expect(fake.siren.heard).toEqual([HEARD])
+    })
+
     it('stops a siren that goes on too long', async () => {
       use({ neverStops: true })
       create().play(SOUND)
@@ -130,10 +159,13 @@ describe('siren', () => {
       expect(fake.siren.log).toEqual([HEARD, 'stop'])
     })
 
-    it('does not sound again after somebody else turned the siren off', async () => {
+    it.each([
+      ['a set command', () => fake.receive({ alarm: false })],
+      ['its switch in Home Assistant', () => fake.haSwitch(false)]
+    ])('does not sound again after somebody else turned the siren off with %s', async (_, off) => {
       create().play(SOUND)
       await seconds(20)
-      fake.receive({ alarm: false })
+      off()
       await seconds(120)
       expect(fake.siren.heard).toHaveLength(1)
     })
@@ -148,6 +180,28 @@ describe('siren', () => {
       await seconds(120)
       expect(payloads().filter((payload) => 'alarm' in payload)).toEqual([])
       expect(siren.isActive()).toBe(false)
+    })
+
+    it('is sent once more when the publish failed', async () => {
+      const siren = create()
+      siren.play(SOUND)
+      await seconds(20)
+      fake.mqtt.publish.mockRejectedValueOnce(new Error('no'))
+      await siren.silence()
+      await seconds(6)
+      expect(fake.siren.log).toEqual([HEARD, 'stop'])
+    })
+
+    it('is sent once more when the siren still sounds', async () => {
+      use({ dropStops: 1 })
+      const siren = create()
+      siren.play(SOUND)
+      await seconds(20)
+      await siren.silence()
+      await seconds(6)
+      expect(fake.siren.log).toEqual([HEARD, 'stop'])
+      await seconds(60)
+      expect(payloads()).toHaveLength(6)
     })
 
     it('during the settings of a second sound stops the first', async () => {
@@ -211,6 +265,15 @@ describe('siren', () => {
       await seconds(40)
       expect(fake.siren.log.at(-1)).toEqual(HEARD)
       expect(fake.siren.log).toHaveLength(2)
+    })
+
+    it('tells the other bot that its sound was replaced', async () => {
+      const onReplaced = jest.fn()
+      door.play({ ...LOW, durationSec: 60 }, { onReplaced })
+      await seconds(10)
+      expect(onReplaced).not.toHaveBeenCalled()
+      safety.play(SOUND)
+      expect(onReplaced).toHaveBeenCalledTimes(1)
     })
 
     it('silence drops a sound that waits for a safety sound', async () => {
@@ -280,6 +343,30 @@ describe('siren', () => {
       await act()
       await tank(90, 60)
       expect(fake.siren.heard).toEqual([])
+    })
+
+    it('a mute during the settings does not use up a sound of the alert', async () => {
+      await startSafety()
+      await tank(90, 21)
+      await fake.deliver(MUTE_SET, { state: true })
+      await tank(90, 2)
+      await fake.deliver(MUTE_SET, { state: false })
+      await tank(90, 600)
+      expect(fake.siren.heard).toEqual([HEARD, HEARD, HEARD])
+    })
+
+    it('stopping a test at night does not stop an alert that waits for the day', async () => {
+      jest.setSystemTime(Date.parse('2026-10-21T19:59:00Z')) // 22:59 in Sofia
+      await startSafety()
+      await fake.deliver(WALL, { state: false })
+      await tank(90, 200)
+      expect(fake.siren.heard).toEqual([HEARD])
+      await fake.deliver(TEST, {})
+      await seconds(5)
+      await fake.deliver(WALL, { state: true })
+      jest.setSystemTime(Date.parse('2026-10-22T04:00:00Z')) // 07:00
+      await tank(90, 30)
+      expect(fake.siren.heard.filter(({ duration }) => duration === 60)).toHaveLength(2)
     })
 
     it('an alert that clears during the settings means no sound', async () => {

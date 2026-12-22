@@ -81,14 +81,17 @@ module.exports = (name, config) => {
       const soundStep = (index) => {
         const { volume, durationSec } = escalationSteps[index]
         log(`triggering alarm - step ${index + 1}:`, escalationSteps[index])
-        siren.play({ melody, volume, durationSec }, () => {
+        siren.play({ melody, volume, durationSec }, {
           // A step replaces the ones before it, so none of them is due after
           // a restart
-          persistedCache.pendingAlarms.forEach((alarm) => {
+          onSounded: () => persistedCache.pendingAlarms.forEach((alarm) => {
             if (alarm.stepIndex > index) return
             alarm.triggered = true
             if (alarm.stepIndex === index) alarm.soundedAt = Date.now()
-          })
+          }),
+          // The siren now plays a safety sound. A door close must not stop it,
+          // also after a restart.
+          onReplaced: () => persistedCache.pendingAlarms.forEach((alarm) => { alarm.soundedAt = 0 })
         })
       }
 

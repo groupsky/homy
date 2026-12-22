@@ -177,7 +177,7 @@ Commands published to the alarm device topic:
 { alarm: true }      // Trigger alarm (true=ON, false=OFF)
 ```
 
-The siren seems to take only the first key of a command, so each key is its own
+Only the first key of a command seems to reach the siren, so each key is its own
 message (#2100). `lib/siren.js` sends them; see "Commands" in
 `docs/safety-siren.md`.
 
@@ -216,8 +216,9 @@ npm test -- door-alarm.test.js
 - Check device battery level (NAS-AB02B0 requires power for alarm)
 
 **Alarms continue after door closes**
-- This is expected - closing door only cancels pending alarms, not currently sounding alarm
-- Current alarm will stop after its configured `durationSec` expires
+- Closing the door stops this bot's own sound, and sends the stop once more after 5 s when the siren still reports that it sounds
+- A safety alert (`docs/safety-siren.md`) goes on: a door closing never stops it
+- Check the log for `failed to publish alarm stop` (needs `verbose: true`)
 - If alarms keep retriggering, check for sensor false positives or duplicate messages
 
 **Alarms lost after service restart**

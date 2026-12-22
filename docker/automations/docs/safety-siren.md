@@ -111,7 +111,9 @@ doorbell, so people would go to the front door) and 3, 9, 13 and 17.
 
 **Volume and length.** `low` or `medium` only, never `high` (high is for
 danger). 1 to 30 s per sound. The payload has `alarm` last:
-`{"melody": <n>, "volume": "<v>", "duration": <s>, "alarm": true}`.
+`{"melody": <n>, "volume": "<v>", "duration": <s>, "alarm": true}`. Only its
+first key seems to reach the siren, so the gateway needs the same change as the
+bots here (see "Commands").
 
 **Limits and hours.**
 
@@ -137,7 +139,7 @@ danger). 1 to 30 s per sound. The payload has `alarm` last:
 
 ## Commands
 
-The siren seems to take only the first key of a command (#2100). So both bots
+Only the first key of a command seems to reach the siren (#2100). So both bots
 send each sound as four messages to `z2m/house1/floor1-alarm/set`, one key per
 message, with `alarm` last and alone:
 
@@ -162,13 +164,16 @@ reports.
   sends all four messages again, with the time that is left as the duration.
   Not in the last 3 s of a sound.
 - **The siren does not report that it sounds** within 5 s: the bot sends
-  `{"alarm": true}` once more.
+  `{"alarm": true}` once more, and the wanted time counts from there.
 - **The siren has not reported that it stopped** 3 s after the wanted end: the
   bot sends `{"alarm": false}`.
+- **The siren still reports a sound** 5 s after the bot sent `{"alarm": false}`,
+  or that message failed: the bot sends it once more.
 - **Somebody else sends `{"alarm": false}`** (for example the siren's own switch
   in Home Assistant): the bot does not start that sound again. A later repeat
   of the alert still sounds.
 
-A stop, a clear or the mute during the four messages means no sound. The test
+A stop, a clear or the mute during the four messages means no sound. A sound
+that the mute drops this way does not count as one of the alert's sounds. The test
 button does nothing while an alert sounds, because the test is shorter and
 would cut it.
