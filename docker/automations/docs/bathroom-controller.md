@@ -4,7 +4,11 @@ The `bath-lights` bot provides intelligent lighting automation for bathrooms usi
 
 ## Startup
 
-After each start, the controller remembers the first status from each door, lock and wall switch. These reports send no light commands and start no timers. Later changes work as usual. Saved timers resume when the light reports its state.
+After each start, the controller remembers the first status from each door, lock and wall switch. These reports send no light commands and start no timers. Later changes work as usual.
+
+When the light reports that it is on, saved timers continue, and a timer that ran out during the restart turns the light off. If the light is off, or the first lock status is locked, saved timers are dropped.
+
+A light that reports off while the door is locked is turned on, also right after a start.
 
 ## Overview
 

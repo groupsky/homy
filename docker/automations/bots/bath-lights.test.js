@@ -1422,7 +1422,7 @@ describe('bath-lights', () => {
 
             bathLights.start({mqtt})
 
-            // start locked
+            // lock the door
             publish('lock/status', {state: false}) // initial state
             publish('lock/status', {state: true})
             expect(mockPublish).toHaveBeenCalledWith('lights/command', expect.objectContaining({state: true}))
@@ -1928,7 +1928,7 @@ describe('bath-lights', () => {
 
             bathLights.start({mqtt})
 
-            // Start with door already open
+            // Open the door
             publish('door/status', {state: false}) // initial state
             publish('door/status', {state: true})
             expect(mockPublish).toHaveBeenCalledWith('lights/command', expect.objectContaining({state: true}))
@@ -2618,6 +2618,7 @@ describe('bath-lights', () => {
             const mqtt = {subscribe, publish: mockPublish}
 
             bathLights.start({mqtt})
+            publish('switch/status', {state: false}) // initial state
 
             // Simulate rapid-fire message bursts (100 messages in quick succession)
             for (let i = 0; i < 100; i++) {
@@ -2654,6 +2655,7 @@ describe('bath-lights', () => {
             const mqtt = {subscribe, publish: mockPublish}
 
             bathLights.start({mqtt})
+            publish('switch/status', {state: false}) // initial state
 
             // Complex interleaved scenario
             const sequence = [
@@ -2698,6 +2700,7 @@ describe('bath-lights', () => {
             const mqtt = {subscribe, publish: mockPublish}
 
             bathLights.start({mqtt})
+            publish('switch/status', {state: false}) // initial state
 
             // Track expected vs actual state
             let expectedLightState = null
@@ -2774,6 +2777,7 @@ describe('bath-lights', () => {
             
             expect(() => {
                 bathLightsLarge.start({mqtt: {subscribe, publish: mockPublishLarge}})
+                publish('door/status', {state: true}) // initial state
                 publish('door/status', {state: false})
             }).not.toThrow()
 
@@ -2787,6 +2791,7 @@ describe('bath-lights', () => {
             
             expect(() => {
                 bathLightsNegative.start({mqtt: {subscribe, publish: mockPublishNegative}})
+                publish('door/status', {state: true}) // initial state
                 publish('door/status', {state: false})
             }).not.toThrow()
         })
@@ -2803,6 +2808,8 @@ describe('bath-lights', () => {
             const mqtt = {subscribe, publish: mockPublish}
 
             bathLights.start({mqtt})
+            publish('door/status', {state: true}) // initial state
+            publish('switch/status', {state: false}) // initial state
 
             // Create and cancel timers rapidly in various combinations
             for (let i = 0; i < 50; i++) {
@@ -2853,6 +2860,7 @@ describe('bath-lights', () => {
             const mqtt = {subscribe, publish: mockPublish}
 
             bathLights.start({mqtt})
+            publish('switch/status', {state: false}) // initial state
 
             // Create deeply nested state scenarios
             const startTime = Date.now()
@@ -3874,6 +3882,28 @@ describe('bath-lights restart', () => {
         jest.advanceTimersByTime(60 * MIN)
         expect(mock).toHaveBeenCalledTimes(1)
         expect(mock).toHaveBeenCalledWith('lights/command', {state: true, r: 'lck'})
+    })
+
+    test.each([
+        ['before', ['lock/status', 'lights/status']],
+        ['after', ['lights/status', 'lock/status']],
+    ])('a first locked report %s the light status cancels the saved timers', (_, topics) => {
+        const cache = freshCache()
+        cache.deadlines.closed = Date.now() + 2 * MIN
+        const mock = jest.fn()
+        BathLights('bath', config).start({mqtt: {subscribe, publish: mock}, persistedCache: cache})
+        topics.forEach((topic) => publish(topic, {state: true}))
+        expect(cache.deadlines.closed).toBeNull()
+        expect(jest.getTimerCount()).toBe(0)
+
+        // The unlock gives its full time, not the rest of the saved timer
+        jest.advanceTimersByTime(MIN)
+        publish('lock/status', {state: false})
+        jest.advanceTimersByTime(config.timeouts.unlocked - 1)
+        expect(mock).not.toHaveBeenCalled()
+        jest.advanceTimersByTime(1)
+        expect(mock).toHaveBeenCalledTimes(1)
+        expect(mock).toHaveBeenCalledWith('lights/command', {state: false, r: 'unl-tout'})
     })
 
     test('a door open before the first light status drops the saved unlocked timer', () => {
