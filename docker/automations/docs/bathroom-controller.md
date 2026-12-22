@@ -2,6 +2,10 @@
 
 The `bath-lights` bot provides intelligent lighting automation for bathrooms using door sensors, lock sensors, and manual toggle switches.
 
+## Startup
+
+After each start, the controller remembers the first status from each door, lock and wall switch. These reports send no light commands and start no timers. Later changes work as usual. Saved timers resume when the light reports its state.
+
 ## Overview
 
 The bathroom controller manages lights based on occupancy detection and user intent, providing:
