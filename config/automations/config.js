@@ -427,6 +427,7 @@ module.exports = {
         statusTopic: `${featuresPrefix}/open/front_main_door_open/status`
       },
       alarmDevice: {
+        stateTopic: 'z2m/house1/floor1-alarm',
         commandTopic: 'z2m/house1/floor1-alarm/set'
       },
       escalationSteps: [

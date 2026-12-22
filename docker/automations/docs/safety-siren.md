@@ -56,8 +56,9 @@ Grafana alert never sounds the siren.
 - **The alert clears**: the value stays at the limit or below it for 2 min, or
   the readings stop.
 
-The bot sends `{"alarm": false}` only while its own sound plays, so it does
-not cut a front-door sound.
+The bot sends `{"alarm": false}` only for its own sound, so it does not cut a
+front-door sound. The one exception: a stop in the few seconds in which a safety
+sound is replacing a front-door sound stops both.
 
 A stopped alert does not sound again until it has cleared and comes back.
 
@@ -86,10 +87,14 @@ reports at least once an hour.
 ## The front-door bot
 
 `frontDoorAlarm` (`door-alarm`) uses the same siren. On a door close it stops
-the siren only while its own last sound still plays. So a door closing does
-not silence a safety alert, unless both sounds play at the same time. If the
-door bot sounds while a safety alert is active, its sound replaces the safety
-sound until the next repeat.
+the siren only while its own last sound still plays. So a door closing never
+silences a safety alert.
+
+A safety sound goes first. It replaces a door sound at once. A door sound that
+is due while a safety sound plays waits until that sound is over, and is
+dropped when the door closes. In the pause between two safety sounds the door
+bot can sound. After a restart with the door open, only the last step that was
+missed sounds.
 
 ## An outside agent gateway
 
@@ -132,6 +137,38 @@ danger). 1 to 30 s per sound. The payload has `alarm` last:
 
 ## Commands
 
-The bot sends `{"alarm": true, "melody": <n>, "volume": "<v>", "duration": <s>}`
-and `{"alarm": false}` to `z2m/house1/floor1-alarm/set`, as plain JSON without
-`_bot`/`_tz` (#1713).
+The siren seems to take only the first key of a command (#2100). So both bots
+send each sound as four messages to `z2m/house1/floor1-alarm/set`, one key per
+message, with `alarm` last and alone:
+
+1. `{"volume": "<v>"}`
+2. `{"melody": <n>}`
+3. `{"duration": <s>}`
+4. `{"alarm": true}`
+
+They stop it with `{"alarm": false}`. All are plain JSON without `_bot`/`_tz`
+(#1713). The code is `docker/automations/lib/siren.js`. Other senders leave
+their settings on the siren, so the bots send all of them before every sound.
+
+**A sound never waits for an answer.** After volume and melody the bot waits
+1 s when the siren already reports the value, and at most 2 s when it does not.
+After the duration it waits 1 s, because the siren never reports it. So
+`{"alarm": true}` goes out 3 to 5 s after the first message, whatever the siren
+reports.
+
+**While the sound should play:**
+
+- **The siren reports that it stopped early** (it may drop `duration`): the bot
+  sends all four messages again, with the time that is left as the duration.
+  Not in the last 3 s of a sound.
+- **The siren does not report that it sounds** within 5 s: the bot sends
+  `{"alarm": true}` once more.
+- **The siren has not reported that it stopped** 3 s after the wanted end: the
+  bot sends `{"alarm": false}`.
+- **Somebody else sends `{"alarm": false}`** (for example the siren's own switch
+  in Home Assistant): the bot does not start that sound again. A later repeat
+  of the alert still sounds.
+
+A stop, a clear or the mute during the four messages means no sound. The test
+button does nothing while an alert sounds, because the test is shorter and
+would cut it.

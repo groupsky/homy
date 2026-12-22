@@ -151,7 +151,7 @@ Key patterns:
   {
     type: 'door-alarm',
     doorSensor: {statusTopic: 'homy/features/open/front_main_door_open/status'},
-    alarmDevice: {commandTopic: 'z2m/house1/floor1-alarm/set'},
+    alarmDevice: {stateTopic: 'z2m/house1/floor1-alarm', commandTopic: 'z2m/house1/floor1-alarm/set'},
     escalationSteps: [
       { delayMs: 60000, durationSec: 10, volume: 'low' },
       { delayMs: 120000, durationSec: 20, volume: 'medium' },
@@ -161,7 +161,7 @@ Key patterns:
     verbose: false
   }
   ```
-- **Shared siren**: on a door close it stops the siren only while its own last sound still plays, so it does not silence a `safety-siren` alert (#1770)
+- **Shared siren**: on a door close it stops the siren only while its own last sound still plays, so it does not silence a `safety-siren` alert (#1770). Both bots sound the siren through `lib/siren.js`: one key per message, `alarm` last and alone, and a safety sound goes first (#2100)
 
 #### `safety-siren` - Life-safety alerts on the hall siren
 - **Purpose**: Sounds the hall siren when a safety value stays above its limit for the confirm time with fresh readings; never for missing, stale or bad data. Rows can be day-only

@@ -47,6 +47,10 @@ The door alarm bot monitors a door sensor and triggers escalating alarms on a Zi
   - Example: `'z2m/house1/floor1-alarm/set'`
   - See Zigbee2MQTT device documentation for supported commands
 
+- **`alarmDevice.stateTopic`** (string, optional): MQTT topic of the siren's state
+  - Example: `'z2m/house1/floor1-alarm'`
+  - With it the bot sounds again when the siren stops early. Without it every sound starts 5 s after its first message
+
 - **`escalationSteps`** (array): Array of escalation step objects
   - Each step defines when and how to trigger the alarm
   - Steps are executed cumulatively (all alarms fire at their respective delays)
@@ -81,7 +85,7 @@ The door alarm bot monitors a door sensor and triggers escalating alarms on a Zi
 
 1. **Door Closed**: No alarms, all timers cleared
 2. **Door Opens**: Schedules all escalation alarms
-3. **Alarm Triggers**: Each alarm fires at its configured delay with specified volume and duration
+3. **Alarm Triggers**: At each configured delay the bot sends the settings, and 3 to 5 s later the alarm. If a safety alert sounds then, the step waits until it is over
 4. **Door Closes**: Immediately cancels all pending alarms. It stops the siren (`{alarm: false}`) only while this bot's own last sound still plays
 
 ### Escalation Example
@@ -98,7 +102,7 @@ Using the default configuration:
 
 - **Rapid open/close cycles**: Timers reset on each door state change
 - **Duplicate messages**: Duplicate door state messages are ignored to prevent multiple timer sets, even when same message is received multiple times
-- **Service restart with door open**: Restoration is deferred until the first live sensor reading confirms the door is still open (see State Persistence below). Only then are timers restored / expired alarms triggered. This prevents a stale or false persisted "open" from sounding the siren on startup.
+- **Service restart with door open**: Restoration is deferred until the first live sensor reading confirms the door is still open (see State Persistence below). Only then are timers restored and the last expired step sounds. This prevents a stale or false persisted "open" from sounding the siren on startup.
 - **Initial state handling**: First message initializes the door state correctly, whether door starts open or closed
 - **Message republishing**: Sensors that republish the same state multiple times are handled correctly through duplicate detection
 - **Door already open on startup**: Starts monitoring from first state message received
@@ -121,7 +125,7 @@ sensor reading** to avoid acting on a stale/false persisted state:
   immediately on subscribe).
 - If the live reading confirms the door is **still open**:
   - Alarms that haven't triggered yet are restored with remaining time
-  - Alarms that should have triggered during downtime fire immediately
+  - When steps should have triggered during downtime, the last of them sounds immediately
   - Already-triggered alarms are not repeated
 - If the live reading reports the door is **closed**, the stale "open" state is
   discarded and no alarm sounds.
@@ -152,7 +156,7 @@ This guard prevents a glitch or a stuck sensor that set the persisted state to
 ### Output Topics
 
 - `{alarmDevice.commandTopic}` - Alarm device commands
-  - Payload format: `{ alarm: boolean, volume: string, duration: number, melody: number }`
+  - One key per message: `{ volume: string }`, `{ melody: number }`, `{ duration: number }`, then `{ alarm: true }` alone; `{ alarm: false }` stops it
   - Example: `z2m/house1/floor1-alarm/set`
 
 ## Device Compatibility
@@ -167,13 +171,15 @@ This guard prevents a glitch or a stuck sensor that set the persisted state to
 Commands published to the alarm device topic:
 
 ```javascript
-{
-  alarm: true,         // Trigger alarm (true=ON, false=OFF)
-  volume: 'low',       // Volume level
-  duration: 10,        // Duration in seconds
-  melody: 10           // Melody number
-}
+{ volume: 'low' }    // Volume level
+{ melody: 10 }       // Melody number
+{ duration: 10 }     // Duration in seconds
+{ alarm: true }      // Trigger alarm (true=ON, false=OFF)
 ```
+
+The siren seems to take only the first key of a command, so each key is its own
+message (#2100). `lib/siren.js` sends them; see "Commands" in
+`docs/safety-siren.md`.
 
 ## Testing
 
@@ -261,7 +267,7 @@ Monitor bot health through:
 {
   type: 'door-alarm',
   doorSensor: { statusTopic: 'homy/features/open/front_main_door_open/status' },
-  alarmDevice: { commandTopic: 'z2m/house1/floor1-alarm/set' },
+  alarmDevice: { stateTopic: 'z2m/house1/floor1-alarm', commandTopic: 'z2m/house1/floor1-alarm/set' },
   escalationSteps: [
     { delayMs: 300000, durationSec: 5, volume: 'low' },    // 5 min: 5s low
     { delayMs: 600000, durationSec: 10, volume: 'medium' }, // 10 min: 10s medium
@@ -277,7 +283,7 @@ Monitor bot health through:
 {
   type: 'door-alarm',
   doorSensor: { statusTopic: 'homy/features/open/back_door_open/status' },
-  alarmDevice: { commandTopic: 'z2m/house1/floor1-alarm/set' },
+  alarmDevice: { stateTopic: 'z2m/house1/floor1-alarm', commandTopic: 'z2m/house1/floor1-alarm/set' },
   escalationSteps: [
     { delayMs: 30000, durationSec: 15, volume: 'medium' },  // 30s: 15s medium
     { delayMs: 60000, durationSec: 30, volume: 'high' },    // 1 min: 30s high
@@ -294,7 +300,7 @@ Monitor bot health through:
 {
   type: 'door-alarm',
   doorSensor: { statusTopic: 'homy/features/open/garage_door_open/status' },
-  alarmDevice: { commandTopic: 'z2m/house1/floor1-alarm/set' },
+  alarmDevice: { stateTopic: 'z2m/house1/floor1-alarm', commandTopic: 'z2m/house1/floor1-alarm/set' },
   escalationSteps: [
     { delayMs: 120000, durationSec: 30, volume: 'high' }    // 2 min: 30s high
   ],
