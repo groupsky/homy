@@ -205,7 +205,12 @@ log "Database restoration complete"
 # Reset code to previous commit if we know the version
 if [ "$PREV_VERSION" != "latest" ]; then
     log "Resetting code to previous version..."
-    checkout_git_version "$PREV_VERSION" "$ROLLBACK_LOG"
+    if ! checkout_git_version "$PREV_VERSION" "$ROLLBACK_LOG"; then
+        error "Could not check out $PREV_VERSION; the databases are already restored"
+        notify "CRITICAL: Rollback to $BACKUP_NAME FAILED - databases restored, but the code checkout failed. Starting the existing containers again."
+        # The EXIT trap starts the existing containers
+        exit 1
+    fi
 fi
 
 # Pull previous version images

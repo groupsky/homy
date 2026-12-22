@@ -55,7 +55,7 @@ cd scripts/tests
 - `health-gate.bats` - the health gate: start periods, 30 s rule, one-shot skip, cannot-check
 - `restore-snapshot.bats` - the manual data restore from a deploy snapshot, on a scratch directory
 - `volman.bats` - volman's COMPLETE marker (`seal`) and restore refusal
-- `rollback.bats` - rollback.sh requires an explicit backup and does not recreate on failure
+- `rollback.bats` - rollback.sh requires an explicit backup and a known commit, starts exactly that version, and does not recreate on failure
 - `compose-real.sh` - not bats: runs the deploy's override and `up` against a real docker compose 2.18.1 on a throwaway project (CI job `compose-real`; needs docker and network)
 - `test_helper.bash` - Common test utilities and mocks
 - `mock_stack.bash` - A fake `docker` (compose, inspect, image inspect) and `zfs` backed by files

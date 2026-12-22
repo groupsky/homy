@@ -132,7 +132,7 @@ The backup name is **required**. `.pre-upgrade-backup` can be weeks older than t
 ./scripts/rollback.sh -y 2026_01_17_14_30_00 # ...without confirmation
 ```
 
-If the restore fails, it `start`s the existing (stopped) containers again rather than recreating them; the previous version is started with `up -d --no-build --pull never`, and the deploy override (whose pins point at the version being rolled back from) is deleted.
+The target version must be `latest` or a commit that exists in the local repository; otherwise it stops with an error before it stops any service. If the restore or the code checkout fails, it `start`s the existing (stopped) containers again rather than recreating them (after a failed checkout the databases are already the restored ones); the previous version is started with `up -d --no-build --pull never`, and the deploy override (whose pins point at the version being rolled back from) is deleted.
 
 ### backup.sh
 

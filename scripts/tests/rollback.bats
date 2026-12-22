@@ -82,3 +82,13 @@ teardown() {
     run grep -E "compose (stop|run)" "$MOCK_DIR/calls.log"
     assert_failure
 }
+
+@test "rollback.sh: a failed checkout is reported and starts the existing containers again" {
+    touch .git/index.lock
+    run scripts/rollback.sh -y 2024_01_27_120000
+    assert_failure
+    assert_output --partial "the databases are already restored"
+    run cat "$MOCK_DIR/calls.log"
+    assert_output --partial "compose start"
+    refute_output --partial "compose up"
+}
