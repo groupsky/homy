@@ -50,9 +50,10 @@ is "$(jq -r '[.services | to_entries[] | select(.value.networks // {} | has("mqt
   "$WORK/rendered.json")" "broker" "b: only the broker is on mqtt-ports"
 # The host's own networks and routes are not part of this: check-subnets.sh
 # looks at them before a deploy.
-is "$(jq '{compose: ., networks: [], routes: ""}' "$WORK/rendered.json" |
-  node "$ROOT/scripts/check-subnets/index.mjs" | jq -r '.conflicts | join("; ")')" \
-  "" "c: the pinned subnets do not overlap"
+# Assigned first, so the script stops when the tool fails.
+conflicts=$(jq '{compose: ., networks: [], routes: ""}' "$WORK/rendered.json" |
+  node "$ROOT/scripts/check-subnets/index.mjs" | jq -er '.conflicts | join("; ")')
+is "$conflicts" "" "c: the pinned subnets do not overlap"
 
 docker build --quiet -t "$IMAGE" "$ROOT/docker/mosquitto" >/dev/null
 passwd() { docker run --rm -v "$WORK/secrets:/out" --entrypoint mosquitto_passwd "$IMAGE" "$@"; }
@@ -64,18 +65,19 @@ jq --arg image "$IMAGE" --arg conf "$ROOT/config/mosquitto" --arg secrets "$WORK
   .services.broker as $b
   | ($b.networks | keys) as $nets
   | {
+      image: $image,
+      volumes: [
+        "\($conf)/broker.conf:/mosquitto/config/mosquitto.conf:ro",
+        "\($conf)/car.acl:/mosquitto/config/car.acl:ro",
+        "\($conf)/servers.acl:/mosquitto/config/servers.acl:ro",
+        "\($secrets):/mosquitto/secrets:ro"
+      ]
+    } as $mosquitto
+  | {
       services: {
-        broker: {
-          image: $image,
-          networks: $nets,
-          ports: [$b.ports[] | del(.published)],
-          volumes: [
-            "\($conf)/broker.conf:/mosquitto/config/mosquitto.conf:ro",
-            "\($conf)/car.acl:/mosquitto/config/car.acl:ro",
-            "\($conf)/servers.acl:/mosquitto/config/servers.acl:ro",
-            "\($secrets):/mosquitto/secrets:ro"
-          ]
-        },
+        broker: ($mosquitto + {networks: $nets, ports: [$b.ports[] | del(.published)]}),
+        # A second broker, on dmz: shows that the test from on-dmz works.
+        "dmz-control": ($mosquitto + {networks: ["dmz"]}),
         "on-automation": probe("automation"),
         "on-dmz": probe("dmz")
       },
@@ -106,8 +108,9 @@ published 1883 -t test/x -m x
 published 1884 -u ioniq -P test-password -t ioniq/status -m x
 published 1885 -u fleet-checker -P test-password -t fleet/host-a/alert -m x
 
-# e, f. The same connection test from both networks, by name and by each of
-# the broker's addresses, so f cannot pass because the test itself is broken.
+# e, f. The same connection test from both networks. From dmz it goes to the
+# broker's name and each of its addresses, and first to a broker that is on
+# dmz, so f cannot pass because the test itself is broken.
 connects() { dc exec -T "$1" nc -z -w 3 "$2" "$3" >/dev/null 2>&1; }
 BROKER_ID=$(dc ps -q broker)
 ADDRESSES=$(docker inspect "$BROKER_ID" | jq -r '.[0].NetworkSettings.Networks[].IPAddress')
@@ -118,6 +121,13 @@ for port in 1883 1884 1885; do
   else
     bad "e: a container on automation does not connect to broker:$port"
   fi
+  # Tried again for a while: this broker may still be starting.
+  control=
+  for _ in $(seq 10); do
+    if connects on-dmz dmz-control "$port"; then control=1; break; fi
+    sleep 1
+  done
+  [ "$control" = 1 ] || { bad "f: the test from dmz does not work on port $port"; continue; }
   reached=
   for host in broker $ADDRESSES; do
     if connects on-dmz "$host" "$port"; then reached="$reached $host"; fi

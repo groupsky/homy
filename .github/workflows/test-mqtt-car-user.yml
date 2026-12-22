@@ -15,6 +15,9 @@ on:
       - 'docker-compose.yml'
       - 'example.env'
       - '.github/scripts/test-mqtt-car-user/**'
+      # networks.sh uses the subnet check
+      - 'scripts/check-subnets/**'
+      - 'scripts/lib/**'
       - '.github/workflows/test-mqtt-car-user.yml'
   pull_request:
     paths:
@@ -23,6 +26,9 @@ on:
       - 'docker-compose.yml'
       - 'example.env'
       - '.github/scripts/test-mqtt-car-user/**'
+      # networks.sh uses the subnet check
+      - 'scripts/check-subnets/**'
+      - 'scripts/lib/**'
       - '.github/workflows/test-mqtt-car-user.yml'
   workflow_dispatch:
 
