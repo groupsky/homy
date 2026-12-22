@@ -1431,14 +1431,14 @@ determine_previous_version() {
     prev_version=$(get_previous_version)
 
     if [ -z "$prev_version" ]; then
-        log "No saved previous version, calculating from git history..."
+        log "No saved previous version, calculating from git history..." >&2
         if [ "$current_version" != "unknown" ] && [ ${#current_version} -ge 7 ]; then
-            prev_version=$(git rev-parse "$current_version^" 2>/dev/null || echo "latest")
+            prev_version=$(git rev-parse --verify --end-of-options "$current_version^" 2>/dev/null || echo "latest")
         else
             prev_version="latest"
         fi
     else
-        log "Using saved previous version"
+        log "Using saved previous version" >&2
     fi
 
     echo "$prev_version"
