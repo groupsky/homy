@@ -714,7 +714,9 @@ module.exports = (name, {
         return { decision: true, reason: 'emergency_heating_top_cold' }
       }
 
-      if (temperatureBottom !== null && temperatureBottom < emergencyMin) {
+      // A plan run near the limit must still stop at its own target.
+      const bottomRun = currentState.lastDecisionReason === 'emergency_heating_bottom_cold' && heaterOn()
+      if (temperatureBottom !== null && temperatureBottom < emergencyMin + (bottomRun ? hysteresis : 0)) {
         planRun = false
         return { decision: true, reason: 'emergency_heating_bottom_cold' }
       }
@@ -753,8 +755,9 @@ module.exports = (name, {
       if (temperatureTop !== null && solarTemperature !== null) {
         const solarAdvantage = solarTemperature - temperatureTop
 
-        // Solar heating is very effective
-        if (solarAdvantage >= solarAdvantageMin && solarCirculation) {
+        // Only extend solar priority if solar was the reason for stopping.
+        const solarHold = currentState.lastDecisionReason === 'solar_priority_available'
+        if (solarCirculation && solarAdvantage >= solarAdvantageMin - (solarHold ? hysteresis : 0)) {
           return { decision: false, reason: 'solar_priority_available' }
         }
 

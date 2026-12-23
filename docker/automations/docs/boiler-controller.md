@@ -125,6 +125,7 @@ phase A, the element's phase, has no room for it (see [Load stagger](#load-stagg
 4. `top >= maxSafe` → OFF, `safety_shutoff_overheated`
 5. `top >= automaticTopStop` → OFF, `top_at_limit`: no automatic rule heats the top to 60 °C, so a boost
    that ended with a hot top does not go on (#1976)
+   A cold-bottom run continues until the bottom reaches `emergencyMin + hysteresis` (33 °C).
 6. `top < emergencyMin` → ON, `emergency_heating_top_cold`
 7. `bottom < emergencyMin` → ON, `emergency_heating_bottom_cold`
 8. In the night tariff hold **and** `top >= nightTariff.floor` (plus `hysteresis` while the element is on):
@@ -132,6 +133,8 @@ phase A, the element's phase, has no room for it (see [Load stagger](#load-stagg
    `night_tariff_hold`
 9. `top < comfortMin` → ON, `comfort_heating_insufficient`
 10. `collector - top >= solarAdvantageMin` **and** the pump is circulating → OFF, `solar_priority_available`
+    While the pump runs, solar keeps priority until the difference falls below
+    `solarAdvantageMin - hysteresis` (2 K). Both top limits still apply first.
 11. `collector - top <= solarDisadvantageMax` → ON, `solar_insufficient_boost_needed`
 12. A draw was seen and the top is under the target in force → ON, `draw_heating`
 13. In a plan window (`plan_night`: from the end of the hold to the end of the night zone;
