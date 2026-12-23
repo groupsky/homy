@@ -257,10 +257,22 @@ describe('siren', () => {
       const safety = create({ name: 'safety', priority: 1 })
       door.play({ melody: 8, volume: 'low', durationSec: 10 })
       await seconds(2.01)
-      // The last settings of the other bot may come back only now
       safety.play(SOUND)
       await seconds(20)
       expect(payloads()).toEqual([{ volume: 'low' }, { melody: 8 }, { duration: 10 }, ...SEQUENCE])
+      await door.silence()
+      await safety.silence()
+    })
+
+    it("the other bot's setting that comes back after the own one was sent leads to no repeat", async () => {
+      use({ echoMs: 50 })
+      const door = create({ name: 'door' })
+      const safety = create({ name: 'safety', priority: 1 })
+      door.play({ melody: 8, volume: 'low', durationSec: 10 })
+      await seconds(0.01)
+      safety.play(SOUND)
+      await seconds(20)
+      expect(payloads()).toEqual([{ volume: 'low' }, ...SEQUENCE])
       await door.silence()
       await safety.silence()
     })
