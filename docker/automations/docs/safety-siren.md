@@ -45,8 +45,9 @@ Grafana alert never sounds the siren.
 
 - **A hall wall button**: `corridor1_kitchen_left` or `corridor1_kitchen_right`.
   It works only while a siren alert sounds or in the pause after a sound,
-  until the next sound is due, and during the test. Not in the 3 s before the
-  first sound of an alert, and not while the mute is on.
+  until the next sound is due, and during the test. Not before the
+  siren has reported the first sound of an alert (or 5 s after it, when the siren
+  reports nothing), and not while the mute is on.
   At other times the bot ignores the buttons, so they keep working for
   the lights. A light press at night or during the mute never stops an alert
   that waits quietly. A press always toggles that button's light too: no bot
@@ -61,7 +62,10 @@ The bot sends `{"alarm": false}` only for its own sound, so it does not cut a
 front-door sound. The one exception: a stop in the few seconds in which a safety
 sound is replacing a front-door sound stops both.
 
-A stopped alert does not sound again until it has cleared and comes back.
+A stopped alert does not sound again until it has cleared and comes back. This
+is not kept over a restart of the service: a tank that is still too hot is
+confirmed again after 2 min and sounds. The stop buttons also stop a sound that
+still plays from before a restart.
 
 ## Maintenance mute
 
@@ -159,7 +163,8 @@ their settings on the siren, so the bots send all of them before every sound.
 reports.
 
 **The hours are checked again right before the first `{"alarm": true}`.** When
-the day ends during the settings, the alert waits for the morning.
+the day ends during the settings, the alert waits for the morning. The newest
+reading is checked again too: it must be fresh and above the limit.
 
 **While the sound should play:**
 

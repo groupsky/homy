@@ -212,7 +212,7 @@ describe('siren', () => {
     ])('an old report with the same melody does not count as its own (last_seen as %s)', async (_, format) => {
       use({ silent: true, dropAlarms: 1 })
       create().play(SOUND)
-      const old = format(Date.now() - 60000)
+      const old = format(Date.now() + 2500) // 0.5 s before the alarm
       await seconds(3.1)
       await fake.deliver(STATE, { alarm: true, melody: 6, volume: 'high', last_seen: old })
       await seconds(7)
@@ -227,6 +227,31 @@ describe('siren', () => {
       await fake.deliver(STATE, { alarm: true, melody: 6, last_seen: new Date(Date.now()).toISOString().replace(/\.\d+/, '') })
       await seconds(20)
       expect(alarms()).toEqual([3])
+    })
+
+    it('an old report that it is off does not cancel the stop at the end', async () => {
+      use({ neverStops: true })
+      create().play(SOUND)
+      const old = Date.now() - 60000
+      await seconds(20)
+      await fake.deliver(STATE, { alarm: false, last_seen: old })
+      await seconds(60)
+      expect(fake.siren.log).toEqual([HEARD, 'stop'])
+    })
+
+    it('says that it is heard when the siren reports it, or with the second alarm', async () => {
+      const onHeard = jest.fn()
+      create().play(SOUND, { onHeard })
+      await seconds(3.2)
+      expect(onHeard).not.toHaveBeenCalled()
+      await seconds(0.2)
+      expect(onHeard).toHaveBeenCalledTimes(1)
+      use({ silent: true })
+      create().play(SOUND, { onHeard })
+      await seconds(7.9)
+      expect(onHeard).toHaveBeenCalledTimes(1)
+      await seconds(50)
+      expect(onHeard).toHaveBeenCalledTimes(2)
     })
 
     it('stops a siren that goes on too long', async () => {
@@ -398,6 +423,18 @@ describe('siren', () => {
       expect(safety.isActive()).toBe(false)
     })
 
+    it('a sound that ended during a restart is stopped once', async () => {
+      const onSoundUntil = jest.fn()
+      use({ neverStops: true })
+      fake.receive({ alarm: true })
+      safety = create({ name: 'safety', priority: 1, onSoundUntil })
+      safety.resume(Date.now() - 1000)
+      await seconds(10)
+      expect(fake.siren.log.at(-1)).toBe('stop')
+      expect(onSoundUntil).toHaveBeenLastCalledWith(null)
+      expect(safety.isActive()).toBe(false)
+    })
+
     it('silence drops a sound that waits for a safety sound', async () => {
       safety.play(SOUND)
       door.play(LOW)
@@ -471,6 +508,25 @@ describe('siren', () => {
       await tank(90, 21)
       expect(payloads()).toEqual(SEQUENCE.slice(0, 2))
       await pressWall()
+      await tank(90, 600)
+      expect(fake.siren.heard).toEqual([HEARD, HEARD, HEARD])
+    })
+
+    it('a light press before the siren sounds does not cancel the second try', async () => {
+      use({ dropAlarms: 1 })
+      await startSafety()
+      await tank(90, 25)
+      expect(alarms()).toHaveLength(1)
+      await pressWall()
+      await tank(90, 600)
+      expect(fake.siren.heard).toEqual([HEARD, HEARD, HEARD])
+    })
+
+    it('a value that falls during the settings means no sound, until it is high again', async () => {
+      await startSafety()
+      await tank(90, 21)
+      await tank(80, 10)
+      expect(alarms()).toEqual([])
       await tank(90, 600)
       expect(fake.siren.heard).toEqual([HEARD, HEARD, HEARD])
     })

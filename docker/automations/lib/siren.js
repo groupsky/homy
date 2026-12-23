@@ -78,6 +78,7 @@ module.exports = ({
   //   confirmed         the siren reported `alarm: true` since the last one was sent
   //   everConfirmed     the same, since play()
   //   reportedSounded   onSounded was called
+  //   reportedHeard     onHeard was called
   //   stoppedByOther    somebody else sent `alarm: false`
   let current = null
   let stepTimer = null
@@ -140,6 +141,7 @@ module.exports = ({
     endTimer = setTimeout(() => {
       const quiet = run.confirmed && reportedAlarm === false
       finish()
+      onSoundUntil?.(null)
       if (!quiet) sendStop()
     }, endAt - Date.now() + END_TOLERANCE_MS)
   }
@@ -160,9 +162,16 @@ module.exports = ({
     }, CONFIRM_MS)
   }
 
+  const heard = (run) => {
+    if (run.reportedHeard) return
+    run.reportedHeard = true
+    run.callbacks.onHeard?.()
+  }
+
   const publishAlarm = async (run, again) => {
-    // Checked here and not only in play(): the settings took some seconds
-    if (!run.reportedSounded && run.callbacks.isAllowed?.() === false) return drop()
+    // Checked here and not only in play(): the settings took some seconds. Not
+    // when the first message still waits for the broker: it will sound anyway.
+    if ((!again || run.failed) && !run.reportedSounded && run.callbacks.isAllowed?.() === false) return drop()
     // Set before the message is sent: a publish may never settle
     run.commandAt = Date.now()
     if (!again) confirmLater(run)
@@ -180,6 +189,8 @@ module.exports = ({
     // whole time
     if (run.endAt == null || (again && !run.everConfirmed)) setEnd(run)
     if (sent) onSoundUntil?.(run.endAt)
+    // Maybe the siren never reports, so it counts as heard now
+    if (sent && again) heard(run)
   }
 
   const sendAlarm = () => {
@@ -221,6 +232,7 @@ module.exports = ({
     confirmed: false,
     everConfirmed: false,
     reportedSounded: false,
+    reportedHeard: false,
     stoppedByOther: false
   })
 
@@ -240,14 +252,16 @@ module.exports = ({
 
   const onState = (payload) => {
     if (payload == null || typeof payload !== 'object') return
-    if (payload.alarm !== undefined) reportedAlarm = payload.alarm
     // An old state that comes late or again says nothing about this command
     const lastSeen = typeof payload.last_seen === 'number' ? payload.last_seen : Date.parse(payload.last_seen)
-    if (current?.alarmSent && lastSeen + LAST_SEEN_STEP_MS <= current.commandAt) return
+    const lastSeenEnd = lastSeen % LAST_SEEN_STEP_MS === 0 ? lastSeen + LAST_SEEN_STEP_MS : lastSeen
+    if (current?.alarmSent && lastSeenEnd < current.commandAt) return
+    if (payload.alarm !== undefined) reportedAlarm = payload.alarm
     // With another melody it may be a late report about the sound before
     if (payload.alarm === true && current?.alarmSent && (payload.melody ?? current.sound.melody) === current.sound.melody) {
       current.confirmed = true
       current.everConfirmed = true
+      heard(current)
     }
     if (payload.alarm !== false || current?.alarmAt == null) return
     const now = Date.now()
@@ -284,6 +298,8 @@ module.exports = ({
      * @param {{melody: number, volume: string, durationSec: number}} sound
      * @param {object} [callbacks]
      * @param {function()} [callbacks.onSounded] called once when `alarm: true` was sent
+     * @param {function()} [callbacks.onHeard] called once when the siren reported
+     *   that it sounds, or got a second `alarm: true` because it did not
      * @param {function()} [callbacks.onNotSounded] the siren got no `alarm: true`:
      *   it could not be sent, or was not allowed any more
      * @param {function(): boolean} [callbacks.isAllowed] asked again right before
@@ -299,7 +315,13 @@ module.exports = ({
      * @param {?number} endAt the last value of onSoundUntil
      */
     resume: (endAt) => {
-      if (!(endAt > Date.now())) return
+      if (endAt == null) return
+      if (endAt <= Date.now()) {
+        // It ended during the restart, and nobody checked that the siren stopped
+        onSoundUntil?.(null)
+        if (!others().some((other) => other.isActive())) sendStop()
+        return
+      }
       finish()
       for (const other of others()) other.giveWay()
       current = {

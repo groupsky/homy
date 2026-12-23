@@ -170,13 +170,14 @@ module.exports = (name, config) => {
         e.starting = true
         log(`${alert.label || alert.name}: sounding (${e.times}/${alert.times ?? 1})`)
         sound(alert, {
-          // The day may end while the settings are sent
-          isAllowed: () => !alert.dayOnly || isDay(Date.now()),
+          // The day may end, or the value fall, while the settings are sent
+          isAllowed: () => (!alert.dayOnly || isDay(Date.now())) && w.belowSince == null &&
+            Date.now() - w.lastReadingAt <= alert.maxAgeMs,
           onSounded: () => {
             e.starting = false
-            e.heard = true
             e.nextAt = Date.now() + waitMs
           },
+          onHeard: () => { e.heard = true },
           onNotSounded: () => takeBack(e)
         })
       }
