@@ -1,61 +1,120 @@
 # homy
-Home actuation, monitoring and automation
 
-## Installation
+The home automation of one real house: lights, heating, hot water, irrigation,
+solar power, energy meters and an electric car. It is a set of Docker services
+around an MQTT broker, with Home Assistant, Grafana, InfluxDB, Modbus and
+Zigbee devices, and automations written in JavaScript.
 
-* Clone the repo
+**This is my own home setup. Read it, copy it, ask, but there is no support.**
+The configuration describes my house and my devices, so it does not run
+unchanged in another one.
+
+Good places to start reading:
+
+* [ARCHITECTURE.md](ARCHITECTURE.md): how the parts work together
+* [docker/automations](docker/automations/): the automation engine and its bots
+* [config/automations/config.js](config/automations/config.js): what the bots do in this house
+* [docs/CLAUDE.md](docs/CLAUDE.md): the list of all other documents
+
+## First steps
+
+You need git and Docker with the Compose plugin.
+
+1. Clone the repo with its submodules (one is a Home Assistant component that
+   the `ha` service uses):
+
+   ```bash
+   git clone --recurse-submodules https://github.com/groupsky/homy
+   cd homy
+   ```
+
+2. Copy the example settings. Without `.env` Compose stops with "required
+   variable ... is missing a value":
+
+   ```bash
+   cp example.env .env
+   ```
+
+3. Check that Compose can read everything. This starts nothing. No error means
+   that it is fine; a warning that `version` is obsolete is harmless:
+
+   ```bash
+   docker compose config --quiet
+   ```
+
+   To see the names of all services:
+
+   ```bash
+   docker compose config --services
+   ```
+
+### Before you start a service
+
+The example files are enough for the check above, not for a running house:
+
+* **Settings:** read the comments in `.env`. Some data folders must exist, with
+  the right owner, before the first start.
+* **Secrets:** the files in `secrets/` hold public example values. Copy the
+  folder to a place outside the repo, put your own values there and set
+  `SECRETS_PATH` in `.env` to its full path. Never commit real secrets.
+* **Devices:** the files in `config/` name my devices and serial ports. Change
+  them to yours. Services that read a device do not work without it.
+
+Then start one service at a time and read its log, for example the MQTT broker:
 
 ```bash
-git clone https://github.com/groupsky/homy
-cd homy
+docker compose up -d broker
+docker compose logs -f broker
 ```
 
-* Initialize the OPNVPN configuration files and certificates
+`docker compose up -d` without a name starts everything.
+
+### Where things are
+
+* MQTT: port 1883 without a login, ports 1884 and 1885 with a login
+  ([docs/mqtt-car-user.md](docs/mqtt-car-user.md)).
+* Home Assistant and Grafana: `http://ha.<DOMAIN>` and
+  `http://grafana.<DOMAIN>`, with `DOMAIN` from `.env`. They have no published
+  port. The `ingress` service answers for them on `INGRESS_ADDRESS`, which you
+  reach from the Docker host or through the VPN. Your DNS or hosts file must
+  point the names to that address.
+* WireGuard VPN: UDP port 51820 (`VPN_PUBLIC_PORT`).
+
+### VPN clients
+
+The `vpn` service makes the WireGuard keys and client files itself. In `.env`,
+set `VPN_PUBLIC_URL` to the public address of your server and `VPN_PEERS` to
+the names of your clients, for example `VPN_PEERS=phone,laptop`. Then run:
 
 ```bash
-docker compose run --rm openvpn ovpn_genconfig -Ddbu udp://VPN.SERVERNAME.COM
-docker compose run --rm openvpn ovpn_initpki
+docker compose up -d vpn
 ```
 
-* Start the containers
+The file for each client is then in `data/wireguard/peer_<name>/`. It holds a
+private key, so keep it secret. To add a client later, add its name to
+`VPN_PEERS` and run the command again.
 
-```bash
-docker compose up -d
-```
+### Security
 
-* All is up and running
-Home-assistant is available at http://localhost:8123
-MQTT broker uses standard port mqtt://localhost:1883 with websocker ws://localhost:9001
-OpenVPN listens on udp://localhost:1194
+* Anyone who can reach port 1883 can control the house: it has no login. Do not
+  open it to the internet or to a network you do not trust.
+* Docker opens its published ports past the rules of `ufw`. If you use `ufw`,
+  see [ufw-docker](https://github.com/chaifeng/ufw-docker) for a solution.
 
-### Important security note
+## How this project is made
 
-If using ufw to limit the access to docker exposed ports, be aware of an issue that allows unrestricted access to docker.
-A good solution is available at [ufw-docker](https://github.com/chaifeng/ufw-docker)
+AI agents write most of the code, and other agents review it. A person decides
+what is built and released, and answers for it.
 
-### OpenVPN client certificates
+## If you want to send a change
 
-* Generate a client certificate
+You may use AI tools. You answer for what you send:
 
-```bash
-export CLIENTNAME="your_client_name"
-# with a passphrase (recommended)
-docker compose run --rm openvpn easyrsa build-client-full $CLIENTNAME
-# without a passphrase (not recommended)
-docker compose run --rm openvpn easyrsa build-client-full $CLIENTNAME nopass
-```
+* understand it,
+* run it,
+* keep it small,
+* say in the pull request which tool wrote a big part.
 
-* Retrieve the client configuration with embedded certificates
+## License
 
-```bash
-docker compose run --rm openvpn ovpn_getclient $CLIENTNAME > $CLIENTNAME.ovpn
-```
-
-* Revoke a client certificate
-
-```bash
-# Keep the corresponding crt, key and req files.
-docker compose run --rm openvpn ovpn_revokeclient $CLIENTNAME
-# Remove the corresponding crt, key and req files.
-docker compose run --rm openvpn ovpn_revokeclient $CLIENTNAME remove
-```
+[Apache License 2.0](LICENSE)
