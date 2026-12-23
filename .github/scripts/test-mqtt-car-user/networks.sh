@@ -4,8 +4,8 @@
 # From the rendered file:
 #   a. the broker is on `automation` and `mqtt-ports` only;
 #   b. no other service is on `mqtt-ports`;
-#   c. the pinned subnets (with the default of `mqtt-ports`) are valid and do
-#      not overlap.
+#   c. `mqtt-ports` has a pinned subnet, and the pinned subnets are valid and
+#      do not overlap.
 # With throw-away containers, on networks made from the same file:
 #   d. a client on the host can use every published port;
 #   e. a container on `automation` can use the broker;
@@ -51,6 +51,14 @@ is "$(jq -r '.services.broker.networks | keys | join(" ")' "$WORK/rendered.json"
   "automation mqtt-ports" "a: the broker is on automation and mqtt-ports only"
 is "$(jq -r '[.services | to_entries[] | select(.value.networks // {} | has("mqtt-ports")) | .key] | join(" ")' \
   "$WORK/rendered.json")" "broker" "b: only the broker is on mqtt-ports"
+# Checked first: a subnet that is not there cannot overlap, so the next check
+# passes without it.
+if jq -e '.networks["mqtt-ports"].ipam.config // [] | any(.subnet // "" | . != "")' \
+  "$WORK/rendered.json" >/dev/null; then
+  ok "c: mqtt-ports has a pinned subnet"
+else
+  bad "c: mqtt-ports has no pinned subnet"
+fi
 # The host's own networks and routes are not part of this: check-subnets.sh
 # looks at them before a deploy.
 # Its warnings count too: a subnet that it cannot read is one.
