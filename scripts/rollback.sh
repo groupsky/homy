@@ -211,6 +211,8 @@ if [ "$PREV_VERSION" != "latest" ]; then
         # The EXIT trap starts the existing containers
         exit 1
     fi
+    # The checkout leaves the submodules where they were; one is mounted into HA
+    update_submodules "$ROLLBACK_LOG"
 fi
 
 # Pull previous version images
@@ -228,17 +230,29 @@ fi
 
 # Start services
 log "Starting services with previous version..."
-UP_OK=1
 if ! COMPOSE_FILE="$(compose_base_files)" dc_timeout up -d --no-build --pull never 2>&1 | tee -a "$ROLLBACK_LOG"; then
-    error "Starting the previous version failed"
-    UP_OK=0
+    error "Starting the previous version failed; starting the containers that exist"
+    # The containers up did not reach are still stopped. `start` runs them on
+    # the images they have: with the restored data and the checked-out config
+    # of the previous version, but better than leaving the system down.
+    START_NOTE="The containers that exist were started again, some may still run the newer version."
+    if ! dc_timeout start 2>&1 | tee -a "$ROLLBACK_LOG"; then
+        error "Not every existing container could be started"
+        START_NOTE="Starting the containers that exist failed too: services may be DOWN."
+    fi
+    # Tried already: keep the EXIT trap from starting them a second time
+    mark_services_running
+    log "Services status:"
+    dc_run ps -a 2>&1 | tee -a "$ROLLBACK_LOG" || true
+    notify "CRITICAL: Rollback to $BACKUP_NAME FAILED - the databases are restored, but the previous version did not start. $START_NOTE"
+    log "Manual intervention required. Check the services, then docs/DEPLOYMENT.md (rollback.sh)."
+    exit 1
 fi
 mark_services_running
 
-# Health gate over the whole stack (it was all restarted). A failed up is a
-# failed rollback even when what did start is healthy.
+# Health gate over the whole stack (it was all restarted)
 log "Verifying rollback health..."
-if [ "$UP_OK" -eq 1 ] && wait_for_health; then
+if wait_for_health; then
     # Update version file
     save_deployed_version "$PREV_VERSION"
 

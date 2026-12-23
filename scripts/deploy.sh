@@ -598,18 +598,48 @@ fi
 # 2. Code and images
 PREV_HEAD=$(git rev-parse HEAD 2>/dev/null || echo "")
 CODE_UPDATED=0
+SNAPSHOT_NAME=""
+
+# Stop further deploys until a human has looked (see the check at the top)
+# Returns 1 when the file cannot be written (a full disk)
+# Usage: block_deploys "reason" [recovery text]
+block_deploys() {
+    {
+        echo "time: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+        echo "failed deploy: $NEW_VERSION (from $CURRENT_VERSION)"
+        echo "reason: $1"
+        echo "snapshot: ${SNAPSHOT_NOTE:-${SNAPSHOT_NAME:-none was taken}}"
+        if [ -n "${2:-}" ]; then
+            echo ""
+            echo "$2"
+        fi
+    } > "$DEPLOY_BLOCK_FILE" || return 1
+    log "Further deploys are blocked until $DEPLOY_BLOCK_FILE is removed"
+}
 
 # Put the working tree back where it was: the running containers mount their
-# config from it
+# config from it. When that fails, they may read the config of the new version
+# while the old one is recorded as deployed, so further deploys are blocked
+# until the checkout is fixed (#2067).
 restore_previous_code() {
-    if [ "$CODE_UPDATED" -eq 1 ] && [ -n "$PREV_HEAD" ]; then
-        log "Putting the code back to $PREV_HEAD..."
-        if checkout_git_version "$PREV_HEAD" "$LOG_FILE"; then
-            update_submodules
-        else
-            return 1
-        fi
+    if [ "$CODE_UPDATED" -eq 0 ] || [ -z "$PREV_HEAD" ]; then
+        return 0
     fi
+    log "Putting the code back to $PREV_HEAD..."
+    if checkout_git_version "$PREV_HEAD" "$LOG_FILE"; then
+        update_submodules
+        return 0
+    fi
+    error "Could not put the code back to $PREV_HEAD: the running containers may read the config of $NEW_VERSION"
+    local blocked="Further deploys are blocked ($(basename "$DEPLOY_BLOCK_FILE"))."
+    if ! block_deploys "the deploy stopped before restarting anything, and the code could not be put back to $PREV_HEAD" \
+        "The running containers read their config from this checkout. Put it back:
+  1. git -c submodule.recurse=false checkout $PREV_HEAD && git submodule update --init --recursive
+  2. rm $DEPLOY_BLOCK_FILE"; then
+        error "Could not write $DEPLOY_BLOCK_FILE"
+        blocked="Further deploys are NOT blocked: $(basename "$DEPLOY_BLOCK_FILE") could not be written."
+    fi
+    notify "CRITICAL: Deployment of $(format_version_short "$NEW_VERSION") stopped, and the code could NOT be put back to $(format_version_short "$PREV_HEAD"). Nothing was restarted, but the running containers may read the new config. $blocked"
 }
 
 if [ -z "$IMAGE_TAG" ]; then
@@ -666,7 +696,7 @@ else
                 reason="docker compose config failed with this host's .env"
             fi
             error "The subnet check failed: $reason; nothing was restarted."
-            restore_previous_code || true
+            restore_previous_code
             notify "Deployment of $(format_version_short "$NEW_VERSION") stopped: $reason. Nothing was restarted."
             exit 1
             ;;
@@ -683,14 +713,14 @@ if [ "$FROM_DIGESTS" -eq 1 ]; then
     if ! dc_base config --format json > "$CONFIG_JSON" || \
        ! generate_deploy_override "$CONFIG_JSON" "$WORK_DIR/override.json" "$DIGESTS_PINS" image-digests.json; then
         error "image-digests.json does not fit the compose services of $(format_version_short "$NEW_VERSION"); nothing was pulled or restarted"
-        restore_previous_code || true
+        restore_previous_code
         notify "Deployment of $(format_version_short "$NEW_VERSION") refused (--digests): image-digests.json does not fit its compose services. Nothing was restarted."
         exit 1
     fi
     log "Pulling the images by digest..."
     if ! pull_images "$LOG_FILE" "$WORK_DIR/override.json"; then
         error "Failed to pull the images by digest from GHCR"
-        restore_previous_code || true
+        restore_previous_code
         notify "Deployment failed: Could not pull the images of $(format_version_short "$NEW_VERSION") by digest. Nothing was restarted."
         exit 1
     fi
@@ -702,7 +732,7 @@ if [ "$FROM_DIGESTS" -eq 1 ]; then
     done
     if [ -n "$NOT_PULLED" ]; then
         error "These images are not on the host after the pull:$NOT_PULLED"
-        restore_previous_code || true
+        restore_previous_code
         notify "Deployment failed: the images of $(format_version_short "$NEW_VERSION") were not all pulled by digest. Nothing was restarted."
         exit 1
     fi
@@ -720,7 +750,7 @@ else
         log "  1. CI workflow completed successfully for this version"
         log "  2. Images exist: docker manifest inspect ghcr.io/groupsky/homy/automations:$IMAGE_TAG"
         log "  3. GHCR authentication: docker login ghcr.io"
-        restore_previous_code || true
+        restore_previous_code
         notify "Deployment failed: Could not pull images for tag $IMAGE_TAG. Nothing was restarted."
         exit 1
     fi
@@ -730,7 +760,7 @@ else
     if ! dc_base config --format json > "$CONFIG_JSON" || \
        ! generate_deploy_override "$CONFIG_JSON" "$WORK_DIR/override.json"; then
         error "Could not prepare the deploy override"
-        restore_previous_code || true
+        restore_previous_code
         notify "Deployment of $(format_version_short "$NEW_VERSION") failed before restarting anything: could not prepare the deploy override"
         exit 1
     fi
@@ -740,7 +770,6 @@ fi
 #    leave a snapshot behind, and the deploy user cannot destroy snapshots
 #    (#1698). The pull changes no data, so the snapshot still holds the data
 #    as it was before anything is restarted.
-SNAPSHOT_NAME=""
 if [ "$SKIP_SNAPSHOT" -eq 0 ]; then
     # The new revision's snapshot.sh may be older (a rollback by --tag) and not
     # know newer options, so the dataset is compared here: first from its
@@ -764,7 +793,7 @@ if [ "$SKIP_SNAPSHOT" -eq 0 ]; then
     fi
     if [ "$SNAP_RC" -ne 0 ]; then
         error "Snapshot failed; nothing was restarted (the new code may keep the data on another dataset than the running stack). Fix it, or deploy with --skip-snapshot."
-        restore_previous_code || true
+        restore_previous_code
         notify "Deployment of $(format_version_short "$NEW_VERSION") stopped: the pre-deploy snapshot failed. Nothing was restarted."
         exit 1
     fi
@@ -789,7 +818,7 @@ fi
 mapfile -t DUPLICATES < <(duplicate_services "$WORK_DIR/before")
 if [ "${#DUPLICATES[@]}" -gt 0 ]; then
     error "These services have more than one container: ${DUPLICATES[*]}. Remove the leftover ones (docker ps -a) and deploy again."
-    restore_previous_code || true
+    restore_previous_code
     notify "Deployment of $(format_version_short "$NEW_VERSION") refused before restarting anything: more than one container for ${DUPLICATES[*]}"
     exit 1
 fi
@@ -839,22 +868,6 @@ fi
 
 SHORT_NEW=$(format_version_short "$NEW_VERSION")
 SNAPSHOT_NOTE="${SNAPSHOT_NAME:-none (--skip-snapshot)}"
-
-# Stop further deploys until a human has looked (see the check at the top)
-# Usage: block_deploys "reason" [recovery text]
-block_deploys() {
-    {
-        echo "time: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
-        echo "failed deploy: $NEW_VERSION (from $CURRENT_VERSION)"
-        echo "reason: $1"
-        echo "snapshot: $SNAPSHOT_NOTE"
-        if [ -n "${2:-}" ]; then
-            echo ""
-            echo "$2"
-        fi
-    } > "$DEPLOY_BLOCK_FILE"
-    log "Further deploys are blocked until $DEPLOY_BLOCK_FILE is removed"
-}
 
 # scripts/ha-provision as its README runs it. ha_provision adds the arguments
 # (--dry-run, --http-only or none) and prints the output of its last try; HA_PROVISION_TEXT

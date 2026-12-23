@@ -495,11 +495,16 @@ dc_base() {
 # An attempt only counts when compose exits 0, the log is written, and every
 # service that has a build section has its image on the host (compose can exit
 # 0 with such an image missing).
+# A commit's tag never moves, so its image on the host is the right one. Any
+# other IMAGE_TAG (latest, a branch) moves, and an older image that is already
+# on the host would pass for the new one (#2067). Such a tag is pulled from a
+# generated file with only the image of each service: with no build section to
+# fall back on, compose cannot turn a refused pull into a warning.
 # Usage: pull_images <log file> [extra compose file, e.g. the digest override]
 pull_images() {
     local log_file="$1" extra="${2:-}"
     local attempts="${PULL_ATTEMPTS:-4}" delay="${PULL_RETRY_DELAY:-10}" limit="${COMPOSE_PARALLEL_LIMIT:-}"
-    local n=1 rc tee_rc st files missing ref refs
+    local n=1 rc=0 tee_rc st files work missing ref refs
     if ! [[ "$attempts" =~ ^[1-9][0-9]*$ ]]; then
         error "PULL_ATTEMPTS must be a positive whole number, got '$attempts'"
         return 2
@@ -517,6 +522,24 @@ pull_images() {
     fi
     files="$(compose_base_files)"
     [ -n "$extra" ] && files="$files:$extra"
+    work=$(mktemp -d) || return 1
+    # Read once: it depends only on files of this host, so trying again would
+    # not help
+    if ! COMPOSE_FILE="$files" dc_run config --format json > "$work/config.json" 2> "$work/config.err"; then
+        error "Nothing was pulled: docker compose config failed: $(cat "$work/config.err")"
+        rm -rf "$work"
+        return 1
+    fi
+    if ! refs=$(jq -r '[.services[] | select(.build != null) | .image // empty] | unique[]' "$work/config.json") || \
+       ! jq '(if .name then {name} else {} end)
+             + {services: (.services | with_entries(select(.value.image)
+                 | .value |= ({image, platform, pull_policy} | with_entries(select(.value != null)))))}' \
+            "$work/config.json" > "$work/pull.json"; then
+        error "Nothing was pulled: could not read the images from docker compose config"
+        rm -rf "$work"
+        return 1
+    fi
+    [[ "${IMAGE_TAG:-}" =~ ^[0-9a-f]{40}$ ]] || files="$work/pull.json"
     while :; do
         # both branches read the pipeline's own statuses (set -e must not stop us)
         COMPOSE_FILE="$files" COMPOSE_PARALLEL_LIMIT="$limit" dc_run pull 2>&1 | tee -a "$log_file" \
@@ -524,30 +547,25 @@ pull_images() {
         rc=${st[0]} tee_rc=${st[1]}
         if [ "$rc" -eq 0 ] && [ "$tee_rc" -ne 0 ]; then
             error "Could not write the pull output to $log_file"
-            return 1
+            rc=1
+            break
         fi
         if [ "$rc" -eq 0 ]; then
             missing=""
-            if ! refs=$(COMPOSE_FILE="$files" dc_run config --format json | jq -r '[.services[] | select(.build != null) | .image // empty] | unique[]'); then
-                rc=1
-            else
-                for ref in $refs; do
-                    docker image inspect "$ref" > /dev/null 2>&1 || missing="$missing $ref"
-                done
-                if [ -n "$missing" ]; then
-                    warn "Compose pulled without an error, but these images are not on the host:$missing"
-                    rc=1
-                fi
-            fi
+            for ref in $refs; do
+                docker image inspect "$ref" > /dev/null 2>&1 || missing="$missing $ref"
+            done
+            [ -n "$missing" ] || break
+            warn "Compose pulled without an error, but these images are not on the host:$missing"
+            rc=1
         fi
-        [ "$rc" -eq 0 ] && return 0
-        if [ "$n" -ge "$attempts" ]; then
-            return "$rc"
-        fi
+        [ "$n" -lt "$attempts" ] || break
         log "Pull failed (try $n of $attempts); trying again in ${delay} s..."
         sleep "$delay"
         n=$((n + 1))
     done
+    rm -rf "$work"
+    return "$rc"
 }
 
 # Compose with the generated digest/config-hash override on top
