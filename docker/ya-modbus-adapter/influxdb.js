@@ -39,6 +39,9 @@ const mapObject = (prefix, entry, point, skip = []) => {
 
 const MAX_RETRIES = 5
 
+// The pause between two tries while close() sends the waiting points.
+const CLOSE_RETRY_MS = 300
+
 // Whether the client gives up the lines of a failed write, instead of keeping
 // them for a retry. It repeats the client's own rule (WriteApiImpl.sendBatch):
 // no retry when the retries are used up (attempt counts from 1) or for an HTTP
@@ -69,7 +72,6 @@ function createInfluxWriter({
   let pending = 0
   let lost = 0
   let closing = false
-  let failedWhileClosing = false
   let wake = () => {}
 
   const writeApi = new InfluxDB({url, token})
@@ -85,8 +87,7 @@ function createInfluxWriter({
           pending -= lines.length
           lost += lines.length
         }
-        if (closing) failedWhileClosing = true
-        wake()
+        // No wake: close() tries a failed write again only after a pause.
       },
       // The retry buffer is full and drops its oldest lines.
       writeRetrySkipped: ({lines}) => {
@@ -127,15 +128,20 @@ function createInfluxWriter({
     async close() {
       closing = true
       const lostBefore = lost
-      await sendAll()
-      // A write that started earlier can still be on its way.
-      while (pending > 0 && !failedWhileClosing) {
-        await new Promise((resolve) => { wake = resolve })
+      while (pending > 0) {
+        await sendAll()
+        // Left are writes that started earlier and are still on their way, and
+        // points of a failed write. The client gives a point up after
+        // MAX_RETRIES, so this ends when InfluxDB answers.
+        if (pending > 0) {
+          await new Promise((resolve) => {
+            wake = resolve
+            setTimeout(resolve, CLOSE_RETRY_MS)
+          })
+        }
       }
-      // One more try for the points of a write that failed just now.
-      if (pending > 0) await sendAll()
 
-      const missing = pending + lost - lostBefore
+      const missing = lost - lostBefore
       // Stops the client's timers; it takes no more points.
       writeApi.dispose()
       if (missing > 0) throw new Error(`${missing} points were not written`)

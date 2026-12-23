@@ -80,14 +80,45 @@ describe('close of the InfluxDB writer', () => {
     expect(bodies[1]).toContain('v=230')
   })
 
-  it('tries once more after a failure, then rejects', async () => {
+  it('tries again until InfluxDB works', async () => {
+    const influx = create()
+    answer = (res) => status(bodies.length < 3 ? 503 : 204)(res)
+    influx.write(READING)
+
+    await influx.close()
+
+    expect(bodies).toHaveLength(3)
+    expect(bodies[2]).toContain('v=230')
+  })
+
+  it('rejects when the client gives the points up', async () => {
     const influx = create()
     answer = status(503)
     influx.write(READING)
 
     await expect(influx.close()).rejects.toThrow('1 points were not written')
 
-    expect(bodies).toHaveLength(2)
+    expect(bodies).toHaveLength(6)
+  })
+
+  it('sends the other batches when InfluxDB refuses one', async () => {
+    const influx = create()
+    answer = status(503)
+    for (const v of [1, 2, 3]) {
+      influx.write({...READING, v})
+      await expect(influx.flush()).rejects.toThrow()
+    }
+    bodies = []
+    const written = []
+    answer = (res) => {
+      const body = bodies.at(-1)
+      if (body.includes('v=3 ')) written.push(body)
+      status(body.includes('v=3 ') ? 204 : 400)(res)
+    }
+
+    await expect(influx.close()).rejects.toThrow('2 points were not written')
+
+    expect(written).toHaveLength(1)
   })
 
   it('rejects when InfluxDB refuses the points', async () => {

@@ -108,12 +108,14 @@ describe('service stop', () => {
   // async function that returns the promise itself would wait for the exit.
   const start = async (env = {}) => {
     const subscribed = packetFrom((p) => p.cmd === 'subscribe')
-    child = spawn(process.execPath, ['--require', './test-fixtures/bridge-config.js', 'index.js'], {
+    child = spawn(process.execPath, ['index.js'], {
       cwd: __dirname,
       stdio: 'ignore',
       env: {
         PATH: process.env.PATH,
-        TEST_BRIDGE_CONFIG: path.join(dir, 'config.json'),
+        // As in the Dockerfile.
+        NODE_OPTIONS: '--unhandled-rejections=strict',
+        BRIDGE_CONFIG: path.join(dir, 'config.json'),
         BROKER: `mqtt://${HOST}:${broker.address().port}`,
         TOPIC: '/modbus/secondary/{name}/reading',
         RAW_DIR: dir,
