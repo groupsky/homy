@@ -995,6 +995,23 @@ describe('bac002-toggle-power bot', () => {
         expect(power[ROOM_A]).toBe('on')
       })
 
+      it('switches the room on when an "on" reading from before the "off" arrives 40 s late', async () => {
+        await startRoom(NAME, {}, newState())
+        allClosed()
+        openRoomAWindow()
+        readThermostatsFor(30)
+        expect(writes.map(({ power }) => power)).toEqual(['off'])
+        const madeAt = Date.now()
+        jest.advanceTimersByTime(40 * SEC)
+        allClosed()
+        send(`${ROOM_A}/reading`, { power: 'on', _tz: madeAt })
+
+        readThermostatsFor(5)
+
+        expect(ons()).toHaveLength(1)
+        expect(power[ROOM_A]).toBe('on')
+      })
+
       it('sends no message when the last try works', async () => {
         await startRoom(NAME, {}, newState())
         loseFirstOns(LIMIT - 1)

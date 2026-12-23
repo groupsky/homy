@@ -77,7 +77,7 @@ module.exports = (name, {
     // tries are kept in memory only: a restart starts the count again.
     let onTries = 0
     // By the clock, not by _tz: late readings that arrive together must not use
-    // up the tries or look like a confirmed state.
+    // up the tries.
     let onSentAt = -Infinity
     let offSentAt = -Infinity
 
@@ -110,8 +110,9 @@ module.exports = (name, {
 
       if (payload.power === 'on') {
         // No "on" was sent, so the reading may be from before this bot's
-        // "off" took effect. After confirmMs that "off" was lost.
-        if (allClosed && Date.now() - offSentAt >= confirmMs) persistedCache.wasOn = false
+        // "off" took effect. One made confirmMs after it shows that the "off"
+        // was lost.
+        if (allClosed && now - offSentAt >= confirmMs) persistedCache.wasOn = false
       } else if (payload.power === 'off' && allClosed && Date.now() - onSentAt >= confirmMs) {
         if (onTries >= maxOnTries) {
           persistedCache.wasOn = false
