@@ -707,7 +707,7 @@ The pipeline consists of 7 sequential stages with parallel execution within stag
 │ Stage 2: Prepare Base Images (Sequential)                       │
 │ - Pull from Docker Hub → GHCR (or build if Dockerfile exists)   │
 │ - Process one at a time to avoid rate limits                    │
-│ - Create artifacts with checksums for downstream stages         │
+│ - Push them to GHCR, where Stage 3 pulls them                   │
 └────────────────┬────────────────────────────────────────────────┘
                  │
                  v
@@ -740,9 +740,9 @@ The pipeline consists of 7 sequential stages with parallel execution within stag
 ┌─────────────────────────────────────────────────────────────────┐
 │ Stage 5: Push and Tag (Test-Gated)                              │
 │ 5A: Push Built Images    5B: Retag Unchanged Images             │
-│ - Load from artifacts    - Retag existing :latest               │
-│ - Push :sha tag          - Only if all tests pass               │
-│ - Push :latest (master)  - Parallel processing                  │
+│ - Tag images of Stage 3  - Copy the base commit's image         │
+│ - Only if all tests pass - Only if all tests pass               │
+│ - Add :latest (master)   - Add the :sha tags (master)           │
 └────────────────┬────────────────────────────────────────────────┘
                  │
                  v
@@ -1186,7 +1186,7 @@ to_retag = allComposeServices.filter((s) => !to_build.includes(s));
 
 | Secret | Used In | Purpose |
 |--------|---------|---------|
-| `GITHUB_TOKEN` | All stages | GHCR authentication (auto-provided) |
+| `GITHUB_TOKEN` | Every job that uses GHCR or the GitHub API | GHCR authentication (auto-provided) |
 | `DOCKER_HUB_USERNAME` | Stage 2 | Docker Hub authentication |
 | `DOCKER_HUB_ACCESS_TOKEN` | Stage 2 | Docker Hub authentication |
 | `TELEGRAM_BOT_TOKEN` | Stage 2, 6 | Build notifications |
@@ -1216,19 +1216,7 @@ Error: ghcr.io/groupsky/homy/node:18.20.8-alpine not found
 3. If no, add to `base-images/` and commit
 4. For fork PRs: Maintainer must run workflow_dispatch to prepare base images
 
-**Problem: "Artifact checksum mismatch"**
-
-```
-Expected: abc123...
-Got: def456...
-```
-
-**Solution:**
-1. Indicates artifact corruption or tampering
-2. Re-run workflow - likely transient failure
-3. If persistent, check GitHub Actions status
-
-**Problem: "Stage 3 trying to pull from registry"**
+**Problem: "Stage 3 cannot pull a base image"**
 
 ```
 ERROR: pull access denied for xyz
@@ -1384,9 +1372,8 @@ Container still in 'starting' state after 35s
 
 1. ✅ Check Stage 1 outputs for detection logic
 2. ✅ Verify base images exist in GHCR
-3. ✅ Review artifact checksums
-4. ✅ Inspect Dockerfile FROM statements
-5. ✅ Run locally with `docker compose build`
+3. ✅ Inspect Dockerfile FROM statements
+4. ✅ Run locally with `docker compose build`
 
 ### Advanced Features
 
