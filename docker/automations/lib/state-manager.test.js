@@ -437,7 +437,8 @@ describe('StateManager', () => {
       const botState = await stateManager.createBotState('error-save-bot', { test: false })
       botState.test = true
 
-      await new Promise(resolve => setTimeout(resolve, 150))
+      const end = Date.now() + 4000
+      while (!consoleSpy.mock.calls.length && Date.now() < end) await new Promise(resolve => setTimeout(resolve, 5))
 
       expect(consoleSpy).toHaveBeenCalledWith(
         '[StateManager] Failed to save state for bot error-save-bot:',
