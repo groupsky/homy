@@ -697,8 +697,6 @@ describe('boiler-controller evening plan (#1985)', () => {
       jest.useFakeTimers({ now: new Date(at(MONDAY, '20:00')) })
       let enabled = true
       const published = []
-  let relayState = false
-  let switches = 0
       const subscriptions = new Map()
       const persistedCache = { controlMode: 'automatic', manualOverrideExpires: null }
       require('./boiler-controller')('boilerController', { ...CONFIG, verbose: false })

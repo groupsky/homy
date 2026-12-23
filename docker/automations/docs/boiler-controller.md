@@ -125,9 +125,9 @@ phase A, the element's phase, has no room for it (see [Load stagger](#load-stagg
 4. `top >= maxSafe` → OFF, `safety_shutoff_overheated`
 5. `top >= automaticTopStop` → OFF, `top_at_limit`: no automatic rule heats the top to 60 °C, so a boost
    that ended with a hot top does not go on (#1976)
-   A cold-bottom run continues until the bottom reaches `emergencyMin + hysteresis` (33 °C).
 6. `top < emergencyMin` → ON, `emergency_heating_top_cold`
 7. `bottom < emergencyMin` → ON, `emergency_heating_bottom_cold`
+   A cold-bottom run continues until the bottom reaches `emergencyMin + hysteresis` (33 °C).
 8. In the night tariff hold **and** `top >= nightTariff.floor` (plus `hysteresis` while the element is on):
    a draw was seen and the top is under the draw target → ON, `draw_heating` (#1976); else OFF,
    `night_tariff_hold`
