@@ -209,7 +209,7 @@ playground.bots.forEach(async bot => {
         if (mqttSubscriptions[topic]) {
           mqttSubscriptions[topic].push(wrappedCb)
           const state = retainedState.get(topic)
-          if (state && !(initialized && bot.hooks.restartOnEnable)) {
+          if (state) {
             queueMicrotask(() => {
               // A newer message already reached this subscriber through normal delivery.
               if (retainedState.get(topic) === state) deliver(topic, wrappedCb, state.payload)

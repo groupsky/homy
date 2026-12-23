@@ -46,6 +46,23 @@ describe('boiler-controller status at start', () => {
     expect(mqtt.publish).toHaveBeenCalledWith('relay/boiler', expect.objectContaining({ state: true }))
   })
 
+  test('a quick restart takes the late reading of its own OFF as its own', async () => {
+    const { bot, params, handlers, mqtt } = setup({ contactorStatusTopic: 'contactor/status' })
+    handlers['temp/top']({ state: 25 })
+    handlers['contactor/status'](false)
+    handlers['contactor/status'](true) // the controller's own ON
+    mqtt.publish.mockClear()
+    await bot.onDisable(params)
+    expect(mqtt.publish.mock.calls).toEqual([['relay/boiler', { state: false }]])
+
+    bot.start(params)
+    handlers['temp/top']({ state: 25 })
+    handlers['contactor/status'](true) // the old state, before the OFF ran
+    handlers['contactor/status'](false)
+    jest.advanceTimersByTime(2 * 60 * 1000)
+    expect(mqtt.publish.mock.calls.filter(([topic]) => topic === 'relay/boiler').at(-1)[1].state).toBe(true)
+  })
+
   test('publishes a full status 10 s after start, long before the heartbeat', () => {
     const { handlers, mqtt, statuses } = setup()
     handlers['temp/top']({ state: 50 })

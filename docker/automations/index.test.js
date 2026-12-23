@@ -84,7 +84,7 @@ describe('index.js MQTT message handler', () => {
 
   const publishedTo = (topic) => client.publish.mock.calls.filter(([t]) => t === topic)
 
-  test('a quick re-enable replaces old listeners and waits for fresh input', async () => {
+  test('a quick re-enable replaces old listeners and replays retained state once, as a start does', async () => {
     const old = jest.fn()
     const fresh = jest.fn()
     probe.restartOnEnable = true
@@ -97,7 +97,7 @@ describe('index.js MQTT message handler', () => {
     await new Promise(resolve => setImmediate(resolve))
     client.emit('message', INPUT_TOPIC, Buffer.from('2'))
     expect(old.mock.calls).toEqual([[1]])
-    expect(fresh.mock.calls).toEqual([[2]])
+    expect(fresh.mock.calls).toEqual([[1], [2]])
   })
   test.each([true, false])('disable runs once and blocks later publishes even if hook throws = %s', async fail => {
     disable.mockImplementation(async ({ mqtt }) => {
