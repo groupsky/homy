@@ -11,6 +11,7 @@ describe('service stop', () => {
   let influx
   let bodies
   let child
+  let output
 
   beforeEach(async () => {
     bodies = []
@@ -48,6 +49,9 @@ describe('service stop', () => {
         INFLUXDB_DATABASE: 'homy',
       },
     })
+    output = ''
+    child.stdout.on('data', (chunk) => { output += chunk })
+    child.stderr.on('data', (chunk) => { output += chunk })
     const exited = new Promise((resolve) => child.on('exit', (code, signal) => resolve({code, signal})))
     await broker.subscribed(1)
     // Let the child handle the published message.
@@ -94,5 +98,7 @@ describe('service stop', () => {
     expect(Date.now() - start).toBeGreaterThan(4500)
     expect(Date.now() - start).toBeLessThan(8000)
     expect(bodies).toHaveLength(0)
+    // The MQTT client does not connect again during the flush.
+    expect(output).not.toMatch(/reconnected/i)
   }, 20000)
 })

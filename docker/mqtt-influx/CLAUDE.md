@@ -254,6 +254,6 @@ On SIGTERM or SIGINT the service stops reading MQTT, sends the points still in m
 
 ## InfluxDB outage
 
-A failed write is tried again for up to one hour, so an InfluxDB restart loses no points. While InfluxDB is away, up to 32000 lines (per bridge in `mqtt-influx`) wait in memory; above that the oldest are dropped and the client logs how many. That is one hour at 8 lines per second; one message can make several lines. The waiting points are in memory only: a stop while InfluxDB is still away loses them. See `tracked-write-api.js`.
+A failed write is tried again for up to one hour, so an InfluxDB restart loses no points. While InfluxDB is away, up to 32000 lines (per bridge in `mqtt-influx`) wait in memory; above that the oldest are dropped, down to about 70 % of the limit, and the client logs how many. The full 32000 lines are one hour at 8 lines per second; one message can make several lines. The waiting points are in memory only: a stop while InfluxDB is still away loses them. See `tracked-write-api.js`.
 
 `shutdown.js`, `tracked-write-api.js`, `fake-broker.js` and their tests are the same in `docker/mqtt-influx` and `docker/automation-events-processor`. Change both copies; `shared-copies.test.js` fails when they differ.

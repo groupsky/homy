@@ -166,9 +166,13 @@ instances.forEach(startBridge)
 // The MQTT handlers above use the same path with exit code 1.
 const shutdown = createShutdown({
     writeApis: bridges.map(({writeApi}) => writeApi),
-    stop: () => {
+    stop: async () => {
         stopping = true
-        return Promise.all(bridges.map(({client}) => new Promise((resolve) => client.end(true, {}, resolve))))
+        // On a lost connection this runs inside an event of the MQTT client,
+        // which then still sets its reconnect timer. end() must come after
+        // that to clear it, or the client connects again during the flush.
+        await new Promise(setImmediate)
+        await Promise.all(bridges.map(({client}) => new Promise((resolve) => client.end(true, {}, resolve))))
     },
 })
 process.on('SIGTERM', () => shutdown('SIGTERM'))
