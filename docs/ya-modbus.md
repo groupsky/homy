@@ -65,7 +65,8 @@ takes them now, so no sender changes:
 - After a write the bridge reads the device at once. The old reader did too.
   But the bridge reads `static` data points (settings) only once, at its
   start: a setting changed on the front panel of the SR04 shows after a
-  restart of the bridge. The old reader read them again after each write.
+  restart of the bridge. The old reader read
+  the `configuration` fields again after each write.
 
 | device | senders | what can be written |
 |---|---|---|
@@ -120,7 +121,7 @@ All in one PR:
    use `interval`. `solar` has 900 ms: the old reader gave a reading every
    1.28 s. Its `timeout` is 400 ms (a reply takes under 0.1 s), because the SR04
    misses a request a few times a day, and each miss makes the gap longer by
-   the timeout. From `mqtt-bridge` 0.37.11 on, the bridge waits one more
+   the timeout. From `mqtt-bridge` 0.37.10 on, the bridge waits one more
    timeout after a miss (ya-modbus#883).
    If that old config has an `influxdb` integration, the adapter does not
    write those points. Check first that nothing reads them. For `main`

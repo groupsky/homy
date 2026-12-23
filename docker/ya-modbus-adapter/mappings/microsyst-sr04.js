@@ -4,8 +4,8 @@
 // reading is the same too.
 //
 // The bridge reads the settings (`configuration` and `communication`) once at
-// its start and adds them to every message. The old reader read them again after
-// each clock write.
+// its start and adds them to every message. The old reader read `configuration`
+// again after each clock write.
 
 // The driver joins the clock fields into one local time, for example
 // "2026-12-23T11:12:09".
