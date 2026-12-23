@@ -14,10 +14,10 @@ The bot type `bac002-toggle-power` switches a room thermostat off while a window
 - A write can be lost: when it times out on the bus, `modbus-serial` logs it and does not repeat it. So the bot forgets `wasOn` only when a reading reports `on` (#2094).
 - Until then it sends "on" again every 30 s (`confirmMs`), 10 times at most (`maxOnTries`).
 - If the room is still off 30 s after the last try, the bot stops and sends one Telegram message. Then the room stays off until a person switches it on.
-- If a window opens again for 30 s in between, the tries stop. After the next close the bot has all its tries again.
+- While a window is open again, no "on" is sent. When it was open for 30 s, the next close starts with all tries again.
 - The number of tries is kept in memory only. After a restart the count starts again.
 
-After the room reported `on`, a manual "off" is left alone. A manual "off" in the seconds before that report looks the same as a lost write, so the bot sends "on" again.
+After the room reported `on`, a manual "off" is left alone. A manual "off" in the seconds before that report looks the same as a lost write, so the bot sends "on" again. The same is true for 30 s after an "off" of the bot that was lost, when the window closed in that time.
 
 ## Old contact data
 

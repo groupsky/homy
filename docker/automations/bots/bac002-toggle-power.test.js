@@ -951,6 +951,17 @@ describe('bac002-toggle-power bot', () => {
         }])
       })
 
+      it('sends one "on" for late readings that arrive together', async () => {
+        await startRoom(NAME, {}, newState())
+        loseFirstOns(Infinity)
+        airTheRoom()
+
+        const now = Date.now()
+        for (let i = 0; i < 10; i++) send(`${ROOM_A}/reading`, { power: 'off', _tz: now + i * 30 * SEC })
+
+        expect(ons()).toHaveLength(1)
+      })
+
       it('sends no message when the last try works', async () => {
         await startRoom(NAME, {}, newState())
         loseFirstOns(LIMIT - 1)

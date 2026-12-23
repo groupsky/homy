@@ -76,6 +76,8 @@ module.exports = (name, {
     // person who switches the room off by hand is not fought for ever. The
     // tries are kept in memory only: a restart starts the count again.
     let onTries = 0
+    // By the clock, not by _tz: late readings that arrive together must not use
+    // up the tries.
     let onSentAt = -Infinity
     let offSentAt = -Infinity
 
@@ -107,7 +109,7 @@ module.exports = (name, {
           persistedCache.wasOn = false
           onTries = 0
         }
-      } else if (payload.power === 'off' && allClosed && now - onSentAt >= confirmMs) {
+      } else if (payload.power === 'off' && allClosed && Date.now() - onSentAt >= confirmMs) {
         if (onTries >= maxOnTries) {
           persistedCache.wasOn = false
           onTries = 0
@@ -116,7 +118,7 @@ module.exports = (name, {
           return
         }
         onTries++
-        onSentAt = now
+        onSentAt = Date.now()
         mqtt.publish(writeTopic, { power: 'on' })
       }
     })
