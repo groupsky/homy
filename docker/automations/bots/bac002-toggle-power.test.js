@@ -174,6 +174,9 @@ describe('bac002-toggle-power bot', () => {
       await mockMqtt._triggerMessage('modbus/1/3/reading', { power: 'off' })
 
       expect(mockMqtt.publish).toHaveBeenCalledWith('modbus/1/3/write', { power: 'on' })
+      // Kept until the thermostat reports it is on (#2094)
+      expect(persistedCache.wasOn).toBe(true)
+      await mockMqtt._triggerMessage('modbus/1/3/reading', { power: 'on' })
       expect(persistedCache.wasOn).toBe(false)
     })
 
@@ -221,6 +224,9 @@ describe('bac002-toggle-power bot', () => {
       // 4. Power reading shows off, all switches closed - power should turn on
       await mockMqtt._triggerMessage('modbus/1/3/reading', { power: 'off' })
       expect(mockMqtt.publish).toHaveBeenCalledWith('modbus/1/3/write', { power: 'on' })
+      // Kept until the thermostat reports it is on (#2094)
+      expect(persistedCache.wasOn).toBe(true)
+      await mockMqtt._triggerMessage('modbus/1/3/reading', { power: 'on' })
       expect(persistedCache.wasOn).toBe(false)
     })
 
@@ -395,6 +401,9 @@ describe('bac002-toggle-power bot', () => {
       await mockMqtt._triggerMessage('modbus/1/3/reading', { power: 'off' })
 
       expect(mockMqtt.publish).toHaveBeenCalledWith('modbus/1/3/write', { power: 'on' })
+      // Kept until the thermostat reports it is on (#2094)
+      expect(persistedCache.wasOn).toBe(true)
+      await mockMqtt._triggerMessage('modbus/1/3/reading', { power: 'on' })
       expect(persistedCache.wasOn).toBe(false)
     })
   })
@@ -595,6 +604,8 @@ describe('bac002-toggle-power bot', () => {
     // A thermostat reads the power last written to it; it starts on.
     let power
     let writes
+    // True for a write that gets lost on the bus: the unit keeps its power.
+    let isLost
 
     beforeEach(() => {
       jest.setSystemTime(Date.parse('2026-10-10T06:39:59.000Z'))
@@ -605,12 +616,14 @@ describe('bac002-toggle-power bot', () => {
       subscribers = {}
       power = { [ROOM_A]: 'on', [ROOM_B]: 'on' }
       writes = []
+      isLost = () => false
       mqtt = {
         subscribe: jest.fn(async (topic, callback) => {
           subscribers[topic] = [...(subscribers[topic] || []), callback]
         }),
         publish: jest.fn(async (topic, payload) => {
           writes.push({ at: Date.now(), topic, power: payload.power })
+          if (isLost(payload)) return
           power[topic.replace(/\/write$/, '')] = payload.power
         }),
       }
@@ -792,6 +805,215 @@ describe('bac002-toggle-power bot', () => {
 
       readThermostatsFor(1)
       expect(writes).toEqual([{ at: openedAt + 30 * SEC, topic: `${ROOM_A}/write`, power: 'off' }])
+    })
+
+    // A write that times out on the bus is not repeated by the reader service,
+    // so the bot sends "on" until the thermostat reports it (#2094).
+    describe('a lost "on"', () => {
+      const LIMIT = 10
+      const NAME = 'toggleRoomAPower'
+      const newState = () => ({ switchStates: [false, false], wasOn: false })
+      const alerts = () => httpPost.mock.calls.map(([, body]) => body)
+      const ons = () => writes.filter(({ power }) => power === 'on')
+      const loseFirstOns = (count) => {
+        let left = count
+        isLost = ({ power }) => power === 'on' && left-- > 0
+      }
+      // The window was open long enough to switch the room off, and closes.
+      const airTheRoom = () => {
+        allClosed()
+        readThermostatsFor(1)
+        openRoomAWindow()
+        readThermostatsFor(35)
+        expect(power[ROOM_A]).toBe('off')
+        allClosed()
+      }
+
+      // The contact modules also report at least every 5 min
+      const stayClosedFor = (minutes) => {
+        for (let i = 0; i < minutes; i++) {
+          allClosed()
+          readThermostatsFor(60)
+        }
+      }
+
+      it('is sent again after 30 s, and the room ends on', async () => {
+        const state = newState()
+        await startRoom(NAME, {}, state)
+        loseFirstOns(1)
+        airTheRoom()
+
+        stayClosedFor(5)
+
+        expect(ons()).toHaveLength(2)
+        expect(ons()[1].at - ons()[0].at).toBe(30 * SEC)
+        expect(power[ROOM_A]).toBe('on')
+        expect(state.wasOn).toBe(false)
+        expect(alerts()).toEqual([])
+      })
+
+      it('sends one "on" when the write works', async () => {
+        const state = newState()
+        await startRoom(NAME, {}, state)
+        airTheRoom()
+
+        stayClosedFor(5)
+
+        expect(ons()).toHaveLength(1)
+        expect(power[ROOM_A]).toBe('on')
+        expect(state.wasOn).toBe(false)
+        expect(alerts()).toEqual([])
+      })
+
+      it('sends one "on" when the thermostat reports it some seconds late', async () => {
+        await startRoom(NAME, {}, newState())
+        airTheRoom()
+        readThermostatsFor(1)
+        power[ROOM_A] = 'off'
+        readThermostatsFor(20)
+        power[ROOM_A] = 'on'
+
+        stayClosedFor(5)
+
+        expect(ons()).toHaveLength(1)
+      })
+
+      it('is sent again after a restart before the next reading', async () => {
+        const state = newState()
+        await startRoom(NAME, {}, state)
+        loseFirstOns(1)
+        airTheRoom()
+        readThermostatsFor(1)
+        expect(ons()).toHaveLength(1)
+        expect(power[ROOM_A]).toBe('off')
+
+        // The new process has only what was saved to disk
+        const saved = JSON.parse(JSON.stringify(state))
+        subscribers = {}
+        await startRoom(NAME, {}, saved)
+        allClosed()
+        readThermostatsFor(60)
+
+        expect(ons()).toHaveLength(2)
+        expect(power[ROOM_A]).toBe('on')
+        expect(saved.wasOn).toBe(false)
+      })
+
+      it('leaves a later manual "off" alone once the room reported on', async () => {
+        await startRoom(NAME, {}, newState())
+        loseFirstOns(1)
+        airTheRoom()
+        readThermostatsFor(32)
+        expect(power[ROOM_A]).toBe('on')
+        readThermostatsFor(1)
+
+        power[ROOM_A] = 'off'
+        stayClosedFor(10)
+
+        expect(ons()).toHaveLength(2)
+        expect(power[ROOM_A]).toBe('off')
+      })
+
+      it('leaves a manual "off" alone when the room reported on with a window open again', async () => {
+        await startRoom(NAME, {}, newState())
+        airTheRoom()
+        readThermostatsFor(1)
+        openRoomAWindow()
+        readThermostatsFor(5)
+
+        power[ROOM_A] = 'off'
+        readThermostatsFor(5)
+        allClosed()
+        stayClosedFor(10)
+
+        expect(ons()).toHaveLength(1)
+        expect(power[ROOM_A]).toBe('off')
+      })
+
+      it('stops after 10 tries with one message', async () => {
+        const state = newState()
+        await startRoom(NAME, {}, state)
+        loseFirstOns(Infinity)
+        airTheRoom()
+
+        readThermostatsFor(LIMIT * 30)
+        expect(ons()).toHaveLength(LIMIT)
+        // The last try gets its 30 s too
+        expect(alerts()).toEqual([])
+
+        stayClosedFor(60)
+
+        expect(ons()).toHaveLength(LIMIT)
+        expect(state.wasOn).toBe(false)
+        expect(alerts()).toEqual([{
+          source: 'bac002-toggle-power',
+          message: expect.stringContaining(`${NAME}: the thermostat is still off after ${LIMIT} tries`),
+        }])
+      })
+
+      it('sends no message when the last try works', async () => {
+        await startRoom(NAME, {}, newState())
+        loseFirstOns(LIMIT - 1)
+        airTheRoom()
+
+        stayClosedFor(60)
+
+        expect(ons()).toHaveLength(LIMIT)
+        expect(power[ROOM_A]).toBe('on')
+        expect(alerts()).toEqual([])
+      })
+
+      it('sends nothing while the window is open again, then has all tries again', async () => {
+        await startRoom(NAME, {}, newState())
+        loseFirstOns(Infinity)
+        airTheRoom()
+        readThermostatsFor(5 * 30)
+        const before = ons().length
+        expect(before).toBe(5)
+
+        openRoomAWindow()
+        readThermostatsFor(5 * 60)
+        expect(ons()).toHaveLength(before)
+
+        allClosed()
+        stayClosedFor(60)
+        expect(ons()).toHaveLength(before + LIMIT)
+        expect(alerts()).toHaveLength(1)
+      })
+
+      // The first reading after the "off" can still show the power from before
+      it('switches the room on when the "off" shows only after the window closed', async () => {
+        await startRoom(NAME, {}, newState())
+        allClosed()
+        openRoomAWindow()
+        readThermostatsFor(30)
+        expect(writes.map(({ power }) => power)).toEqual(['off'])
+        allClosed()
+        send(`${ROOM_A}/reading`, { power: 'on' })
+
+        readThermostatsFor(5)
+
+        expect(ons()).toHaveLength(1)
+        expect(power[ROOM_A]).toBe('on')
+      })
+
+      it('leaves a later manual "off" alone when the "off" of the bot was lost', async () => {
+        const state = newState()
+        await startRoom(NAME, {}, state)
+        isLost = ({ power }) => power === 'off'
+        allClosed()
+        openRoomAWindow()
+        readThermostatsFor(30)
+        expect(writes.map(({ power }) => power)).toEqual(['off'])
+        allClosed()
+        readThermostatsFor(60)
+        expect(state.wasOn).toBe(false)
+
+        power[ROOM_A] = 'off'
+        stayClosedFor(10)
+
+        expect(ons()).toEqual([])
+      })
     })
   })
 })
