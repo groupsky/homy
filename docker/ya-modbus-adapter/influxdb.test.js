@@ -99,7 +99,7 @@ describe('close of the InfluxDB writer', () => {
     await expect(influx.close()).rejects.toThrow('1 points were not written')
 
     expect(bodies).toHaveLength(6)
-  })
+  }, 20000)
 
   it('sends the other batches when InfluxDB refuses one', async () => {
     const influx = create()
@@ -119,7 +119,7 @@ describe('close of the InfluxDB writer', () => {
     await expect(influx.close()).rejects.toThrow('2 points were not written')
 
     expect(written).toHaveLength(1)
-  })
+  }, 20000)
 
   it('rejects when InfluxDB refuses the points', async () => {
     const influx = create()

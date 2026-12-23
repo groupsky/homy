@@ -15,9 +15,8 @@ function fileEnv(name) {
 }
 
 // The bridge's own config file, mounted at the same path as in the bridge:
-// the devices, their addresses and drivers, and the topic prefix. Only the test
-// sets another path.
-const BRIDGE_CONFIG = process.env.BRIDGE_CONFIG || '/etc/ya-modbus/config.json'
+// the devices, their addresses and drivers, and the topic prefix.
+const BRIDGE_CONFIG = '/etc/ya-modbus/config.json'
 
 const mqttUrl = process.env.BROKER
 const publishTopic = process.env.TOPIC

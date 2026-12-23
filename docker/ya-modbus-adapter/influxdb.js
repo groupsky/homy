@@ -39,8 +39,9 @@ const mapObject = (prefix, entry, point, skip = []) => {
 
 const MAX_RETRIES = 5
 
-// The pause between two tries while close() sends the waiting points.
-const CLOSE_RETRY_MS = 300
+// The pause between two tries while close() sends the waiting points. The tries
+// then last about as long as shutdown.js waits, so InfluxDB can come back.
+const CLOSE_RETRY_MS = 800
 
 // Whether the client gives up the lines of a failed write, instead of keeping
 // them for a retry. It repeats the client's own rule (WriteApiImpl.sendBatch):

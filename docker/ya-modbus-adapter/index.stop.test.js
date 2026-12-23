@@ -71,10 +71,6 @@ describe('service stop', () => {
     await Promise.all([broker, influx].map((server) => new Promise((resolve) => server.listen(0, HOST, resolve))))
 
     dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ya-modbus-adapter-'))
-    fs.writeFileSync(path.join(dir, 'config.json'), JSON.stringify({
-      topicPrefix: 'ya-modbus',
-      devices: [{deviceId: 'boiler', driver: '@ya-modbus/driver-dds519mr', connection: {slaveId: 20}}],
-    }))
   })
 
   afterEach(async () => {
@@ -108,14 +104,13 @@ describe('service stop', () => {
   // async function that returns the promise itself would wait for the exit.
   const start = async (env = {}) => {
     const subscribed = packetFrom((p) => p.cmd === 'subscribe')
-    child = spawn(process.execPath, ['index.js'], {
+    child = spawn(process.execPath, ['--require', './test-fixtures/bridge-config.js', 'index.js'], {
       cwd: __dirname,
       stdio: 'ignore',
       env: {
         PATH: process.env.PATH,
         // As in the Dockerfile.
         NODE_OPTIONS: '--unhandled-rejections=strict',
-        BRIDGE_CONFIG: path.join(dir, 'config.json'),
         BROKER: `mqtt://${HOST}:${broker.address().port}`,
         TOPIC: '/modbus/secondary/{name}/reading',
         RAW_DIR: dir,
@@ -186,6 +181,6 @@ describe('service stop', () => {
 
     const {code, at} = await exited
     expect(code).toBe(1)
-    expect(at - from).toBeLessThan(1000)
+    expect(at - from).toBeLessThan(3000)
   }, 20000)
 })

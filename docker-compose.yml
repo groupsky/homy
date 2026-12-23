@@ -346,6 +346,9 @@ services:
     depends_on:
       - broker
       - mongo
+      # So a stop of the whole stack stops the adapter first: it sends its
+      # waiting points when it stops (#2114).
+      - influxdb
     restart: unless-stopped
     networks:
       - automation
