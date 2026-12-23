@@ -40,7 +40,7 @@ temporary file in its place). The node image may be pulled (see below).
 
 - **Writers and streams** come from `docker compose config`. Every service
   with a `RAW_DIR` is a writer. Its stream is `STREAM` or `COLLECTION`, and
-  its file name part is `SERVICE_NAME`. `monitoring` and `solar-adapter` both write the
+  its file name part is `SERVICE_NAME`. `monitoring` and `solar` both write the
   `monitoring` stream, so the two files of a day are counted together. The
   notes column shows each writer's share.
 - **Raw directory**: the host side of the `RAW_DIR` bind mount. Compose has

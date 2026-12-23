@@ -58,9 +58,15 @@ test('every serial port has one reader', () => {
 
 // The port of a moved bus is the one in the old reader's config, which stays
 // in the repo for the move back (docs/ya-modbus.md).
-for (const [bus, service] of [['tetriary', 'tetriary-power'], ['main', 'main-power'], ['secondary', 'secondary-power'], ['solar', 'solar']]) {
+for (const [bus, service] of [['tetriary', 'tetriary-power'], ['main', 'main-power'], ['secondary', 'secondary-power']]) {
   test(`the ${bus} port is read by the ya-modbus bridge, not by the old reader`, () => {
     const { modbus: { port } } = require(join(root, `config/modbus-serial/${bus}.config.js`))
     assert.deepEqual(readers.filter((r) => r.port === port), [{ service, image: 'ya-modbus-bridge', port }])
   })
 }
+
+// Moved on 2026-12-23 and moved back the same day (#1903, docs/ya-modbus.md).
+test('the solar port is read by the old reader', () => {
+  const { modbus: { port } } = require(join(root, 'config/modbus-serial/solar.config.js'))
+  assert.deepEqual(readers.filter((r) => r.port === port), [{ service: 'solar', image: 'modbus-serial', port }])
+})
