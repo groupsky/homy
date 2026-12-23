@@ -104,6 +104,7 @@ playground.gates.mqtt.on('message', (msgTopic, payload, packet) => {
     retainedState.set(msgTopic, { payload: payloadJson })
   }
 
+  // Copy the list: a bot that joins during this loop gets the replay, not both.
   for (const subscription of [...mqttSubscriptions[msgTopic]]) {
     deliver(msgTopic, subscription, payloadJson)
   }

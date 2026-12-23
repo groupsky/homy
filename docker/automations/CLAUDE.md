@@ -312,6 +312,8 @@ const subscribe = (topic, callback) => {
 - The framework automatically parses incoming JSON payloads with `contentProcessors.json.read()`
 - **Correct**: `mqtt.subscribe(topic, (payload) => { const value = payload.state })`
 - **Incorrect**: `mqtt.subscribe(topic, (payload) => { const data = JSON.parse(payload) })`
+- Several bots can share a topic; only the first one subscribes at the broker. When the broker has sent a retained message on the topic, a bot that joins later gets the latest value once, just after `subscribe` is called. So set up the state that the callback uses before you subscribe
+- A topic with no retained message is never replayed, so a later bot does not get an old command
 
 ### Malformed Payload Handling
 
