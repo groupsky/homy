@@ -7,9 +7,10 @@
 // before it kills the process.
 //
 // The returned function takes the reason for the log and the exit code to use
-// when every point was written: 0 for a stop signal, 1 for a failure. The code
-// is always 1 when points were lost or the flush was cut off. Only the first
-// call counts.
+// when every point that was waiting at the stop is written: 0 for a stop
+// signal, 1 for a failure. The code is always 1 when the stop lost points or
+// the flush was cut off. Points lost earlier do not count. Only the first call
+// counts.
 module.exports = ({
   writeApis,
   stop = () => {},
@@ -49,8 +50,9 @@ module.exports = ({
     // does not change the exit code.
     clearTimeout(timer)
     // The MQTT connections are closed by force; give them a moment, but a slow
-    // close is not waited for.
-    await Promise.race([stopped, new Promise((resolve) => setTimeout(resolve, 200).unref())])
+    // close is not waited for. This timer also keeps the process alive until
+    // exit() sets the code, so it must not be unref'ed.
+    await Promise.race([stopped, new Promise((resolve) => setTimeout(resolve, 200))])
     exit(code)
   }
 

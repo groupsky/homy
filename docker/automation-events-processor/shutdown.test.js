@@ -1,3 +1,4 @@
+const {spawnSync} = require('child_process')
 const {InfluxDB, Point} = require('@influxdata/influxdb-client')
 const createShutdown = require('./shutdown')
 const createWriteApi = require('./tracked-write-api')
@@ -261,6 +262,17 @@ describe('shutdown', () => {
     await createShutdown({writeApis: [writeApi], stop: () => new Promise(() => {}), exit, log: () => {}, msTimeout: 300})('SIGTERM')
 
     expect(exit).toHaveBeenCalledWith(0)
+  })
+
+  // A separate process: Jest itself keeps the event loop alive and would hide a
+  // process that ends before exit() is called.
+  it('ends the process with the given code when MQTT never closes', () => {
+    const script = `require('./shutdown')({
+      writeApis: [{close: async () => {}}],
+      stop: () => new Promise(() => {}),
+    })('MQTT connection lost', 1)`
+    const {status} = spawnSync('node', ['-e', script], {cwd: __dirname, timeout: 10000})
+    expect(status).toBe(1)
   })
 
   it('exits with the given code after the flush', async () => {

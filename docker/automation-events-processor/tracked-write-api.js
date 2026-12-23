@@ -12,9 +12,11 @@ const MAX_RETRY_TIME_MS = 60 * 60 * 1000
 // never reached, also when a server asks for quick retries (Retry-After).
 const MAX_RETRIES = 1e9
 // The memory limit: lines that wait for a retry, per write API. The client
-// drops the oldest ones above it. One hour of a bus with 8 messages per second
-// fits. Nine full buffers (one per mqtt-influx bridge) with lines of 256 bytes
-// measured about 225 MB for the whole process, under its 256 MB limit.
+// drops the oldest ones above it. It holds one hour at 8 lines per second, or
+// 10 minutes at 53 (one message can make several lines). Most lines are 100 to
+// 250 bytes. mqtt-influx has nine write APIs in a 256 MB container: all nine
+// full with 256-byte lines just fit, with 400-byte lines they do not. A real
+// outage fills only the busy ones. Measure again before raising this.
 const MAX_BUFFER_LINES = 32000
 // The pause between retries while closing. Without it a refused connection
 // would be retried in a tight loop.
