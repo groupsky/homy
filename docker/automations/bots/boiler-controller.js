@@ -196,8 +196,9 @@ module.exports = (name, {
       for (const timer of timers) clearInterval(timer)
       persistedCache.externalOnSince = null
       if (contactorState || heaterOn()) {
-        // The next start must know this OFF as the controller's own
-        this.stopCommand = { state: false, at: Date.now() }
+        // The next start must know this OFF, and an ON still on its way, as
+        // the controller's own
+        this.unansweredCommands = [...recentCommands, { state: false, at: Date.now() }]
         return mqtt.publish(boilerRelayTopic, { state: false })
       }
     }
@@ -256,7 +257,7 @@ module.exports = (name, {
     // after a command shows its result.
     const COMMAND_SETTLE_MS = 10 * 1000
     // Commands of the last commandConfirmMs that no reading has answered yet.
-    let recentCommands = this.stopCommand ? [this.stopCommand] : [] // { state, at }
+    let recentCommands = this.unansweredCommands ?? [] // { state, at }
     let externalOn = null // { since }: an outside ON being kept
     let externalOff = null // { since }: an outside OFF being respected
     const commandPending = (state) => commanded !== null && commanded.state === state &&
