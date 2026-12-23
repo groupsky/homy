@@ -4,7 +4,7 @@
 const fs = require('fs')
 const mqtt = require('mqtt')
 const {createDayFileWriter} = require('./day-file-writer')
-const {createAdapter, devicesFromBridgeConfig} = require('./adapter')
+const {createAdapter, createWriteHandler, devicesFromBridgeConfig} = require('./adapter')
 
 // The first line of the file named by NAME_FILE, or else NAME.
 function fileEnv(name) {
@@ -55,8 +55,8 @@ if (process.env.MONGODB_URL) {
   insert = (doc) => collection && collection.insertOne(doc)
 }
 
-// InfluxDB is optional too: only `secondary` writes its readings there, as
-// its old reader did (measurement `raw`, tag bus=secondary).
+// InfluxDB is optional too: only the buses whose old readings are used from
+// there write it (docs/ya-modbus.md).
 let influx = null
 if (process.env.INFLUXDB_URL) {
   const {createInfluxWriter} = require('./influxdb')
@@ -70,12 +70,16 @@ if (process.env.INFLUXDB_URL) {
   })
 }
 
+const publish = (topic, payload) => client.publish(topic, payload)
+// Throws at startup when a device allows writes and SUBSCRIBE_TOPIC is not set.
+const writes = createWriteHandler({devices, subscribeTopic: process.env.SUBSCRIBE_TOPIC, publish})
+
 const client = mqtt.connect(mqttUrl)
 
 const handle = createAdapter({
   devices,
   publishTopic,
-  publish: (topic, payload) => client.publish(topic, payload),
+  publish,
   writer,
   insert,
   influx,
@@ -83,10 +87,13 @@ const handle = createAdapter({
 
 // Registered once, before connecting, so a reconnect does not add a second
 // listener.
-client.on('message', handle)
+client.on('message', (topic, payload, packet) => {
+  handle(topic, payload)
+  writes.handle(topic, payload, packet)
+})
 
 client.on('connect', () => {
-  const topics = devices.map((device) => device.topic)
+  const topics = [...devices.map((device) => device.topic), ...writes.topics]
   client.subscribe(topics, (err) => {
     if (err) {
       console.error('Failure subscribing to', topics, err)

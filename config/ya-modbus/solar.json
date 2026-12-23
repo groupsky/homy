@@ -1,0 +1,27 @@
+{
+  "mqtt": {
+    "url": "mqtt://broker",
+    "clientId": "ya-modbus-solar"
+  },
+  "topicPrefix": "ya-modbus",
+  "devices": [
+    {
+      "deviceId": "solar_heater",
+      "driver": "@ya-modbus/driver-microsyst-sr04",
+      "allowWrites": true,
+      "connection": {
+        "type": "rtu",
+        "port": "/dev/serial/by-path/pci-0000:00:14.0-usb-0:2:1.0-port0",
+        "baudRate": 9600,
+        "parity": "none",
+        "dataBits": 8,
+        "stopBits": 1,
+        "slaveId": 1,
+        "timeout": 400
+      },
+      "polling": {
+        "interval": 900
+      }
+    }
+  ]
+}

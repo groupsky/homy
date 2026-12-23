@@ -14,11 +14,23 @@
  *   old reader's influxdb integration was for `secondary`).
  *
  * The reading has the old field names, in the old order, then `_tz` (the
- * message timestamp), `_addr`, `_type` and `device`. There is no `_ms`: the
- * bridge does not publish the read time.
+ * message timestamp), `_addr`, `_type` and `device`. There is no `_ms`, the
+ * read time.
  *
  * A device of a new driver needs only a table in mappings/<type>.js, where
- * the type is the driver package name without `@ya-modbus/driver-`.
+ * the type is the driver package name without `@ya-modbus/driver-`. Each old
+ * field is one of:
+ *
+ * - a data point id;
+ * - a function of the message data, for a value the bridge gives in another
+ *   form; undefined leaves the field out;
+ * - a nested table, for a nested object of the old reading.
+ *
+ * Commands go the other way: a message on the old write topic of a device
+ * becomes a message on the bridge's `<topicPrefix>/<deviceId>/set`. This is on
+ * only for the devices with `allowWrites` in the bridge config, and each of
+ * them needs writes/<type>.js: a function that checks the old message and
+ * returns the data points to write, or throws.
  */
 
 const DRIVER_PREFIX = '@ya-modbus/driver-'
@@ -26,9 +38,9 @@ const DRIVER_PREFIX = '@ya-modbus/driver-'
 // The bridge's own default (packages/mqtt-bridge README, `topicPrefix`).
 const DEFAULT_TOPIC_PREFIX = 'modbus'
 
-function loadMapping(type) {
+function loadOptional(path) {
   try {
-    return require(`./mappings/${type}`)
+    return require(path)
   } catch (err) {
     if (err.code === 'MODULE_NOT_FOUND') return null
     throw err
@@ -38,33 +50,60 @@ function loadMapping(type) {
 /**
  * The devices of a bridge config file, each with its data topic, address,
  * old reader type and field mapping. Throws on a driver without a mapping,
- * so the adapter does not start and silently drop that device.
+ * so the adapter does not start and silently drop that device. The same for a
+ * device that allows writes and has no write function.
  */
 function devicesFromBridgeConfig(config) {
   if (!Array.isArray(config?.devices) || config.devices.length === 0) {
     throw new Error('the bridge config has no devices')
   }
   const prefix = config.topicPrefix ?? DEFAULT_TOPIC_PREFIX
-  return config.devices.map(({deviceId, driver, connection}) => {
+  return config.devices.map(({deviceId, driver, connection, allowWrites}) => {
     const type = typeof driver === 'string' && driver.startsWith(DRIVER_PREFIX)
       ? driver.slice(DRIVER_PREFIX.length)
       : null
-    const mapping = type && /^[a-z0-9-]+$/.test(type) ? loadMapping(type) : null
+    const mapping = type && /^[a-z0-9-]+$/.test(type) ? loadOptional(`./mappings/${type}`) : null
     if (!mapping) {
       throw new Error(`device ${deviceId}: no mapping for driver ${driver} (expected mappings/<type>.js)`)
     }
-    return {name: deviceId, address: connection?.slaveId, type, mapping, topic: `${prefix}/${deviceId}/data`}
+    const toWrite = allowWrites === true ? loadOptional(`./writes/${type}`) : null
+    if (allowWrites === true && !toWrite) {
+      throw new Error(`device ${deviceId}: allowWrites is set, but there is no writes/${type}.js`)
+    }
+    return {
+      name: deviceId,
+      address: connection?.slaveId,
+      type,
+      mapping,
+      topic: `${prefix}/${deviceId}/data`,
+      toWrite,
+      setTopic: `${prefix}/${deviceId}/set`,
+    }
   })
+}
+
+/** The old fields of one mapping table. */
+function mapFields(mapping, data) {
+  const fields = {}
+  for (const [field, source] of Object.entries(mapping)) {
+    // A data point the message does not have is left out, not set to
+    // undefined: undefined would be null in Mongo and missing in JSON.
+    if (typeof source === 'string') {
+      if (Object.prototype.hasOwnProperty.call(data, source)) fields[field] = data[source]
+    } else if (typeof source === 'function') {
+      const value = source(data)
+      if (value !== undefined) fields[field] = value
+    } else {
+      const nested = mapFields(source, data)
+      if (Object.keys(nested).length > 0) fields[field] = nested
+    }
+  }
+  return fields
 }
 
 /** The old reader's reading for one bridge data message. */
 function toReading(message, device) {
-  const reading = {}
-  for (const [field, id] of Object.entries(device.mapping)) {
-    // A data point the message does not have is left out, not set to
-    // undefined: undefined would be null in Mongo and missing in JSON.
-    if (Object.prototype.hasOwnProperty.call(message.data, id)) reading[field] = message.data[id]
-  }
+  const reading = mapFields(device.mapping, message.data)
   reading._tz = message.timestamp
   reading._addr = device.address
   reading._type = device.type
@@ -149,4 +188,47 @@ function createAdapter({devices, publishTopic, publish, writer, insert, influx})
   }
 }
 
-module.exports = {createAdapter, devicesFromBridgeConfig, toReading}
+/**
+ * The handler of the old write topics, with the topics to subscribe to: one
+ * full topic for each device that allows writes, never a wildcard. Several
+ * buses share a topic prefix (`solar` and `monitoring`), so the messages for
+ * the devices of another bus must not get here.
+ *
+ * @param devices from devicesFromBridgeConfig
+ * @param subscribeTopic the old write topic; `{name}` is replaced by the
+ *   device name. Must be set when a device allows writes.
+ * @param publish (topic, payload) => void, the MQTT publish
+ */
+function createWriteHandler({devices, subscribeTopic, publish}) {
+  const writable = devices.filter((device) => device.toWrite)
+  if (writable.length > 0 && !subscribeTopic?.includes('{name}')) {
+    throw new Error('SUBSCRIBE_TOPIC with {name} must be set: a device in the bridge config allows writes')
+  }
+  const byTopic = new Map(writable.map((device) => [subscribeTopic.replace(/\{name\}/g, device.name), device]))
+
+  const handle = (topic, payload, packet) => {
+    const device = byTopic.get(topic)
+    if (!device) return
+
+    // The broker hands a retained command to every new subscription, so a
+    // restart would send an old command again, as in the old reader (#1708).
+    if (packet?.retain) {
+      console.log(`[adapter] ignored a retained message on ${topic}`)
+      return
+    }
+
+    let values
+    try {
+      values = device.toWrite(JSON.parse(payload.toString()))
+    } catch (err) {
+      console.error(`[adapter] refused a write on ${topic}: ${err.message}`)
+      return
+    }
+    publish(device.setTopic, JSON.stringify(values))
+    console.log(`[adapter] sent a write to ${device.setTopic}: ${Object.keys(values).join(', ')}`)
+  }
+
+  return {topics: [...byTopic.keys()], handle}
+}
+
+module.exports = {createAdapter, createWriteHandler, devicesFromBridgeConfig, toReading}

@@ -67,9 +67,11 @@ MongoDB `_id` of the same reading, not data. They were left in place; ignore the
      - stab-em (OR-WE-516, addr 77) - Stabilizer energy meter
    - **Data**: Temperature control data and additional energy monitoring
 
-6. **modbus-serial-solar** → `solar` measurement
-   - **Device**: Solar heater controller (Microsyst SR04, addr 1)
+6. **modbus-serial-solar** → `xymd1` measurement, `bus=monitoring`
+   - **Device**: Solar heater controller (`solar_heater`, Microsyst SR04, addr 1)
    - **Data**: Solar heating system control and monitoring
+   - **Since the move to ya-modbus** (#1903) `solar-adapter` writes these
+     points, the same as the old reader did.
 
 7. **modbus-serial-inverter** → `inverter` measurement
    - **Device**: Solar PV inverter (Huawei SUN2000, TCP connection)
@@ -243,9 +245,9 @@ ya-modbus (#1803): `secondary-adapter` writes the same points.
 
 ### Specialized System Monitoring
 
-#### `solar` Measurement
-**Source**: modbus-serial-solar → Solar thermal system controller
-**Tag Structure**: `bus: "solar"`, `device: "solar_heater"`
+#### Solar thermal controller (in `xymd1`)
+**Source**: `solar-adapter` (the old reader until #1903) → Solar thermal system controller
+**Tag Structure**: `bus: "monitoring"`, `device.name: "solar_heater"`
 **Fields**: Solar thermal controller data (Microsyst SR04)
 **Use Cases**: Solar thermal system optimization, controller status monitoring
 
@@ -995,7 +997,7 @@ JSON line per reading, in daily files:
 
 `<stream>` is the service's `COLLECTION` (`main`, `secondary`, `tetriary`,
 `monitoring`, `monitoring2`, `dry-switches`, `inverter`), `<service>` its
-compose service name (`monitoring` and `solar` both write the `monitoring`
+compose service name (`monitoring` and `solar-adapter` both write the `monitoring`
 stream, each to its own file), and the day is the UTC day of the reading's
 `_tz`. A line holds the same fields as the MongoDB document, without `_id`.
 A host-side job turns finished days into Parquet.
