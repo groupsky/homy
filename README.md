@@ -61,7 +61,9 @@ The example files are enough for the check above, not for a running house:
 * **Devices:** the files in `config/` name my devices and serial ports. Change
   them to yours. Services that read a device do not work without it.
 
-Then start one service at a time and read its log, for example the MQTT broker:
+Then start one service at a time and read its log, for example the MQTT broker.
+It opens port 1883 without a login on all network addresses of the machine, so
+read [Security](#security) first:
 
 ```bash
 docker compose up -d broker
@@ -78,9 +80,13 @@ docker compose logs -f broker
   `http://grafana.<DOMAIN>`, with `DOMAIN` from `.env`. They have no published
   port. The `ingress` service answers for them on `INGRESS_ADDRESS`, which you
   reach from the Docker host or through the VPN. Your DNS or hosts file must
-  point the names to that address. A new Home Assistant answers with error 400
-  there until it trusts the ingress:
-  [scripts/ha-provision](scripts/ha-provision/README.md) sets that.
+  point the names to that address.
+* A new Home Assistant answers with error 400 there until it trusts the
+  ingress. For the first setup, open it from the Docker host at
+  `http://<address of the ha container>:8123` (`docker inspect` shows the
+  address). Make your admin user and a long-lived access token there. Then run
+  [scripts/ha-provision](scripts/ha-provision/README.md) with `--http-only`.
+  Without that option it also applies the names and dashboards of my house.
 * WireGuard VPN: UDP port 51820 (`VPN_PUBLIC_PORT`).
 
 ### VPN clients
@@ -97,7 +103,8 @@ The files for each client are then in `data/wireguard/peer_<name>/`. They hold
 private keys, so keep them secret. Before you use `peer_<name>.conf`, add this
 line to its `[Peer]` part, with the text from the file
 `presharedkey-peer_<name>`. The server expects this key, and the client file
-does not have it:
+does not have it. The QR code (`peer_<name>.png`, also in the log) does not have
+it either, so do not use that:
 
 ```ini
 PresharedKey = <text from presharedkey-peer_<name>>
