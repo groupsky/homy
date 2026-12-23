@@ -3,6 +3,7 @@ name: Test MQTT Car User
 # Integration test for the car-only MQTT user (#1962): the real broker image
 # and config, the car user's ACL on the login-only listener, and a broker
 # without a password file. See .github/scripts/test-mqtt-car-user/run.sh.
+# networks.sh checks the broker's networks in docker-compose.yml (#2102).
 
 on:
   push:
@@ -14,6 +15,9 @@ on:
       - 'docker-compose.yml'
       - 'example.env'
       - '.github/scripts/test-mqtt-car-user/**'
+      # networks.sh uses the subnet check
+      - 'scripts/check-subnets/**'
+      - 'scripts/lib/**'
       - '.github/workflows/test-mqtt-car-user.yml'
   pull_request:
     paths:
@@ -22,6 +26,9 @@ on:
       - 'docker-compose.yml'
       - 'example.env'
       - '.github/scripts/test-mqtt-car-user/**'
+      # networks.sh uses the subnet check
+      - 'scripts/check-subnets/**'
+      - 'scripts/lib/**'
       - '.github/workflows/test-mqtt-car-user.yml'
   workflow_dispatch:
 
@@ -38,3 +45,6 @@ jobs:
 
       - name: Run integration test
         run: .github/scripts/test-mqtt-car-user/run.sh
+
+      - name: Check the broker's networks
+        run: .github/scripts/test-mqtt-car-user/networks.sh

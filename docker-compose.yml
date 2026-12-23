@@ -97,7 +97,9 @@ services:
     restart: unless-stopped
     networks:
       - automation
-      - dmz
+      # Only for the published ports below: `automation` is internal, and
+      # Docker publishes no port of a container that is only on internal networks.
+      - mqtt-ports
     security_opt:
       - no-new-privileges:true
     ports:
@@ -1228,6 +1230,13 @@ networks:
     ipam:
       config:
         - subnet: $INGRESS_SUBNET
+  # Only for the broker's published ports; no other service joins it. Must not
+  # be internal: then Docker would not publish the ports.
+  # Pinned: Docker's own choice can be a range that the host's LAN uses.
+  mqtt-ports:
+    ipam:
+      config:
+        - subnet: ${MQTT_PORTS_SUBNET:-10.29.1.0/24}
   # internal networks for testing vpn access
   test-internal:
     internal: true
