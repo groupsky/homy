@@ -14,7 +14,8 @@ Good places to start reading:
 * [ARCHITECTURE.md](ARCHITECTURE.md): how the parts work together
 * [docker/automations](docker/automations/): the automation engine and its bots
 * [config/automations/config.js](config/automations/config.js): what the bots do in this house
-* [docs/CLAUDE.md](docs/CLAUDE.md): the list of all other documents
+* [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md): how a new version gets to the server
+* [docs/CLAUDE.md](docs/CLAUDE.md): the index of the technical documents
 
 ## First steps
 
@@ -77,7 +78,9 @@ docker compose logs -f broker
   `http://grafana.<DOMAIN>`, with `DOMAIN` from `.env`. They have no published
   port. The `ingress` service answers for them on `INGRESS_ADDRESS`, which you
   reach from the Docker host or through the VPN. Your DNS or hosts file must
-  point the names to that address.
+  point the names to that address. A new Home Assistant answers with error 400
+  there until it trusts the ingress:
+  [scripts/ha-provision](scripts/ha-provision/README.md) sets that.
 * WireGuard VPN: UDP port 51820 (`VPN_PUBLIC_PORT`).
 
 ### VPN clients
@@ -90,9 +93,18 @@ the names of your clients, for example `VPN_PEERS=phone,laptop`. Then run:
 docker compose up -d vpn
 ```
 
-The file for each client is then in `data/wireguard/peer_<name>/`. It holds a
-private key, so keep it secret. To add a client later, add its name to
-`VPN_PEERS` and run the command again.
+The files for each client are then in `data/wireguard/peer_<name>/`. They hold
+private keys, so keep them secret. Before you use `peer_<name>.conf`, add this
+line to its `[Peer]` part, with the text from the file
+`presharedkey-peer_<name>`. The server expects this key, and the client file
+does not have it:
+
+```ini
+PresharedKey = <text from presharedkey-peer_<name>>
+```
+
+To add a client later, add its name to `VPN_PEERS` and run the command again.
+This writes all client files again, without the added line.
 
 ### Security
 
