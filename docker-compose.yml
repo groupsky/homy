@@ -557,15 +557,35 @@ services:
     mem_limit: *node-mem-limit
     logging: *default-logging
 
+  # The solar bus runs on ya-modbus (#1903), as tetriary does (see the comment
+  # at tetriary-power). Its one device keeps the topics of the monitoring bus.
+  # The adapter also takes the old write topic (sr04-sync-clock sets the clock)
+  # and writes InfluxDB `xymd1`, as the old reader did.
   solar:
-    image: ghcr.io/groupsky/homy/modbus-serial:${IMAGE_TAG:-latest}
-    build: docker/modbus-serial
+    image: ghcr.io/groupsky/homy/ya-modbus-bridge:${IMAGE_TAG:-latest}
+    build: docker/ya-modbus-bridge
+    depends_on:
+      - broker
+    restart: unless-stopped
+    privileged: true
+    networks:
+      - automation
+    security_opt:
+      - no-new-privileges:true
+    volumes:
+      - /dev/bus/usb:/dev/bus/usb
+      - /dev/serial:/dev/serial
+      - ${CONFIG_PATH}/ya-modbus/solar.json:/etc/ya-modbus/config.json:ro
+    mem_limit: *node-mem-limit
+    logging: *default-logging
+
+  solar-adapter:
+    image: ghcr.io/groupsky/homy/ya-modbus-adapter:${IMAGE_TAG:-latest}
+    build: docker/ya-modbus-adapter
     depends_on:
       - broker
       - mongo
-      - influxdb
     restart: unless-stopped
-    privileged: true
     networks:
       - automation
     security_opt:
@@ -576,16 +596,15 @@ services:
       - mongo_root_username
       - mongo_root_password
     environment:
+      - BROKER=mqtt://broker
+      - TOPIC=/modbus/monitoring/{name}/reading
+      - SUBSCRIBE_TOPIC=/modbus/monitoring/{name}/write
       - MONGODB_URL=mongodb://mongo:27017/${MONGO_DATABASE}?authSource=admin
       - MONGODB_USERNAME_FILE=/run/secrets/mongo_root_username
       - MONGODB_PASSWORD_FILE=/run/secrets/mongo_root_password
       - COLLECTION=monitoring
-      - SERVICE_NAME=solar
+      - SERVICE_NAME=solar-adapter
       - RAW_DIR=/data/raw
-      - CONFIG=/etc/config.js
-      - BROKER=mqtt://broker
-      - TOPIC=/modbus/monitoring/{name}/reading
-      - SUBSCRIBE_TOPIC=/modbus/monitoring/{name}/write
       - INFLUXDB_URL=http://influxdb:8086
       - INFLUXDB_USERNAME_FILE=/run/secrets/influxdb_write_user
       - INFLUXDB_PASSWORD_FILE=/run/secrets/influxdb_write_user_password
@@ -593,9 +612,7 @@ services:
       - INFLUXDB_TAGS={"bus":"monitoring"}
       - INFLUXDB_MEASUREMENT=xymd1
     volumes:
-      - /dev/bus/usb:/dev/bus/usb
-      - /dev/serial:/dev/serial
-      - ${CONFIG_PATH}/modbus-serial/solar.config.js:/etc/config.js:ro
+      - ${CONFIG_PATH}/ya-modbus/solar.json:/etc/ya-modbus/config.json:ro
       - ${RAW_DATA_PATH:?set RAW_DATA_PATH in .env (see example.env)}:/data/raw
     mem_limit: *node-mem-limit
     logging: *default-logging
