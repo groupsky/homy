@@ -459,6 +459,16 @@ describe('StateManager', () => {
 
     const readSaved = async () => JSON.parse(await fs.readFile(statePath, 'utf8')).state
     const debounce = () => new Promise(resolve => setTimeout(resolve, 30))
+    // A loaded machine can be slow, so wait for the result and not for a time.
+    const waitForSaved = async (file, text) => {
+      const end = Date.now() + 4000
+      let saved
+      do {
+        await new Promise(resolve => setTimeout(resolve, 5))
+        saved = await fs.readFile(file, 'utf8').then(data => JSON.parse(data).state, () => undefined)
+      } while (saved?.text !== text && Date.now() < end)
+      expect(saved).toEqual({ text })
+    }
 
     // The first write opens and truncates the file, then stops until
     // releaseFirst() is called, like a slow disk. The other writes are normal.
@@ -510,10 +520,8 @@ describe('StateManager', () => {
     it('does not hold up the saves of another bot', async () => {
       const other = await stateManager.createBotState('other-bot', { text: null })
       other.text = 'x'
-      await debounce()
 
-      const saved = JSON.parse(await fs.readFile(path.join(TEST_STATE_DIR, 'other-bot.json'), 'utf8'))
-      expect(saved.state).toEqual({ text: 'x' })
+      await waitForSaved(path.join(TEST_STATE_DIR, 'other-bot.json'), 'x')
     })
 
     it.each([
@@ -538,8 +546,7 @@ describe('StateManager', () => {
       stateManager.debounceMs = 10000
       botState.text = 'newest'
       releaseFirst()
-      while (!await fs.access(statePath).then(() => true, () => false)) await debounce()
-      await debounce()
+      await waitForSaved(statePath, LONG)
 
       await stateManager.cleanup()
 
@@ -553,10 +560,43 @@ describe('StateManager', () => {
       await debounce()
 
       releaseFirst()
+
+      await waitForSaved(statePath, 'newest')
+      await stateManager.cleanup()
+      expect(errorSpy).toHaveBeenCalledTimes(1)
+      expect(written).toEqual([LONG, 'newest'])
+    })
+
+    it('cleanup() also writes a change that comes while it waits', async () => {
+      botState.text = 'before'
+      const cleanup = stateManager.cleanup()
+      stateManager.debounceMs = 10000
+      botState.text = 'during'
+
+      releaseFirst()
+      await cleanup
+
+      expect(await readSaved()).toEqual({ text: 'during' })
+    })
+
+    it('cleanup() waits for the slow save of one bot when the save of another fails', async () => {
+      const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {})
+      const rename = fs.rename
+      jest.spyOn(fs, 'rename').mockImplementation(async (from, to) => {
+        if (to.endsWith('failing-bot.json')) throw new Error('Disk full')
+        return rename(from, to)
+      })
+      const failing = await stateManager.createBotState('failing-bot', { text: null })
+      failing.text = 'x'
+      botState.text = 'newest'
+
+      const cleanup = stateManager.cleanup()
       await debounce()
+      releaseFirst()
+      await cleanup
 
       expect(await readSaved()).toEqual({ text: 'newest' })
-      expect(errorSpy).toHaveBeenCalledTimes(1)
+      expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('during cleanup'), expect.any(Error))
     })
   })
 
@@ -566,7 +606,9 @@ describe('StateManager', () => {
     const botState = await stateManager.createBotState('retry-bot', { count: 0 })
     jest.spyOn(fs, 'rename').mockRejectedValueOnce(new Error('Disk full'))
     botState.count = 1
-    await new Promise(resolve => setTimeout(resolve, 50))
+    const end = Date.now() + 4000
+    while (!console.error.mock.calls.length && Date.now() < end) await new Promise(resolve => setTimeout(resolve, 5))
+    expect(console.error).toHaveBeenCalledTimes(1)
 
     await stateManager.cleanup()
 

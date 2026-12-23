@@ -3,6 +3,8 @@ const path = require('path')
 const { reactive, watch } = require('@vue/reactivity')
 const stringify = require('fast-json-stable-stringify')
 
+const MAX_CLEANUP_FLUSHES = 10
+
 function handleStateMigration(botName, cachedData, version, defaultState, migrate) {
   if (cachedData === null) {
     return structuredClone(defaultState)
@@ -165,8 +167,9 @@ class StateManager {
         await this._saveToDisk(botName, state)
       } catch (error) {
         console.error(`[StateManager] Failed to save state for bot ${botName}:`, error)
-        // Leave a mark without a timer, so flushAll tries again.
-        if (!this.writeTimeouts.has(botName)) {
+        // Leave a mark without a timer, so flushAll tries again. Not needed when
+        // a newer state is about to be saved.
+        if (!this.writeTimeouts.has(botName) && !this.runningSaves.has(botName)) {
           this.writeTimeouts.set(botName, null)
         }
       }
@@ -226,11 +229,28 @@ class StateManager {
     }
 
     this.writeTimeouts.clear()
-    await Promise.all(flushPromises)
+    // Wait for all bots, also when the save of one fails.
+    const results = await Promise.allSettled(flushPromises)
+    const failed = results.find(({ status }) => status === 'rejected')
+    if (failed) {
+      throw failed.reason
+    }
   }
 
+  // Used at shutdown, so a failed save is logged and does not stop the rest.
   async cleanup() {
-    await this.flushAll()
+    // Bots still run here: a change during a flush needs one more. The limit
+    // is for a bot that never stops changing its state.
+    for (let round = 0; round < MAX_CLEANUP_FLUSHES; round++) {
+      try {
+        await this.flushAll()
+      } catch (error) {
+        console.error('[StateManager] Failed to save state during cleanup:', error)
+      }
+      if (this.writeTimeouts.size === 0 && this.runningSaves.size === 0) {
+        break
+      }
+    }
     this.cache.clear()
     this.reactiveStates.clear()
   }
