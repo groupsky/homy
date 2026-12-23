@@ -7,6 +7,7 @@ module.exports = (jest, {
   stateTopic = 'z2m/house1/floor1-alarm',
   commandTopic = 'z2m/house1/floor1-alarm/set',
   latencyMs = 0,
+  echoMs = 0, // subscribers of the command topic see each command this much later
   silent = false, // it never reports anything
   maxSec = Infinity, // it stops by itself after this time
   neverStops = false, // it ignores its duration
@@ -35,7 +36,13 @@ module.exports = (jest, {
 
   const receive = (payload, echo = true) => {
     siren.sent.push([Date.now() - siren.startedAt, payload])
-    if (echo) deliver(commandTopic, payload)
+    apply(payload)
+    // Last: a subscriber may answer with a command, which reaches the siren later
+    if (echo && echoMs > 0) setTimeout(() => deliver(commandTopic, payload), echoMs)
+    else if (echo) deliver(commandTopic, payload)
+  }
+
+  const apply = (payload) => {
     const [[key, value]] = Object.entries(payload)
     if (key === 'duration') { duration = value; return }
     if (key === 'alarm') {

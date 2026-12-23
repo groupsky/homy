@@ -10,6 +10,10 @@
  * helper waits `settingGapMs` and then goes on, so `alarm: true` is sent
  * 3 x settingGapMs after play().
  *
+ * When a setting of another sender lands after the own one and before the
+ * `alarm: true`, the own one is sent again at once. The time of `alarm: true`
+ * does not change.
+ *
  * While a sound should play:
  * - the siren reports that it stopped early: it sounds again for the rest of
  *   the time, unless somebody else sent `alarm: false`;
@@ -34,6 +38,10 @@ const LAST_SEEN_STEP_MS = 1000
 // How much longer than its sound a command may wait for the broker. After that
 // the sound counts as over, so it does not hold back other sounds for ever.
 const UNSENT_MAX_MS = 60 * 1000
+
+// How often one setting is sent again in one run of the settings. Without a
+// limit, two senders that both do this would never stop.
+const MAX_SETTING_REPEATS = 3
 
 // command topic -> bot name -> its siren
 const sirensByTopic = new Map()
@@ -73,6 +81,8 @@ module.exports = ({
   //   replacedSound     a sound that this one replaces may still play
   //   alarmAt           when it was last sent; null during the settings
   //   commandAt         the same, but set before the message is sent
+  //   settings          the settings sent so far, only until `alarm: true`:
+  //                     key -> { value, landed, repeats }
   //   failed            the last `alarm: true` was not sent
   //   endAt             when the sound should end; null before the first alarm
   //   confirmed         the siren reported `alarm: true` since the last one was sent
@@ -197,6 +207,7 @@ module.exports = ({
 
   const sendAlarm = () => {
     const run = current
+    run.settings = null
     // A repeat after an early stop: its time may be over by now
     if (run.alarmSent && (run.stoppedByOther || Date.now() >= run.endAt)) return
     run.alarmSent = true
@@ -205,9 +216,29 @@ module.exports = ({
     publishAlarm(run, false)
   }
 
+  // Every subscriber sees the commands in the order in which they reached the
+  // broker. So another value counts only after the own message came back
+  // (`landed`): one that comes sooner was there before it, for example the
+  // setting of a sound that this one replaced.
+  // Nothing here touches the timer of the next step, so the alarm is never late.
+  const checkSettings = (payload) => {
+    for (const [key, setting] of current?.settings ?? []) {
+      const value = payload?.[key]
+      if (value === undefined) continue
+      if (value === setting.value) {
+        setting.landed = true
+      } else if (setting.landed && setting.repeats < MAX_SETTING_REPEATS) {
+        setting.landed = false
+        setting.repeats += 1
+        send({ [key]: setting.value }, `alarm setting ${key} again`)
+      }
+    }
+  }
+
   const sendSettings = () => {
     const run = current
     run.alarmAt = null
+    run.settings = new Map()
     const { volume, melody, durationSec } = run.sound
     const duration = run.endAt == null ? durationSec : Math.ceil((run.endAt - Date.now()) / 1000)
     const settings = [['volume', volume], ['melody', melody], ['duration', duration]]
@@ -216,6 +247,8 @@ module.exports = ({
       if (dropWhenDisabled()) return
       if (settings.length === 0) return sendAlarm()
       const [key, value] = settings.shift()
+      // Set before the message is sent: it may come back at once
+      run.settings.set(key, { value, landed: false, repeats: 0 })
       send({ [key]: value }, `alarm setting ${key}`)
       after(settingGapMs, next)
     }
@@ -229,6 +262,7 @@ module.exports = ({
     alarmSent: false,
     alarmAt: null,
     commandAt: null,
+    settings: null,
     failed: false,
     endAt: null,
     confirmed: false,
@@ -282,6 +316,7 @@ module.exports = ({
   // One that comes before the first `alarm: true` is ignored: it is meant for
   // another sound, and must not drop this one.
   const onCommand = (payload) => {
+    checkSettings(payload)
     if (payload?.alarm === true) clearTimeout(stopTimer)
     if (!current?.alarmSent || typeof payload?.alarm !== 'boolean') return
     current.stoppedByOther = !payload.alarm
