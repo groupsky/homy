@@ -76,8 +76,17 @@ describe('bath1 light with the debounced door contact', () => {
     jest.useRealTimers()
   })
 
+  const initialState = (inputs, lightOn) => {
+    broker.lightOn = lightOn
+    broker.deliver(controller.light.statusTopic, { state: lightOn })
+    broker.deliver(controller.toggle.statusTopic, { state: false })
+    reading(inputs)
+    jest.advanceTimersByTime(2100)
+    expect(broker.lightCommands).toEqual([])
+  }
+
   test('leaving: unlock, open the door, press the wall switch 1.4 s later; the light ends off', () => {
-    reading(LOCKED | CLOSED)
+    initialState(LOCKED | CLOSED, true)
     jest.advanceTimersByTime(60000)
     expect(broker.lightOn).toBe(true)
 
@@ -94,8 +103,7 @@ describe('bath1 light with the debounced door contact', () => {
   })
 
   test('leaving: close the door, press the wall switch 1.4 s later; the light ends off', () => {
-    reading(CLOSED)
-    jest.advanceTimersByTime(4 * 60000) // the closed timeout turns the light off and clears the first unlocked timer
+    initialState(CLOSED, false)
     reading(0) // the door opens and stays open
     jest.advanceTimersByTime(30000)
     expect(broker.lightOn).toBe(true)
@@ -111,8 +119,7 @@ describe('bath1 light with the debounced door contact', () => {
   })
 
   test('entering: the door opens while unlocked and the light is off; the light turns on', () => {
-    reading(CLOSED)
-    jest.advanceTimersByTime(3 * 60000) // the closed timeout turns the light off
+    initialState(CLOSED, false)
     expect(broker.lightOn).toBe(false)
 
     reading(0)
@@ -121,8 +128,7 @@ describe('bath1 light with the debounced door contact', () => {
   })
 
   test('the wall switch wins only for a short time: a door-open 10 s after the press turns the light on', () => {
-    reading(CLOSED) // the first door state turns the light on
-    jest.advanceTimersByTime(1000)
+    initialState(CLOSED, true)
     press()
     jest.advanceTimersByTime(10000)
     expect(broker.lightOn).toBe(false)

@@ -124,7 +124,9 @@ Key patterns:
   each timer runs again for its remaining time; timers whose deadline passed during the
   downtime turn the light off once. A pending toggled timer still has priority. The
   door, lock and toggle states and the command-verification retry state are in memory
-  only (#1557)
+  only (#1557). The first door, lock and toggle report after a start only sets the
+  state: it sends no command and starts no timer. If the door is locked, it also drops
+  the saved deadlines (#2089)
 - **Configuration**:
   ```javascript
   {

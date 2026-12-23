@@ -38,6 +38,8 @@ module.exports = (name, {
     start: ({mqtt, persistedCache}) => {
         const cache = persistedCache || {deadlines: {closed: null, opened: null, toggled: null, unlocked: null}}
         let lightState = null
+        // null until the first report after a start. That report is the retained
+        // state, not a change, so it must not switch the light or start a timer.
         let lockState = null
         let toggleState = null
         let doorState = null
@@ -300,7 +302,7 @@ module.exports = (name, {
                 if (verbose) {
                     console.log(`[${name}] toggle ${toggleType} changed`, payload)
                 }
-                const changed = toggleState !== payload.state
+                const changed = toggleState !== null && toggleState !== payload.state
                 toggleState = payload.state
                 if ((toggleType === 'switch' && changed) || (toggleType === 'button' && changed && payload.state)) {
                     if (lightState) {
@@ -330,8 +332,12 @@ module.exports = (name, {
                 if (verbose) {
                     console.log(`[${name}] lock changed`, payload)
                 }
-                const lockStateChanged = lockState !== payload.state
+                const firstReport = lockState === null
+                const lockStateChanged = !firstReport && lockState !== payload.state
                 lockState = payload.state
+                // Locked while the bot was down: a saved timer must not cut the
+                // time after the next unlock short
+                if (firstReport && lockState) cancelTimers()
                 // Ignore redundant re-published lock states. All dry-switch
                 // features on a Modbus DI module re-publish together whenever any
                 // single input on that module changes, so an unrelated door
@@ -360,7 +366,7 @@ module.exports = (name, {
                 if (verbose) {
                     console.log(`[${name}] door changed`, payload)
                 }
-                const doorStateChanged = doorState !== payload.state
+                const doorStateChanged = doorState !== null && doorState !== payload.state
                 doorState = payload.state
                 
                 // Only react to genuine transitions. A re-published "still
