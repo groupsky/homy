@@ -204,6 +204,7 @@ Wire them in `config/automations/config.js` alongside existing bots. Where a gen
 - **Folder:** new `Ioniq EV` folder for all rules (drives `group_by: grafana_folder`).
 - **Datasource UID:** `P3C6603E967DC8568` (InfluxDB v1, db `homy`).
 - **Contact point:** `telegram-webhook` (existing) — no change needed for v1.
+- **Alert texts are HTML:** `telegram-bridge` sends them with `parse_mode: HTML`. Do not write `<` in a `summary`, `description` or `message`. Telegram refuses a message that has a tag it does not know, such as `<w>`, and with it every alert in the same group. After this refusal the bridge sends the same text once more as plain text, with its tags visible (#2096). A bare `>` is fine.
 - **Rule files:** one YAML per domain under `config/grafana/provisioning/alerting/`, mirroring existing naming:
   - `ioniq-battery-alerts.yaml`, `ioniq-12v-alerts.yaml`, `ioniq-tpms-alerts.yaml`, `ioniq-dtc-alerts.yaml`, `ioniq-connectivity-alerts.yaml`, `ioniq-usage-alerts.yaml`.
 - **Rule template** (clone of `sunseeker-connectivity-alerts.yaml`; the canonical working shape in this repo):
