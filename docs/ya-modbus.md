@@ -123,8 +123,8 @@ All in one PR:
    several devices. With one device, `continuous` reads it without a pause, so
    use `interval`. `solar.json` has 900 ms: the old reader gave a reading every
    1.28 s. Its `timeout` is 400 ms (a reply takes under 0.1 s), because the SR04
-   misses a request a few times a day, and each miss makes the gap longer by
-   the timeout. Choose the `timeout` as in "Choose the timeout" below.
+   misses a request a few times a day, and each miss makes the gap longer by up
+   to 0.9 s. See "Choose the timeout" below.
    If that old config has an `influxdb` integration, the adapter does not
    write those points. Check first that nothing reads them. For `main`
    nothing did, so its `raw` points with `bus=primary` ended at the move
@@ -153,7 +153,9 @@ back needs them.
 is 1000 ms. After a miss the bridge waits 100 ms and asks again. The next
 request to the same device then waits one more timeout, so that a late answer
 is not taken for the next one (ya-modbus#883, from `mqtt-bridge` 0.37.10 on).
-So one miss makes the gap longer by about `2 × timeout + 100 ms`.
+So one miss makes the gap longer by up to about `2 × timeout + 100 ms`. It is
+less when the second wait overlaps with other work, for example on a miss of the
+last request of a poll.
 
 - **Not too short.** It must be longer than the slowest answer, with room to
   spare. An answer counts from the start of the request to the last byte of the
@@ -166,17 +168,19 @@ So one miss makes the gap longer by about `2 × timeout + 100 ms`.
 - The poll `interval` does not have to change: the next poll is planned only
   after the read has ended, with its waits.
 
-| bus | timeout | longest read | normal gap | gap after one miss | limit |
+| bus | timeout | longest read | normal gap | longest gap after one miss | limit |
 |---|---|---|---|---|---|
 | `main` | 500 ms | 80 registers, 0.18 s on the wire | 0.75 s | about 1.85 s | 2 s |
 | `tetriary` | 500 ms | 56 registers, 0.14 s on the wire | 0.45 s | about 1.55 s | 2 s |
 | `secondary` | 1000 ms (default) | 20 registers, 0.06 s on the wire | 5.2 s | about 7.3 s | 15 s |
 
 With 500 ms, one miss costs `main` and `tetriary` 1.1 s, the same as with
-1000 ms before `mqtt-bridge` 0.37.10. No answer is that slow: a whole
-`tetriary` poll of 3 requests takes 0.45 s. A `main` poll of 6 requests takes
-0.75 s, of which 0.3 s is wire time of the 5 shorter ones, so its longest
-answer takes at most 0.45 s, and more likely about 0.25 s.
+1000 ms before `mqtt-bridge` 0.37.10. The measured polls say that this is long
+enough, but the time of a single answer was not measured. A normal `tetriary`
+poll of 3 requests takes 0.45 s in all. A normal `main` poll of 6 requests takes
+0.75 s, of which 0.3 s is wire time of the 5 shorter ones. That leaves at most
+0.45 s for its longest answer, and more likely it takes about 0.25 s. An answer
+that is later than the timeout costs a retry, not a wrong value.
 
 ## Move a bus back to the old reader
 
