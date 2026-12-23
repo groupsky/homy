@@ -188,7 +188,20 @@ module.exports = (name, {
     }
   },
 
-  start: ({ mqtt, persistedCache, isEnabled }) => {
+  restartOnEnable: true,
+  start({ mqtt, persistedCache, isEnabled }) {
+    const timers = []
+    this.onDisable = () => {
+      temperatures.stop()
+      for (const timer of timers) clearInterval(timer)
+      persistedCache.externalOnSince = null
+      if (contactorState || heaterOn()) {
+        // The next start must know this OFF, and an ON still on its way, as
+        // the controller's own
+        this.unansweredCommands = [...recentCommands, { state: false, at: Date.now() }]
+        return mqtt.publish(boilerRelayTopic, { state: false })
+      }
+    }
     let currentState = {
       temperatureTop: null,
       temperatureBottom: null,
@@ -244,7 +257,7 @@ module.exports = (name, {
     // after a command shows its result.
     const COMMAND_SETTLE_MS = 10 * 1000
     // Commands of the last commandConfirmMs that no reading has answered yet.
-    let recentCommands = [] // { state, at }
+    let recentCommands = this.unansweredCommands ?? [] // { state, at }
     let externalOn = null // { since }: an outside ON being kept
     let externalOff = null // { since }: an outside OFF being respected
     const commandPending = (state) => commanded !== null && commanded.state === state &&
@@ -1216,7 +1229,7 @@ module.exports = (name, {
         loadChanged()
       })
       // A reading that gets too old opens the gate with no new reading; look every 30 s.
-      setInterval(loadChanged, 30 * 1000).unref?.()
+      timers.push(setInterval(loadChanged, 30 * 1000))
     }
 
     if (contactorStatusTopic) {
@@ -1267,7 +1280,7 @@ module.exports = (name, {
         updateHeaterState()
       })
       // Decide without the contactor state if it does not come.
-      setTimeout(updateHeaterState, commandConfirmMs).unref?.()
+      timers.push(setTimeout(updateHeaterState, commandConfirmMs))
     }
 
     if (planOn && boilerMeterTopic) {
@@ -1419,10 +1432,10 @@ module.exports = (name, {
       clearOldOverride(localAt(Date.now()))
       publishOverride()
       // A plan window opens on time without a new reading
-      setInterval(() => {
+      timers.push(setInterval(() => {
         eveningTick()
         updateHeaterState()
-      }, 60 * 1000).unref?.()
+      }, 60 * 1000))
     }
     updateHeaterState()
     publishControlModeStatus()
@@ -1441,12 +1454,12 @@ module.exports = (name, {
     // One status soon after start (#1696): the heartbeat comes only after 15
     // minutes, so a restart left a hole in automation_status. The short wait
     // lets the retained inputs arrive first.
-    setTimeout(() => {
+    timers.push(setTimeout(() => {
       updateHeaterState()
       publishStatus('startup', { startup: true })
-    }, startupStatusDelayMs).unref?.()
+    }, startupStatusDelayMs))
 
-    const heartbeatInterval = setInterval(() => {
+    timers.push(setInterval(() => {
       // No input arrives during an outage, so decide here too: a manual mode
       // must still expire on time.
       updateHeaterState()
@@ -1455,7 +1468,8 @@ module.exports = (name, {
       if (verbose) {
         console.log(`[${name}] heartbeat: ${currentState.controlMode}, heater=${heaterOn()}, temps: top=${currentState.temperatureTop}°C`)
       }
-    }, 15 * 60 * 1000) // 15 minutes
+    }, 15 * 60 * 1000)) // 15 minutes
+    for (const timer of timers) timer.unref?.()
 
     if (verbose) {
       console.log(`[${name}] boiler controller started with config:`, {

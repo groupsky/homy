@@ -87,6 +87,16 @@ module.exports = (name, config) => ({
 })
 ```
 
+Two optional hooks for the control topic `homy/automation/{name}/control` (the "Автоматизация" switch):
+
+- `onDisable({ mqtt, persistedCache })`: runs once when the bot is switched off. `index.js` waits for it before it
+  blocks the bot's publishes, so the bot can stop what it started. An error in it does not stop the disable.
+- `restartOnEnable: true`: switching the bot off removes its subscriptions, and switching it on calls `start` again
+  with the retained values. `onDisable` must clear the timers of the old start. A bot that is off when the process
+  starts is started only when it is switched on.
+
+`boiler-controller` uses both.
+
 ### Architecture Integration
 
 The core automation logic is built around:
