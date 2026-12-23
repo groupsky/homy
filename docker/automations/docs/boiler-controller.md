@@ -126,12 +126,15 @@ phase A, the element's phase, has no room for it (see [Load stagger](#load-stagg
 5. `top >= automaticTopStop` → OFF, `top_at_limit`: no automatic rule heats the top to 60 °C, so a boost
    that ended with a hot top does not go on (#1976)
 6. `top < emergencyMin` → ON, `emergency_heating_top_cold`
-7. `bottom < emergencyMin` → ON, `emergency_heating_bottom_cold`
+7. `bottom < emergencyMin` → ON, `emergency_heating_bottom_cold`.
+   A cold-bottom run continues until the bottom reaches `emergencyMin + hysteresis` (33 °C).
 8. In the night tariff hold **and** `top >= nightTariff.floor` (plus `hysteresis` while the element is on):
    a draw was seen and the top is under the draw target → ON, `draw_heating` (#1976); else OFF,
    `night_tariff_hold`
 9. `top < comfortMin` → ON, `comfort_heating_insufficient`
-10. `collector - top >= solarAdvantageMin` **and** the pump is circulating → OFF, `solar_priority_available`
+10. `collector - top >= solarAdvantageMin` **and** the pump is circulating → OFF, `solar_priority_available`.
+    While the pump runs, solar keeps priority until the difference falls below
+    `solarAdvantageMin - hysteresis` (2 K). Both top limits still apply first.
 11. `collector - top <= solarDisadvantageMax` → ON, `solar_insufficient_boost_needed`
 12. A draw was seen and the top is under the target in force → ON, `draw_heating`
 13. In a plan window (`plan_night`: from the end of the hold to the end of the night zone;
@@ -197,7 +200,8 @@ and draw rules are unchanged.
 a hot top and a cold bottom (after a draw, before the bottom is heated) therefore gets no plan
 heating until the top falls; the draw rule or the boost button fill it. The one exception is the
 existing emergency rule `emergency_heating_bottom_cold`: it runs first and heats when the bottom is
-under `emergencyMin`, also with a top over 55 °C (up to `automaticTopStop`, 60 °C). The plan does not change it.
+under `emergencyMin`, also with a top over 55 °C (up to `automaticTopStop`, 60 °C). A started run goes on
+until the bottom is at 33 °C (rule 7). The plan does not change it.
 
 **Plan runs.** A plan run needs fresh top and bottom readings; with one of them missing (for
 example just after a start) no plan run starts. A plan run stops as soon as the plan target is met.

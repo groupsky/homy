@@ -22,6 +22,8 @@ const startAt = (localIso, { config = CONFIG, persisted = {} } = {}) => {
   jest.useFakeTimers({ now: new Date(localIso) })
   const subscriptions = new Map()
   const published = []
+  let relayState = false
+  let switches = 0
   let temps = null
   const mqtt = {
     subscribe: (topic, callback) => { subscriptions.set(topic, callback) },
@@ -29,6 +31,8 @@ const startAt = (localIso, { config = CONFIG, persisted = {} } = {}) => {
       published.push({ topic, payload, options })
       // The relay reader reports each command back as the contactor state.
       if (topic === config.boilerRelayTopic) {
+        if (payload.state !== relayState) switches++
+        relayState = payload.state
         const echoTo = subscriptions.get(config.contactorStatusTopic)
         if (typeof echoTo === 'function') echoTo({ state: payload.state })
       }
@@ -65,6 +69,7 @@ const startAt = (localIso, { config = CONFIG, persisted = {} } = {}) => {
         boiler.temperatures(next || temps)
       }
     },
+    switches: () => switches,
     relay: () => published.filter(m => m.topic === config.boilerRelayTopic).at(-1)?.payload,
     status: () => published.filter(m => m.topic === config.automationStatusTopic).at(-1).payload,
     overrideStatus: () => published.filter(m => m.topic === PLAN.overrideStatusTopic).at(-1),
@@ -89,6 +94,54 @@ describe('boiler-controller evening plan (#1985)', () => {
   afterEach(() => {
     jest.clearAllTimers()
     jest.useRealTimers()
+  })
+
+  test('one cold-bottom start in an hour of noise, then off at 33 °C', () => {
+    const boiler = startAt(at(MONDAY, '12:00'))
+    boiler.run(HOUR, elapsed => ({ top: 55, bottom: elapsed % (2 * MIN) ? 29.9 : 30.1 }))
+    expect(boiler.switches()).toBe(1)
+    boiler.temperatures({ top: 55, bottom: 32.9 })
+    expect(boiler.relay()).toMatchObject({ state: true, reason: 'emergency_heating_bottom_cold' })
+    boiler.temperatures({ top: 55, bottom: 33 })
+    expect(boiler.relay().state).toBe(false)
+  })
+
+  test('solar takes over once during an hour of noise in the day window', () => {
+    const boiler = startAt(at(MONDAY, '18:30'))
+    boiler.override(6)
+    boiler.temperatures({ top: 50, bottom: 35 })
+    boiler.deliver(CONFIG.solarCirculationTopic, true)
+    boiler.deliver(CONFIG.solarTemperatureTopic, 54.9)
+    expect(boiler.relay()).toMatchObject({ state: true, reason: 'plan_day' })
+    const before = boiler.switches()
+    boiler.run(HOUR, elapsed => {
+      boiler.deliver(CONFIG.solarTemperatureTopic, elapsed % (2 * MIN) ? 55.1 : 54.9)
+    })
+    expect(boiler.switches() - before).toBe(1)
+    boiler.deliver(CONFIG.solarTemperatureTopic, 52)
+    expect(boiler.relay()).toMatchObject({ state: false, reason: 'solar_priority_available' })
+    boiler.deliver(CONFIG.solarTemperatureTopic, 51.9)
+    expect(boiler.relay().state).toBe(true)
+  })
+
+  test.each([
+    [{ automaticTopStop: 51 }, 'top_at_limit'],
+    [{ maxSafe: 51 }, 'safety_shutoff_overheated']
+  ])('%j overrides both bands immediately', (limits, reason) => {
+    const boiler = startAt(at(MONDAY, '19:20'), { config: { ...CONFIG, ...limits } })
+    boiler.override(6)
+    boiler.temperatures({ top: 50, bottom: 29.9 })
+    boiler.temperatures({ top: 50, bottom: 31 })
+    expect(boiler.relay().state).toBe(true)
+    boiler.top(51)
+    expect(boiler.relay()).toMatchObject({ state: false, reason })
+
+    boiler.temperatures({ top: 50, bottom: 35 })
+    boiler.deliver(CONFIG.solarCirculationTopic, true)
+    boiler.deliver(CONFIG.solarTemperatureTopic, 54)
+    expect(boiler.relay().state).toBe(true)
+    boiler.top(51)
+    expect(boiler.relay()).toMatchObject({ state: false, reason })
   })
 
   test('the committed config sets the plan values', () => {
