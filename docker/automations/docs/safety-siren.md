@@ -31,6 +31,12 @@ The owner approved this table on 2026-10-16.
   probe is not the outdoor air, and it was never under 12 °C in a year. The row
   is added when the owner picks a signal.
 
+**Two alerts at the same time.** One alert never replaces another. An alert that
+is due while another one sounds, or sends its settings, waits until that sound is
+over, and then sounds within about 10 s. So no sound is cut or lost. It does not
+wait for a sound that somebody turned off with the siren's own switch. An alert
+does replace the test sound at once.
+
 ## Never for "no data"
 
 An alert is confirmed only by a live reading that is still above the limit
@@ -45,7 +51,10 @@ Grafana alert never sounds the siren.
 
 - **A hall wall button**: `corridor1_kitchen_left` or `corridor1_kitchen_right`.
   It works only while a siren alert sounds or in the pause after a sound,
-  until the next sound is due, and during the test. Not while the mute is on.
+  until the next sound is due, and during the test. A press while another alert
+  sounds also stops an alert that was heard before and waits. Not before the
+  siren has reported the first sound of an alert (or 5 s after it, when the siren
+  reports nothing), and not while the mute is on.
   At other times the bot ignores the buttons, so they keep working for
   the lights. A light press at night or during the mute never stops an alert
   that waits quietly. A press always toggles that button's light too: no bot
@@ -56,10 +65,15 @@ Grafana alert never sounds the siren.
 - **The alert clears**: the value stays at the limit or below it for 2 min, or
   the readings stop.
 
-The bot sends `{"alarm": false}` only while its own sound plays, so it does
-not cut a front-door sound.
+The bot sends `{"alarm": false}` only for its own sound, so it does not cut a
+front-door sound. The one exception: a stop in the few seconds in which a safety
+sound is replacing a front-door sound stops both. The same happens when the alert
+stops being due in these seconds.
 
-A stopped alert does not sound again until it has cleared and comes back.
+A stopped alert does not sound again until it has cleared and comes back. This
+is not kept over a restart of the service: a tank that is still too hot is
+confirmed again after 2 min and sounds. The stop buttons also stop a sound that
+still plays from before a restart.
 
 ## Maintenance mute
 
@@ -86,10 +100,15 @@ reports at least once an hour.
 ## The front-door bot
 
 `frontDoorAlarm` (`door-alarm`) uses the same siren. On a door close it stops
-the siren only while its own last sound still plays. So a door closing does
-not silence a safety alert, unless both sounds play at the same time. If the
-door bot sounds while a safety alert is active, its sound replaces the safety
-sound until the next repeat.
+the siren only while its own last sound still plays. So a door closing never
+silences a safety alert.
+
+A safety sound goes first. It replaces a door sound at once. A door sound that
+is due while a safety sound plays waits until that sound is over, and is
+dropped when the door closes. The safety bot keeps the end time of its sound over
+a restart, so this holds then too. In the pause between two safety sounds the door
+bot can sound. After a restart with the door open, only the last step that was
+missed sounds.
 
 ## An outside agent gateway
 
@@ -106,7 +125,9 @@ doorbell, so people would go to the front door) and 3, 9, 13 and 17.
 
 **Volume and length.** `low` or `medium` only, never `high` (high is for
 danger). 1 to 30 s per sound. The payload has `alarm` last:
-`{"melody": <n>, "volume": "<v>", "duration": <s>, "alarm": true}`.
+`{"melody": <n>, "volume": "<v>", "duration": <s>, "alarm": true}`. Only its
+first key seems to reach the siren, so the gateway needs the same change as the
+bots here (see "Commands").
 
 **Limits and hours.**
 
@@ -132,6 +153,48 @@ danger). 1 to 30 s per sound. The payload has `alarm` last:
 
 ## Commands
 
-The bot sends `{"alarm": true, "melody": <n>, "volume": "<v>", "duration": <s>}`
-and `{"alarm": false}` to `z2m/house1/floor1-alarm/set`, as plain JSON without
-`_bot`/`_tz` (#1713).
+Only the first key of a command seems to reach the siren (#2100). So both bots
+send each sound as four messages to `z2m/house1/floor1-alarm/set`, one key per
+message, with `alarm` last and alone:
+
+1. `{"volume": "<v>"}`
+2. `{"melody": <n>}`
+3. `{"duration": <s>}`
+4. `{"alarm": true}`
+
+They stop it with `{"alarm": false}`. All are plain JSON without `_bot`/`_tz`
+(#1713). The code is `docker/automations/lib/siren.js`. Other senders leave
+their settings on the siren, so the bots send all of them before every sound.
+
+**A sound never waits for an answer.** The bot waits 1 s after each setting. So
+`{"alarm": true}` goes out 3 s after the first message, whatever the siren
+reports.
+
+**The hours are checked again right before the first `{"alarm": true}`.** When
+the day ends during the settings, the alert waits for the morning. The newest
+reading is checked again too: it must be fresh and above the limit.
+
+**While the sound should play:**
+
+- **The siren reports that it stopped early** (it may drop `duration`): the bot
+  sends all four messages again, with the time that is left as the duration.
+  Not in the last 3 s of a sound.
+- **The siren does not report that it sounds** within 5 s: the bot sends
+  `{"alarm": true}` once more, and the wanted time counts from there. A report
+  with a `last_seen` from before the command does not count.
+- **`{"alarm": true}` could not be sent, two times**: the alert tries the whole
+  sound again. It does not count as one of the alert's sounds.
+- **The siren has not reported that it stopped** 3 s after the wanted end: the
+  bot sends `{"alarm": false}`.
+- **The siren still reports a sound** 5 s after the bot sent `{"alarm": false}`,
+  or that message failed: the bot sends it once more.
+- **Somebody else sends `{"alarm": false}`** (for example the siren's own switch
+  in Home Assistant): the bot does not start that sound again. A later repeat
+  of the alert still sounds. Before the bot's own `{"alarm": true}` it is
+  ignored, so it cannot drop a safety sound that is about to start.
+
+The Home Assistant stop, a clear or the mute during the four messages means no
+sound. A wall button does this only for a repeat. A sound
+that the mute drops this way does not count as one of the alert's sounds. The test
+button does nothing while an alert sounds, because the test is shorter and
+would cut it.

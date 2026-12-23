@@ -1,9 +1,11 @@
 const { afterEach, beforeEach, describe, expect, it, jest } = require('@jest/globals')
+const fakeSiren = require('../__fixtures__/fake-siren')
 const doorAlarm = require('./door-alarm')
 
 describe('door-alarm bot', () => {
   let bot
   let mockMqtt
+  let siren
   let persistedCache
 
   const defaultConfig = {
@@ -11,7 +13,9 @@ describe('door-alarm bot', () => {
       statusTopic: 'homy/features/open/front_main_door_open/status'
     },
     alarmDevice: {
-      commandTopic: 'z2m/house1/floor1-alarm/set'
+      stateTopic: 'z2m/house1/floor1-alarm',
+      commandTopic: 'z2m/house1/floor1-alarm/set',
+      settingGapMs: 0
     },
     escalationSteps: [
       { delayMs: 60000, durationSec: 10, volume: 'low' },
@@ -23,18 +27,11 @@ describe('door-alarm bot', () => {
 
   beforeEach(() => {
     jest.useFakeTimers()
+    const fake = fakeSiren(jest)
+    siren = fake.siren
     mockMqtt = {
-      subscribe: jest.fn().mockImplementation((topic, callback) => {
-        mockMqtt._callbacks = mockMqtt._callbacks || {}
-        mockMqtt._callbacks[topic] = callback
-        return Promise.resolve()
-      }),
-      publish: jest.fn().mockResolvedValue(),
-      _triggerMessage: (topic, message) => {
-        if (mockMqtt._callbacks && mockMqtt._callbacks[topic]) {
-          return mockMqtt._callbacks[topic](message)
-        }
-      }
+      ...fake.mqtt,
+      _triggerMessage: (topic, message) => fake.deliver(topic, message)
     }
 
     bot = doorAlarm('testDoorAlarm', defaultConfig)
@@ -134,7 +131,7 @@ describe('door-alarm bot', () => {
       await bot.start({ mqtt: mockMqtt, persistedCache })
 
       await mockMqtt._triggerMessage('homy/features/open/front_main_door_open/status', null)
-      jest.advanceTimersByTime(180000)
+      await jest.advanceTimersByTimeAsync(180000)
 
       expect(mockMqtt.publish).not.toHaveBeenCalled()
     })
@@ -143,7 +140,7 @@ describe('door-alarm bot', () => {
       await bot.start({ mqtt: mockMqtt, persistedCache })
 
       await mockMqtt._triggerMessage('homy/features/open/front_main_door_open/status', undefined)
-      jest.advanceTimersByTime(180000)
+      await jest.advanceTimersByTimeAsync(180000)
 
       expect(mockMqtt.publish).not.toHaveBeenCalled()
     })
@@ -152,7 +149,7 @@ describe('door-alarm bot', () => {
       await bot.start({ mqtt: mockMqtt, persistedCache })
 
       await mockMqtt._triggerMessage('homy/features/open/front_main_door_open/status', {})
-      jest.advanceTimersByTime(180000)
+      await jest.advanceTimersByTimeAsync(180000)
 
       expect(mockMqtt.publish).not.toHaveBeenCalled()
     })
@@ -161,7 +158,7 @@ describe('door-alarm bot', () => {
       await bot.start({ mqtt: mockMqtt, persistedCache })
 
       await mockMqtt._triggerMessage('homy/features/open/front_main_door_open/status', { state: 'true' })
-      jest.advanceTimersByTime(180000)
+      await jest.advanceTimersByTimeAsync(180000)
 
       expect(mockMqtt.publish).not.toHaveBeenCalled()
     })
@@ -170,7 +167,7 @@ describe('door-alarm bot', () => {
       await bot.start({ mqtt: mockMqtt, persistedCache })
 
       await mockMqtt._triggerMessage('homy/features/open/front_main_door_open/status', { state: 1 })
-      jest.advanceTimersByTime(180000)
+      await jest.advanceTimersByTimeAsync(180000)
 
       expect(mockMqtt.publish).not.toHaveBeenCalled()
     })
@@ -193,10 +190,10 @@ describe('door-alarm bot', () => {
         expect.stringContaining('duplicate door open message')
       )
 
-      jest.advanceTimersByTime(60000)
+      await jest.advanceTimersByTimeAsync(60000)
 
       // Should only trigger alarm once despite multiple open messages
-      expect(mockMqtt.publish).toHaveBeenCalledTimes(1)
+      expect(siren.log).toHaveLength(1)
 
       consoleSpy.mockRestore()
     })
@@ -229,10 +226,10 @@ describe('door-alarm bot', () => {
       await mockMqtt._triggerMessage('homy/features/open/front_main_door_open/status', { state: true })
       await mockMqtt._triggerMessage('homy/features/open/front_main_door_open/status', { state: true })
 
-      jest.advanceTimersByTime(180000)
+      await jest.advanceTimersByTimeAsync(180000)
 
       // Should only trigger 3 alarms (one set), not 9 (three sets)
-      expect(mockMqtt.publish).toHaveBeenCalledTimes(3)
+      expect(siren.log).toHaveLength(3)
     })
   })
 
@@ -247,7 +244,7 @@ describe('door-alarm bot', () => {
       await bot.start({ mqtt: mockMqtt, persistedCache })
 
       await mockMqtt._triggerMessage('homy/features/open/front_main_door_open/status', { state: true })
-      jest.advanceTimersByTime(60000)
+      await jest.advanceTimersByTimeAsync(60000)
 
       // Wait for promise rejection to be handled
       await Promise.resolve()
@@ -262,22 +259,16 @@ describe('door-alarm bot', () => {
     })
 
     it('should continue escalation even if one alarm publish fails', async () => {
-      let publishCount = 0
-      mockMqtt.publish = jest.fn().mockImplementation(() => {
-        publishCount++
-        if (publishCount === 1) {
-          return Promise.reject(new Error('First alarm failed'))
-        }
-        return Promise.resolve()
-      })
+      // The four messages of the first step fail
+      for (let i = 0; i < 4; i++) mockMqtt.publish.mockRejectedValueOnce(new Error('First alarm failed'))
 
       await bot.start({ mqtt: mockMqtt, persistedCache })
 
       await mockMqtt._triggerMessage('homy/features/open/front_main_door_open/status', { state: true })
-      jest.advanceTimersByTime(180000)
+      await jest.advanceTimersByTimeAsync(180000)
 
-      // All three alarms should attempt to publish
-      expect(mockMqtt.publish).toHaveBeenCalledTimes(3)
+      // The first step sounds from its second `alarm: true`, the others as usual
+      expect(siren.log.filter((entry) => entry !== 'stop')).toHaveLength(3)
     })
   })
 
@@ -294,12 +285,9 @@ describe('door-alarm bot', () => {
       await bot.start({ mqtt: mockMqtt, persistedCache })
 
       await mockMqtt._triggerMessage('homy/features/open/front_main_door_open/status', { state: true })
-      jest.advanceTimersByTime(60000)
+      await jest.advanceTimersByTimeAsync(60000)
 
-      expect(mockMqtt.publish).toHaveBeenCalledWith(
-        'z2m/house1/floor1-alarm/set',
-        {
-          alarm: true,
+      expect(siren.log.at(-1)).toEqual({
           volume: 'low',
           duration: 10,
           melody: 10
@@ -311,14 +299,10 @@ describe('door-alarm bot', () => {
       await bot.start({ mqtt: mockMqtt, persistedCache })
 
       await mockMqtt._triggerMessage('homy/features/open/front_main_door_open/status', { state: true })
-      jest.advanceTimersByTime(120000)
+      await jest.advanceTimersByTimeAsync(120000)
 
-      expect(mockMqtt.publish).toHaveBeenCalledTimes(2)
-      expect(mockMqtt.publish).toHaveBeenNthCalledWith(
-        2,
-        'z2m/house1/floor1-alarm/set',
-        {
-          alarm: true,
+      expect(siren.log).toHaveLength(2)
+      expect(siren.log[1]).toEqual({
           volume: 'medium',
           duration: 20,
           melody: 10
@@ -330,14 +314,10 @@ describe('door-alarm bot', () => {
       await bot.start({ mqtt: mockMqtt, persistedCache })
 
       await mockMqtt._triggerMessage('homy/features/open/front_main_door_open/status', { state: true })
-      jest.advanceTimersByTime(180000)
+      await jest.advanceTimersByTimeAsync(180000)
 
-      expect(mockMqtt.publish).toHaveBeenCalledTimes(3)
-      expect(mockMqtt.publish).toHaveBeenNthCalledWith(
-        3,
-        'z2m/house1/floor1-alarm/set',
-        {
-          alarm: true,
+      expect(siren.log).toHaveLength(3)
+      expect(siren.log[2]).toEqual({
           volume: 'high',
           duration: 60,
           melody: 10
@@ -349,9 +329,9 @@ describe('door-alarm bot', () => {
       await bot.start({ mqtt: mockMqtt, persistedCache })
 
       await mockMqtt._triggerMessage('homy/features/open/front_main_door_open/status', { state: true })
-      jest.advanceTimersByTime(240000) // 4 minutes
+      await jest.advanceTimersByTimeAsync(240000) // 4 minutes
 
-      expect(mockMqtt.publish).toHaveBeenCalledTimes(3)
+      expect(siren.log).toHaveLength(3)
     })
 
     it('should persist door state when door opens', async () => {
@@ -370,14 +350,14 @@ describe('door-alarm bot', () => {
       await bot.start({ mqtt: mockMqtt, persistedCache })
 
       await mockMqtt._triggerMessage('homy/features/open/front_main_door_open/status', { state: true })
-      jest.advanceTimersByTime(30000) // 30 seconds
+      await jest.advanceTimersByTimeAsync(30000) // 30 seconds
 
       await mockMqtt._triggerMessage('homy/features/open/front_main_door_open/status', { state: false })
 
       // Wait for async cancelAlarms to complete
       await Promise.resolve()
 
-      jest.advanceTimersByTime(180000) // Fast forward past all timers
+      await jest.advanceTimersByTimeAsync(180000) // Fast forward past all timers
 
       // No step fired, and the bot did not sound the siren, so nothing is
       // sent: not even alarm OFF (#1770)
@@ -388,17 +368,18 @@ describe('door-alarm bot', () => {
       await bot.start({ mqtt: mockMqtt, persistedCache })
 
       await mockMqtt._triggerMessage('homy/features/open/front_main_door_open/status', { state: true })
-      jest.advanceTimersByTime(90000) // 1.5 minutes - after first alarm
+      await jest.advanceTimersByTimeAsync(90000) // 1.5 minutes - after first alarm
 
-      expect(mockMqtt.publish).toHaveBeenCalledTimes(1)
+      expect(siren.log).toHaveLength(1)
       mockMqtt.publish.mockClear()
+      siren.log.length = 0
 
       await mockMqtt._triggerMessage('homy/features/open/front_main_door_open/status', { state: false })
 
       // Wait for async cancelAlarms to complete
       await Promise.resolve()
 
-      jest.advanceTimersByTime(180000) // Fast forward
+      await jest.advanceTimersByTimeAsync(180000) // Fast forward
 
       // The first sound (10 s) ended at 70 s, so the close at 90 s sends no
       // alarm OFF: the siren may be sounding a safety alert by then (#1770)
@@ -409,13 +390,14 @@ describe('door-alarm bot', () => {
       await bot.start({ mqtt: mockMqtt, persistedCache })
 
       await mockMqtt._triggerMessage('homy/features/open/front_main_door_open/status', { state: true })
-      jest.advanceTimersByTime(65000) // the first sound (10 s) started at 60 s
+      await jest.advanceTimersByTimeAsync(65000) // the first sound (10 s) started at 60 s
       mockMqtt.publish.mockClear()
+      siren.log.length = 0
 
       await mockMqtt._triggerMessage('homy/features/open/front_main_door_open/status', { state: false })
       await Promise.resolve()
 
-      expect(mockMqtt.publish).toHaveBeenCalledWith('z2m/house1/floor1-alarm/set', { alarm: false })
+      expect(siren.log).toEqual(['stop'])
     })
 
     it('should stop its own sound after a restart when the door closes while it still plays', async () => {
@@ -434,8 +416,7 @@ describe('door-alarm bot', () => {
       await mockMqtt._triggerMessage('homy/features/open/front_main_door_open/status', { state: false })
       await Promise.resolve()
 
-      expect(mockMqtt.publish).toHaveBeenCalledTimes(1)
-      expect(mockMqtt.publish).toHaveBeenCalledWith('z2m/house1/floor1-alarm/set', { alarm: false })
+      expect(mockMqtt.publish.mock.calls).toEqual([['z2m/house1/floor1-alarm/set', { alarm: false }]])
     })
 
     it('should restart escalation if door opens again after closing', async () => {
@@ -443,23 +424,22 @@ describe('door-alarm bot', () => {
 
       // First open/close cycle
       await mockMqtt._triggerMessage('homy/features/open/front_main_door_open/status', { state: true })
-      jest.advanceTimersByTime(30000)
+      await jest.advanceTimersByTimeAsync(30000)
       await mockMqtt._triggerMessage('homy/features/open/front_main_door_open/status', { state: false })
 
       // Wait for async cancelAlarms to complete
       await Promise.resolve()
 
       mockMqtt.publish.mockClear()
+      siren.log.length = 0
 
       // Second open
       await mockMqtt._triggerMessage('homy/features/open/front_main_door_open/status', { state: true })
-      jest.advanceTimersByTime(60000)
+      await jest.advanceTimersByTimeAsync(60000)
 
       // Should trigger first alarm again (not second)
-      expect(mockMqtt.publish).toHaveBeenCalledTimes(1)
-      expect(mockMqtt.publish).toHaveBeenCalledWith(
-        'z2m/house1/floor1-alarm/set',
-        expect.objectContaining({
+      expect(siren.log).toHaveLength(1)
+      expect(siren.log.at(-1)).toEqual(expect.objectContaining({
           volume: 'low',
           duration: 10
         })
@@ -485,15 +465,14 @@ describe('door-alarm bot', () => {
 
       // Open door and let first alarm trigger
       await mockMqtt._triggerMessage('homy/features/open/front_main_door_open/status', { state: true })
-      jest.advanceTimersByTime(60000)
+      await jest.advanceTimersByTimeAsync(60000)
 
       // First alarm should have triggered
-      expect(mockMqtt.publish).toHaveBeenCalledWith(
-        'z2m/house1/floor1-alarm/set',
-        expect.objectContaining({ alarm: true })
+      expect(siren.log.at(-1)).toEqual(expect.objectContaining({ duration: 10 })
       )
 
       mockMqtt.publish.mockClear()
+      siren.log.length = 0
 
       // Close door while alarm is sounding
       await mockMqtt._triggerMessage('homy/features/open/front_main_door_open/status', { state: false })
@@ -502,10 +481,7 @@ describe('door-alarm bot', () => {
       await Promise.resolve()
 
       // Should send alarm OFF command
-      expect(mockMqtt.publish).toHaveBeenCalledWith(
-        'z2m/house1/floor1-alarm/set',
-        { alarm: false }
-      )
+      expect(siren.log).toEqual(['stop'])
     })
 
     it('should not stop the siren on door close when it did not sound it (#1770)', async () => {
@@ -514,7 +490,7 @@ describe('door-alarm bot', () => {
       await bot.start({ mqtt: mockMqtt, persistedCache })
 
       await mockMqtt._triggerMessage('homy/features/open/front_main_door_open/status', { state: true })
-      jest.advanceTimersByTime(30000) // before the first step
+      await jest.advanceTimersByTimeAsync(30000) // before the first step
       await mockMqtt._triggerMessage('homy/features/open/front_main_door_open/status', { state: false })
       await Promise.resolve()
 
@@ -531,7 +507,7 @@ describe('door-alarm bot', () => {
       await bot.start({ mqtt: mockMqtt, persistedCache })
 
       await mockMqtt._triggerMessage('homy/features/open/front_main_door_open/status', { state: true })
-      jest.advanceTimersByTime(60000) // the first step tries to sound
+      await jest.advanceTimersByTimeAsync(60000) // the first step tries to sound
       await mockMqtt._triggerMessage('homy/features/open/front_main_door_open/status', { state: false })
 
       // Wait for async cancelAlarms to complete
@@ -539,7 +515,7 @@ describe('door-alarm bot', () => {
 
       expect(consoleSpy).toHaveBeenCalledWith(
         expect.stringContaining('[testDoorAlarm]'),
-        expect.stringContaining('failed to stop alarm'),
+        expect.stringContaining('failed to publish alarm stop'),
         expect.stringContaining('Device offline')
       )
 
@@ -565,16 +541,16 @@ describe('door-alarm bot', () => {
       await mockMqtt._triggerMessage('homy/features/open/front_main_door_open/status', { state: true })
 
       // First alarm should trigger in 30 seconds (60s - 30s elapsed)
-      jest.advanceTimersByTime(30000)
-      expect(mockMqtt.publish).toHaveBeenCalledTimes(1)
+      await jest.advanceTimersByTimeAsync(30000)
+      expect(siren.log).toHaveLength(1)
 
       // Second alarm should trigger 60 seconds later
-      jest.advanceTimersByTime(60000)
-      expect(mockMqtt.publish).toHaveBeenCalledTimes(2)
+      await jest.advanceTimersByTimeAsync(60000)
+      expect(siren.log).toHaveLength(2)
 
       // Third alarm should trigger 60 seconds later
-      jest.advanceTimersByTime(60000)
-      expect(mockMqtt.publish).toHaveBeenCalledTimes(3)
+      await jest.advanceTimersByTimeAsync(60000)
+      expect(siren.log).toHaveLength(3)
     })
 
     it('should trigger expired alarms immediately after restart', async () => {
@@ -597,8 +573,9 @@ describe('door-alarm bot', () => {
       await Promise.resolve()
       await Promise.resolve()
 
-      // All three alarms should trigger immediately
-      expect(mockMqtt.publish).toHaveBeenCalledTimes(3)
+      // The siren plays one sound at a time, so only the last step sounds
+      expect(siren.log).toEqual([{ volume: 'high', duration: 60, melody: 10 }])
+      expect(persistedCache.pendingAlarms.every((alarm) => alarm.triggered)).toBe(true)
     })
 
     it('should not restore alarms that already triggered', async () => {
@@ -618,15 +595,13 @@ describe('door-alarm bot', () => {
       await mockMqtt._triggerMessage('homy/features/open/front_main_door_open/status', { state: true })
 
       // First alarm should not trigger again
-      jest.advanceTimersByTime(1000)
+      await jest.advanceTimersByTimeAsync(1000)
       expect(mockMqtt.publish).not.toHaveBeenCalled()
 
       // Second alarm should trigger in 30 seconds (120s - 90s elapsed)
-      jest.advanceTimersByTime(29000)
-      expect(mockMqtt.publish).toHaveBeenCalledTimes(1)
-      expect(mockMqtt.publish).toHaveBeenCalledWith(
-        'z2m/house1/floor1-alarm/set',
-        expect.objectContaining({
+      await jest.advanceTimersByTimeAsync(29000)
+      expect(siren.log).toHaveLength(1)
+      expect(siren.log.at(-1)).toEqual(expect.objectContaining({
           volume: 'medium'
         })
       )
@@ -639,7 +614,7 @@ describe('door-alarm bot', () => {
 
       await bot.start({ mqtt: mockMqtt, persistedCache })
 
-      jest.advanceTimersByTime(180000)
+      await jest.advanceTimersByTimeAsync(180000)
 
       expect(mockMqtt.publish).not.toHaveBeenCalled()
     })
@@ -661,7 +636,7 @@ describe('door-alarm bot', () => {
       // First live reading reports the door is actually closed
       await mockMqtt._triggerMessage('homy/features/open/front_main_door_open/status', { state: false })
       await Promise.resolve()
-      jest.advanceTimersByTime(300000)
+      await jest.advanceTimersByTimeAsync(300000)
 
       // No alarm should ever sound, and the stale state must be cleared
       expect(mockMqtt.publish).not.toHaveBeenCalled()
@@ -680,12 +655,10 @@ describe('door-alarm bot', () => {
       await bot.start({ mqtt: mockMqtt, persistedCache })
 
       await mockMqtt._triggerMessage('homy/features/open/front_main_door_open/status', { state: true })
-      jest.advanceTimersByTime(60000)
+      await jest.advanceTimersByTimeAsync(60000)
 
-      expect(mockMqtt.publish).toHaveBeenCalledTimes(1)
-      expect(mockMqtt.publish).toHaveBeenCalledWith(
-        'z2m/house1/floor1-alarm/set',
-        expect.objectContaining({ volume: 'low' })
+      expect(siren.log).toHaveLength(1)
+      expect(siren.log.at(-1)).toEqual(expect.objectContaining({ volume: 'low' })
       )
     })
 
@@ -706,7 +679,7 @@ describe('door-alarm bot', () => {
       await mockMqtt._triggerMessage('homy/features/open/front_main_door_open/status', { state: false })
       await Promise.resolve()
 
-      jest.advanceTimersByTime(180000)
+      await jest.advanceTimersByTimeAsync(180000)
 
       // No escalation step fired and none had fired before the restart, so
       // nothing is sent, not even alarm OFF (#1770)
@@ -728,15 +701,15 @@ describe('door-alarm bot', () => {
 
       // No live reading yet - escalation must stay deferred, nothing fires
       await Promise.resolve()
-      jest.advanceTimersByTime(300000)
+      await jest.advanceTimersByTimeAsync(300000)
       expect(mockMqtt.publish).not.toHaveBeenCalled()
 
-      // Once a live reading confirms open, escalation resumes (all elapsed
-      // steps fire immediately)
+      // Once a live reading confirms open, escalation resumes (the last
+      // elapsed step sounds immediately)
       await mockMqtt._triggerMessage('homy/features/open/front_main_door_open/status', { state: true })
       await Promise.resolve()
       await Promise.resolve()
-      expect(mockMqtt.publish).toHaveBeenCalledTimes(3)
+      expect(siren.log).toHaveLength(1)
     })
   })
 
@@ -754,11 +727,9 @@ describe('door-alarm bot', () => {
       await bot.start({ mqtt: mockMqtt, persistedCache })
 
       await mockMqtt._triggerMessage('homy/features/open/front_main_door_open/status', { state: true })
-      jest.advanceTimersByTime(30000)
+      await jest.advanceTimersByTimeAsync(30000)
 
-      expect(mockMqtt.publish).toHaveBeenCalledWith(
-        'z2m/house1/floor1-alarm/set',
-        expect.objectContaining({
+      expect(siren.log.at(-1)).toEqual(expect.objectContaining({
           volume: 'medium',
           duration: 5
         })
@@ -776,11 +747,9 @@ describe('door-alarm bot', () => {
       await bot.start({ mqtt: mockMqtt, persistedCache })
 
       await mockMqtt._triggerMessage('homy/features/open/front_main_door_open/status', { state: true })
-      jest.advanceTimersByTime(60000)
+      await jest.advanceTimersByTimeAsync(60000)
 
-      expect(mockMqtt.publish).toHaveBeenCalledWith(
-        'z2m/house1/floor1-alarm/set',
-        expect.objectContaining({
+      expect(siren.log.at(-1)).toEqual(expect.objectContaining({
           melody: 5
         })
       )
@@ -824,13 +793,13 @@ describe('door-alarm bot', () => {
 
       for (let i = 0; i < 5; i++) {
         await mockMqtt._triggerMessage('homy/features/open/front_main_door_open/status', { state: true })
-        jest.advanceTimersByTime(5000)
+        await jest.advanceTimersByTimeAsync(5000)
         await mockMqtt._triggerMessage('homy/features/open/front_main_door_open/status', { state: false })
 
         // Wait for async cancelAlarms to complete
         await Promise.resolve()
 
-        jest.advanceTimersByTime(5000)
+        await jest.advanceTimersByTimeAsync(5000)
       }
 
       // No step was ever reached, so nothing is sent: no alarm ON and no
@@ -842,9 +811,9 @@ describe('door-alarm bot', () => {
       await bot.start({ mqtt: mockMqtt, persistedCache })
 
       await mockMqtt._triggerMessage('homy/features/open/front_main_door_open/status', { state: true })
-      jest.advanceTimersByTime(60000)
+      await jest.advanceTimersByTimeAsync(60000)
 
-      expect(mockMqtt.publish).toHaveBeenCalledTimes(1)
+      expect(siren.log).toHaveLength(1)
     })
   })
 
@@ -897,16 +866,17 @@ describe('door-alarm bot', () => {
       expect(persistedCache.doorState).toBe(true)
 
       // Wait for first alarm
-      jest.advanceTimersByTime(60000)
-      expect(mockMqtt.publish).toHaveBeenCalledTimes(1) // alarm ON
+      await jest.advanceTimersByTimeAsync(60000)
+      expect(siren.log).toHaveLength(1) // alarm ON
       mockMqtt.publish.mockClear()
+      siren.log.length = 0
 
       // Door closes
       await mockMqtt._triggerMessage('homy/features/open/front_main_door_open/status', { state: false })
       await Promise.resolve()
 
       expect(persistedCache.doorState).toBe(false)
-      expect(mockMqtt.publish).toHaveBeenCalledTimes(1) // alarm OFF
+      expect(siren.log).toHaveLength(1) // alarm OFF
     })
 
     it('should not schedule duplicate alarms when receiving same open message multiple times', async () => {
@@ -921,10 +891,10 @@ describe('door-alarm bot', () => {
       await mockMqtt._triggerMessage('homy/features/open/front_main_door_open/status', { state: true })
 
       // Advance to trigger all possible alarms
-      jest.advanceTimersByTime(180000)
+      await jest.advanceTimersByTimeAsync(180000)
 
       // Should only have one set of alarms (3 escalation steps), not 4 sets
-      expect(mockMqtt.publish).toHaveBeenCalledTimes(3)
+      expect(siren.log).toHaveLength(3)
     })
 
     it('should not cancel alarms multiple times when receiving same closed message', async () => {
@@ -932,15 +902,17 @@ describe('door-alarm bot', () => {
 
       // Door opens and first alarm triggers
       await mockMqtt._triggerMessage('homy/features/open/front_main_door_open/status', { state: true })
-      jest.advanceTimersByTime(60000)
-      expect(mockMqtt.publish).toHaveBeenCalledTimes(1) // alarm ON
+      await jest.advanceTimersByTimeAsync(60000)
+      expect(siren.log).toHaveLength(1) // alarm ON
       mockMqtt.publish.mockClear()
+      siren.log.length = 0
 
       // Door closes
       await mockMqtt._triggerMessage('homy/features/open/front_main_door_open/status', { state: false })
       await Promise.resolve()
-      expect(mockMqtt.publish).toHaveBeenCalledTimes(1) // alarm OFF
+      expect(siren.log).toHaveLength(1) // alarm OFF
       mockMqtt.publish.mockClear()
+      siren.log.length = 0
 
       // Sensor republishes same closed state multiple times
       await mockMqtt._triggerMessage('homy/features/open/front_main_door_open/status', { state: false })
@@ -959,7 +931,7 @@ describe('door-alarm bot', () => {
       await mockMqtt._triggerMessage('homy/features/open/front_main_door_open/status', { state: true })
       await mockMqtt._triggerMessage('homy/features/open/front_main_door_open/status', { state: true }) // dup
 
-      jest.advanceTimersByTime(30000) // 30 seconds
+      await jest.advanceTimersByTimeAsync(30000) // 30 seconds
 
       await mockMqtt._triggerMessage('homy/features/open/front_main_door_open/status', { state: false })
       await Promise.resolve()
@@ -967,18 +939,17 @@ describe('door-alarm bot', () => {
       await Promise.resolve()
 
       mockMqtt.publish.mockClear()
+      siren.log.length = 0
 
       await mockMqtt._triggerMessage('homy/features/open/front_main_door_open/status', { state: true })
       await mockMqtt._triggerMessage('homy/features/open/front_main_door_open/status', { state: true }) // dup
 
       // Advance to first alarm of second opening
-      jest.advanceTimersByTime(60000)
+      await jest.advanceTimersByTimeAsync(60000)
 
       // Should only trigger one alarm (from second opening)
-      expect(mockMqtt.publish).toHaveBeenCalledTimes(1)
-      expect(mockMqtt.publish).toHaveBeenCalledWith(
-        'z2m/house1/floor1-alarm/set',
-        expect.objectContaining({ alarm: true, volume: 'low' })
+      expect(siren.log).toHaveLength(1)
+      expect(siren.log.at(-1)).toEqual(expect.objectContaining({ volume: 'low' })
       )
     })
   })

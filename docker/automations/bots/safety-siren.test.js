@@ -1,4 +1,5 @@
 const { afterEach, beforeEach, describe, expect, it, jest } = require('@jest/globals')
+const fakeSiren = require('../__fixtures__/fake-siren')
 const safetySiren = require('./safety-siren')
 
 const SIREN_STATE = 'z2m/house1/floor1-alarm'
@@ -15,15 +16,19 @@ const MUTE_STATUS = 'homy/features/switch/safety_siren_mute/status'
 const LOCAL_NOON = Date.parse('2026-10-21T09:00:00Z')
 const LOCAL_0300 = Date.parse('2026-10-21T00:00:00Z')
 
-const TANK_SOUND = { alarm: true, melody: 6, volume: 'high', duration: 60 }
+// What the siren plays, with the settings it holds at that time
+const TANK_SOUND = { melody: 6, volume: 'high', duration: 60 }
+const STOP = 'stop'
 
 describe('safety-siren bot', () => {
   let mqtt
+  let siren
+  let callbacks
   let persistedCache
   let httpPost
 
   const config = (overrides = {}) => ({
-    siren: { stateTopic: SIREN_STATE, commandTopic: SIREN_SET },
+    siren: { stateTopic: SIREN_STATE, commandTopic: SIREN_SET, settingGapMs: 0 },
     alerts: [{
       name: 'tank_overheat',
       label: 'Tank over 85 °C',
@@ -48,8 +53,9 @@ describe('safety-siren bot', () => {
     ...overrides
   })
 
-  const send = (topic, payload) => mqtt._callbacks[topic](payload)
-  const sirenCalls = () => mqtt.publish.mock.calls.filter(([topic]) => topic === SIREN_SET).map(([, payload]) => payload)
+  const send = async (topic, payload) => { for (const cb of callbacks[topic]) await cb(payload) }
+  // Sounds and stops in order. The steps of a sound are in lib/siren.test.js.
+  const sirenCalls = () => siren.log
   const telegrams = () => httpPost.mock.calls.map(([, body]) => body.message)
 
   // One tank reading every 10 s for `ms`, like the real sensor (which sends
@@ -61,7 +67,12 @@ describe('safety-siren bot', () => {
     }
   }
 
+  const useSiren = (options) => {
+    ({ mqtt, siren, callbacks } = fakeSiren(jest, options))
+  }
+
   const start = async (cfg = config()) => {
+    for (const topic of Object.keys(callbacks)) delete callbacks[topic]
     const bot = safetySiren('safetySiren', cfg)
     persistedCache = persistedCache || JSON.parse(JSON.stringify(bot.persistedCache.default))
     await bot.start({ mqtt, persistedCache })
@@ -73,11 +84,7 @@ describe('safety-siren bot', () => {
     jest.setSystemTime(LOCAL_NOON)
     persistedCache = undefined
     httpPost = jest.fn().mockResolvedValue({ ok: true })
-    mqtt = {
-      _callbacks: {},
-      subscribe: jest.fn((topic, cb) => { mqtt._callbacks[topic] = cb; return Promise.resolve() }),
-      publish: jest.fn().mockResolvedValue()
-    }
+    useSiren()
   })
 
   afterEach(() => {
@@ -161,7 +168,7 @@ describe('safety-siren bot', () => {
       await start()
       // A non-safety alert, a door opening, a light button and HA stop/mute
       // messages: none of them is a safety input, so none sounds the siren.
-      for (const topic of Object.keys(mqtt._callbacks).filter((t) => t !== TANK && t !== HA_TEST && t !== MUTE_SET)) {
+      for (const topic of Object.keys(callbacks).filter((t) => t !== TANK && t !== HA_TEST && t !== MUTE_SET)) {
         await send(topic, { state: true, _src: 'ha' })
         await send(topic, { state: 99 })
       }
@@ -221,7 +228,7 @@ describe('safety-siren bot', () => {
       await start(cfg)
       await tankFor(90, 130 * 1000)
       await tankFor(80, 130 * 1000)
-      expect(sirenCalls()).toEqual([{ ...TANK_SOUND, duration: 600 }, { alarm: false }])
+      expect(sirenCalls()).toEqual([{ ...TANK_SOUND, duration: 600 }, STOP])
     })
 
     it('one reading at the limit does not end the alert: no new episode after a stop', async () => {
@@ -230,7 +237,7 @@ describe('safety-siren bot', () => {
       await send(HA_STOP, { _src: 'ha' })
       await send(TANK, { state: 85 })
       await tankFor(90, 30 * 60 * 1000)
-      expect(sirenCalls()).toEqual([TANK_SOUND, { alarm: false }])
+      expect(sirenCalls()).toEqual([TANK_SOUND, STOP])
     })
 
     it('sounds no more repeats when the readings stop after the first sound', async () => {
@@ -245,7 +252,7 @@ describe('safety-siren bot', () => {
       await tankFor(90, 130 * 1000)
       await tankFor(80, 130 * 1000)
       await tankFor(90, 130 * 1000)
-      expect(sirenCalls().filter((p) => p.alarm)).toHaveLength(2)
+      expect(sirenCalls().filter((p) => p !== STOP)).toHaveLength(2)
     })
   })
 
@@ -260,9 +267,9 @@ describe('safety-siren bot', () => {
       await send(BUTTON_LEFT, { state: false }) // the retained first message
       await tankFor(90, 130 * 1000)
       await pressLeft()
-      expect(sirenCalls()).toEqual([TANK_SOUND, { alarm: false }])
+      expect(sirenCalls()).toEqual([TANK_SOUND, STOP])
       await tankFor(90, 30 * 60 * 1000)
-      expect(sirenCalls()).toEqual([TANK_SOUND, { alarm: false }])
+      expect(sirenCalls()).toEqual([TANK_SOUND, STOP])
     })
 
     it('a wall button does nothing while no siren alert is active', async () => {
@@ -314,7 +321,7 @@ describe('safety-siren bot', () => {
       await pressLeft()
       await send(MUTE_SET, { state: false, _src: 'ha' })
       await tankFor(90, 3 * 60 * 1000)
-      expect(sirenCalls()).toEqual([TANK_SOUND, { alarm: false }, TANK_SOUND])
+      expect(sirenCalls()).toEqual([TANK_SOUND, STOP, TANK_SOUND])
     })
 
     it('a wall button in the pause between two sounds stops the repeats', async () => {
@@ -355,16 +362,17 @@ describe('safety-siren bot', () => {
       await start()
       await tankFor(90, 130 * 1000)
       await send(HA_STOP, { _src: 'ha' })
-      expect(sirenCalls()).toEqual([TANK_SOUND, { alarm: false }])
+      expect(sirenCalls()).toEqual([TANK_SOUND, STOP])
     })
   })
 
   describe('MQTT failures', () => {
-    it('a failed publish is caught, and the next repeat still sounds', async () => {
+    it('a failed publish is caught, and every sound still plays', async () => {
       await start()
       mqtt.publish.mockRejectedValueOnce(new Error('broker down'))
       await tankFor(90, 30 * 60 * 1000)
-      expect(sirenCalls()).toEqual([TANK_SOUND, TANK_SOUND, TANK_SOUND])
+      // Only the volume of the first sound was lost, so it still sounds
+      expect(sirenCalls()).toEqual([{ ...TANK_SOUND, volume: 'medium' }, TANK_SOUND, TANK_SOUND])
     })
   })
 
@@ -379,7 +387,7 @@ describe('safety-siren bot', () => {
       expect(sirenCalls()).toEqual([])
 
       await tankFor(90, 2 * 60 * 60 * 1000)
-      expect(mqtt.publish).toHaveBeenLastCalledWith(SIREN_SET, TANK_SOUND)
+      expect(sirenCalls().at(-1)).toEqual(TANK_SOUND)
       expect(mqtt.publish.mock.calls.filter(([t, p]) => t === MUTE_STATUS && p.state === false)).toHaveLength(2)
     })
 
@@ -387,7 +395,7 @@ describe('safety-siren bot', () => {
       await start()
       await tankFor(90, 130 * 1000)
       await send(MUTE_SET, { state: true, _src: 'ha' })
-      expect(sirenCalls()).toEqual([TANK_SOUND, { alarm: false }])
+      expect(sirenCalls()).toEqual([TANK_SOUND, STOP])
     })
 
     it('keeps the mute over a restart until it ends', async () => {
@@ -410,9 +418,9 @@ describe('safety-siren bot', () => {
       await start()
       await send(BUTTON_LEFT, { state: false })
       await send(HA_TEST, { _src: 'ha' })
-      expect(sirenCalls()).toEqual([{ alarm: true, melody: 6, volume: 'high', duration: 30 }])
+      expect(sirenCalls()).toEqual([{ melody: 6, volume: 'high', duration: 30 }])
       await send(BUTTON_LEFT, { state: true })
-      expect(sirenCalls()).toEqual([{ alarm: true, melody: 6, volume: 'high', duration: 30 }, { alarm: false }])
+      expect(sirenCalls()).toEqual([{ melody: 6, volume: 'high', duration: 30 }, STOP])
     })
 
     it('a wall button after the test sound ended does nothing', async () => {
