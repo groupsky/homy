@@ -180,7 +180,8 @@ enough, but the time of a single answer was not measured. A normal `tetriary`
 poll of 3 requests takes 0.45 s in all. A normal `main` poll of 6 requests takes
 0.75 s, of which 0.3 s is wire time of the 5 shorter ones. That leaves at most
 0.45 s for its longest answer, and more likely it takes about 0.25 s. An answer
-that is later than the timeout costs a retry, not a wrong value.
+that is a little later than the timeout costs a retry. One that is later than
+the extra wait too can still give a wrong value.
 
 ## Move a bus back to the old reader
 
