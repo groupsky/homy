@@ -13,7 +13,8 @@
         "port": "/dev/serial/by-path/pci-0000:00:1a.0-usb-0:1.6:1.0-port0",
         "baudRate": 9600,
         "parity": "even",
-        "slaveId": 1
+        "slaveId": 1,
+        "timeout": 500
       },
       "polling": {
         "interval": 1000,
