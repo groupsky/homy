@@ -23,6 +23,7 @@ describe('index.js MQTT message handler', () => {
   let client
   let second
   let disable
+  let probe
   let errorSpy
   let originalConfig
 
@@ -56,10 +57,15 @@ describe('index.js MQTT message handler', () => {
     // Capture the MQTT API of the second bot so the test controls when it joins.
     jest.doMock('./bots/mqtt-transform', () => (name, config) => {
       const bot = jest.requireActual('./bots/mqtt-transform')(name, config)
-      return { onDisable: name === 'z2mProbe' ? disable : undefined, start(params) {
+      const hooks = { start(params) {
         if (name === 'z2mProbe') second = params.mqtt
         bot.start(params)
       } }
+      if (name === 'z2mProbe') {
+        probe = hooks
+        hooks.onDisable = disable
+      }
+      return hooks
     })
     require('./index')
     // Bot startup is async; the subscription only exists once it has settled.
@@ -77,6 +83,22 @@ describe('index.js MQTT message handler', () => {
   })
 
   const publishedTo = (topic) => client.publish.mock.calls.filter(([t]) => t === topic)
+
+  test('a quick re-enable replaces old listeners and waits for fresh input', async () => {
+    const old = jest.fn()
+    const fresh = jest.fn()
+    probe.restartOnEnable = true
+    probe.start = ({ mqtt }) => mqtt.subscribe(INPUT_TOPIC, fresh)
+    await second.subscribe(INPUT_TOPIC, old)
+    client.emit('message', INPUT_TOPIC, Buffer.from('1'), { retain: true })
+    for (const enabled of [false, true]) {
+      client.emit('message', 'homy/automation/z2mProbe/control', Buffer.from(JSON.stringify({ enabled })))
+    }
+    await new Promise(resolve => setImmediate(resolve))
+    client.emit('message', INPUT_TOPIC, Buffer.from('2'))
+    expect(old.mock.calls).toEqual([[1]])
+    expect(fresh.mock.calls).toEqual([[2]])
+  })
   test.each([true, false])('disable runs once and blocks later publishes even if hook throws = %s', async fail => {
     disable.mockImplementation(async ({ mqtt }) => {
       await Promise.resolve()

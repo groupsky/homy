@@ -29,9 +29,11 @@ const watchInputAge = ({inputs, maxAgeMs = DEFAULT_MAX_INPUT_AGE_MS, onChange = 
       onChange(stale)
     }
   }
-  setInterval(check, CHECK_INTERVAL_MS).unref?.()
+  const timer = setInterval(check, CHECK_INTERVAL_MS)
+  timer.unref?.()
 
   return {
+    stop: () => clearInterval(timer),
     seen: (key, madeAt) => {
       lastSeen.set(key, typeof madeAt === 'number' ? madeAt : Date.now())
       check()

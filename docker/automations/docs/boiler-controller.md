@@ -6,6 +6,8 @@ The boiler system consists of an Eldom FV20060S21 cylindrical water heater (184 
 - Electric heater controlled by automation
 - Solar heater system (always active when conditions permit)
 
+Turning off **Автоматизация** sends an OFF command if the element is running, even if someone else switched it on. An idle element gets no command. While disabled, the controller sends no further commands and ignores mode changes. Turning automation back on starts the controller with its saved settings and waits for fresh readings.
+
 ## Hardware Configuration
 
 ### Boiler Specifications

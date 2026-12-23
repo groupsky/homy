@@ -159,6 +159,8 @@ playground.bots.forEach(async bot => {
   // Keep the latest request while an asynchronous stop is in progress.
   let requested = bot.enabled
   let stopping = false
+  const subscriptions = []
+  let initialized = false
   mqttSubscriptions[controlTopic].push(async payload => {
     const enabled = payload?.enabled
     if (typeof enabled !== 'boolean') return
@@ -177,6 +179,15 @@ playground.bots.forEach(async bot => {
         }
       }
       bot.enabled = controlState.enabled = next
+      if (bot.hooks.restartOnEnable && initialized) {
+        if (next) bot.hooks.start(startParams)
+        else {
+          for (const [topic, cb] of subscriptions) {
+            mqttSubscriptions[topic] = mqttSubscriptions[topic].filter(listener => listener !== cb)
+          }
+          subscriptions.length = 0
+        }
+      }
       console.log(`[${bot.config.type}] ${bot.name} ${next ? 'enabled' : 'disabled'}`)
       publishBotStatus()
     }
@@ -194,10 +205,11 @@ playground.bots.forEach(async bot => {
         const wrappedCb = (payload) => {
           if (bot.enabled && !stopping) cb(payload)
         }
+        if (bot.hooks.restartOnEnable) subscriptions.push([topic, wrappedCb])
         if (mqttSubscriptions[topic]) {
           mqttSubscriptions[topic].push(wrappedCb)
           const state = retainedState.get(topic)
-          if (state) {
+          if (state && !(initialized && bot.hooks.restartOnEnable)) {
             queueMicrotask(() => {
               // A newer message already reached this subscriber through normal delivery.
               if (retainedState.get(topic) === state) deliver(topic, wrappedCb, state.payload)
@@ -265,7 +277,8 @@ playground.bots.forEach(async bot => {
     })
   }
 
-  bot.hooks.start(startParams)
+  if (bot.enabled || !bot.hooks.restartOnEnable) bot.hooks.start(startParams)
+  initialized = true
 })
 
 process.on('SIGTERM', async () => {

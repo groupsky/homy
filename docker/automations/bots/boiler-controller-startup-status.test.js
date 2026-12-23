@@ -7,6 +7,7 @@ describe('boiler-controller status at start', () => {
 
   const setup = (config = {}) => {
     const bot = require('./boiler-controller')('boilerController', {
+      httpPost: jest.fn().mockResolvedValue({ ok: true }),
       temperatureTopTopic: 'temp/top',
       boilerRelayTopic: 'relay/boiler',
       controlModeTopic: 'control/mode/set',
@@ -17,12 +18,33 @@ describe('boiler-controller status at start', () => {
       subscribe: jest.fn((topic, cb) => { handlers[topic] = cb }),
       publish: jest.fn()
     }
-    bot.start({ mqtt, persistedCache: { controlMode: 'automatic', manualOverrideExpires: null } })
+    const params = { mqtt, persistedCache: { controlMode: 'automatic', manualOverrideExpires: null } }
+    bot.start(params)
     const statuses = () => mqtt.publish.mock.calls
       .filter(([topic]) => topic === 'homy/automation/boilerController/status')
       .map(([, payload]) => payload)
-    return { handlers, mqtt, statuses }
+    return { bot, params, handlers, mqtt, statuses }
   }
+
+  test.each([true, false])('disable with contactor state %s and restart', async state => {
+    const { bot, params, handlers, mqtt, statuses } = setup({ contactorStatusTopic: 'contactor/status' })
+    handlers['temp/top']({ state: 50 })
+    handlers['contactor/status'](false)
+    if (state) handlers['contactor/status'](true)
+    mqtt.publish.mockClear()
+    await bot.onDisable(params)
+    expect(mqtt.publish.mock.calls).toEqual(state ? [['relay/boiler', { state: false }]] : [])
+    jest.advanceTimersByTime(60 * 60 * 1000)
+    expect(statuses()).toEqual([])
+    expect(jest.getTimerCount()).toBe(0)
+
+    bot.start(params)
+    jest.advanceTimersByTime(10000)
+    expect(statuses().at(-1).temperatures.top).toBeNull()
+    handlers['temp/top']({ state: 25 })
+    handlers['contactor/status'](false)
+    expect(mqtt.publish).toHaveBeenCalledWith('relay/boiler', expect.objectContaining({ state: true }))
+  })
 
   test('publishes a full status 10 s after start, long before the heartbeat', () => {
     const { handlers, mqtt, statuses } = setup()
