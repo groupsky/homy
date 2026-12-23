@@ -64,7 +64,7 @@ async function replay (readings, config = {}) {
     for (const { rx, topic, payload } of sorted) {
       advance(rx)
       const callback = callbacks.get(topic)
-      if (callback) callback(payload)
+      if (typeof callback === 'function') callback(payload)
     }
     // let a trailing trip and a charge that waits for the meter close
     advance(now + 3600000)
