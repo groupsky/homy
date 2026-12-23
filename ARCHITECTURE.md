@@ -55,8 +55,7 @@ Multiple containerized services read hardware and publish to MQTT:
 - **tetriary-power**: Additional power monitoring points (heat pump meter). Read by the ya-modbus bridge; **tetriary-adapter** publishes the old reader's outputs ([docs/ya-modbus.md](docs/ya-modbus.md))
 - **monitoring/monitoring2**: HVAC and environmental sensors
 - **dry-switches**: Digital I/O for switches, sensors, and relays
-- **solar**: Solar heater controller (SR04). Read by the ya-modbus bridge; **solar-adapter** publishes the old reader's outputs and takes its write topic ([docs/ya-modbus.md](docs/ya-modbus.md))
-- **inverter**: Solar energy system monitoring
+- **solar/inverter**: Solar energy system monitoring
 
 Each Modbus service publishes raw data to `/modbus/{bus}/{device}/reading` topics and listens for commands on `/modbus/{bus}/{device}/write` topics.
 

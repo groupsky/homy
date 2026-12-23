@@ -13,11 +13,15 @@ Buses on ya-modbus today:
 | `tetriary` | `tetriary-power` | `tetriary-adapter` | `config/ya-modbus/tetriary.json` | #1707 |
 | `main` | `main-power` | `main-adapter` | `config/ya-modbus/main.json` | #1759 |
 | `secondary` | `secondary-power` | `secondary-adapter` | `config/ya-modbus/secondary.json` | #1803 |
-| `solar` | `solar` | `solar-adapter` | `config/ya-modbus/solar.json` | #1903 |
 
-`solar` has one device, the SR04 solar controller. It publishes under
-`/modbus/monitoring/`, not `/modbus/solar/`, in the Mongo collection and the
-NDJSON stream `monitoring`, as the old reader did.
+`solar` (the SR04 solar controller) moved on 2026-12-23 (#2111) and moved back
+the same day (#1903). All values were right, but the SR04 lost one to three
+requests of every poll. The likely cause: the driver sends them with no pause,
+and the old reader waits 25 ms before each. The median gap was 2.08 s, with
+1.28 s on the old reader. The bridge config, the mapping and the write function stay in the
+repo for the next try. In that move the port holder keeps the name `solar`, and
+`solar-adapter` keeps the topic `/modbus/monitoring/solar_heater/reading`, the
+stream and collection `monitoring`, and the InfluxDB measurement `xymd1`.
 
 ## How a moved bus works
 
@@ -38,14 +42,13 @@ serial port ── bridge (port holder) ── ya-modbus/<device>/data ── ad
   config file (mounted at `/etc/ya-modbus/config.json`) for the devices,
   their addresses and drivers. It writes InfluxDB only when its
   `INFLUXDB_*` variables are set, the same points as the old reader's
-  `influxdb` integration. `secondary-adapter` (measurement `raw`, tag
-  `bus=secondary`) and `solar-adapter` (measurement `xymd1`, tag
-  `bus=monitoring`) have them.
+  `influxdb` integration. Only `secondary-adapter` has them (measurement
+  `raw`, tag `bus=secondary`).
 
 ### Commands
 
 The old reader took commands on `/modbus/<bus>/<device>/write`. The adapter
-takes them now, so no sender changes:
+can take them, so no sender changes. No bus on ya-modbus uses this yet:
 
 ```
 /modbus/<bus>/<device>/write ── adapter ── ya-modbus/<device>/set ── bridge ── device
@@ -65,8 +68,8 @@ takes them now, so no sender changes:
 - After a write the bridge reads the device at once. The old reader did too.
   But the bridge reads `static` data points (settings) only once, at its
   start: a setting changed on the front panel of the SR04 shows after a
-  restart of the bridge. The old reader read
-  the `configuration` fields again after each write.
+  restart of the bridge. The old reader read the `configuration` fields again
+  after each write.
 
 | device | senders | what can be written |
 |---|---|---|
@@ -118,7 +121,7 @@ All in one PR:
    serial settings and addresses from `config/modbus-serial/<bus>.config.js`.
    Use `"polling": {"interval": 1000, "mode": "continuous"}` on a bus with
    several devices. With one device, `continuous` reads it without a pause, so
-   use `interval`. `solar` has 900 ms: the old reader gave a reading every
+   use `interval`. `solar.json` has 900 ms: the old reader gave a reading every
    1.28 s. Its `timeout` is 400 ms (a reply takes under 0.1 s), because the SR04
    misses a request a few times a day, and each miss makes the gap longer by
    the timeout. From `mqtt-bridge` 0.37.10 on, the bridge waits one more
@@ -147,12 +150,9 @@ back needs them.
 
 ## Move a bus back to the old reader
 
-For `solar` the port holder is `solar`, not `solar-power`: read `solar` where
-these steps say `<bus>-power`.
-
 1. In `docker-compose.yml`, put back the `<bus>-power` block of the old
    reader. It is the block before the move (`tetriary`: PR #1716, `main`:
-   PR #1761, `secondary`: PR #1804, `solar`: PR #2111):
+   PR #1761, `secondary`: PR #1804):
 
    ```bash
    git log --oneline -1 --grep='(#1716)'      # the move (PR #1716; #1761 for main)
@@ -178,8 +178,7 @@ The old reader writes its own file again (`<day>.<bus>-power.ndjson`).
 ## Checks after a move
 
 Within 10 minutes after the deploy (replace `tetriary` and `heat_pump` for
-another bus; for `solar` the bridge service is `solar` and the topic
-`/modbus/monitoring/solar_heater/reading`):
+another bus):
 
 ```bash
 # MQTT: new readings, with the old fields
