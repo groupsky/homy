@@ -164,6 +164,10 @@ module.exports = (name, config) => {
         if (!e || e.stopped || isMuted() || w.belowSince != null) return
         if (e.times >= (alert.times ?? 1) || now < e.nextAt) return
         if (alert.dayOnly && !isDay(now)) return
+        // One alert never replaces another: it could cut a sound and then not
+        // sound itself, or drop one that has not started. It waits until that
+        // sound is over. Only the test is replaced.
+        if (output.isPlaying() && !isSounding(test) && !isSounding(alert)) return
         e.times += 1
         const waitMs = (alert.durationSec + (alert.pauseSec ?? 60)) * 1000
         e.nextAt = now + waitMs

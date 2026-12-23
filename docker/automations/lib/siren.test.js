@@ -9,6 +9,7 @@ const SET = 'z2m/house1/floor1-alarm/set'
 const DOOR = 'homy/features/open/front_main_door_open/status'
 const TANK = 'homy/features/sensor/temperature_boiler_high/status'
 const TEST = 'homy/features/button/safety_siren_test/trigger'
+const LEAK = 'homy/features/sensor/leak/status'
 const HA_STOP = 'homy/features/button/safety_siren_stop/trigger'
 const MUTE_SET = 'homy/features/switch/safety_siren_mute/set'
 const WALL = 'homy/features/button/corridor1_kitchen_left/status'
@@ -446,12 +447,12 @@ describe('siren', () => {
   })
 
   describe('in the bots', () => {
-    const startSafety = async (persistedCache = { muteUntil: null, soundUntil: null }, isEnabled) => {
+    const startSafety = async (persistedCache = { muteUntil: null, soundUntil: null }, isEnabled, moreAlerts = []) => {
       await safetySiren('safetySiren', {
         siren: { stateTopic: STATE, commandTopic: SET },
         alerts: [{
           name: 'tank_overheat', topic: TANK, above: 85, confirmMs: 20000, maxAgeMs: 60000, dayOnly: true, melody: 6, volume: 'high', durationSec: 60, times: 3, pauseSec: 60
-        }],
+        }, ...moreAlerts],
         stopButtonTopics: [WALL],
         stopTopic: HA_STOP,
         test: { topic: TEST, melody: 6, volume: 'high', durationSec: 30 },
@@ -638,6 +639,81 @@ describe('siren', () => {
       await seconds(60)
       expect(payloads().length).toBeGreaterThan(0)
       expect(fake.siren.heard).toEqual([])
+    })
+
+    describe('two alerts at the same time', () => {
+      const LEAK_ALERT = {
+        name: 'leak', topic: LEAK, above: 1, confirmMs: 20000, maxAgeMs: 60000, melody: 11, volume: 'medium', durationSec: 30, times: 1
+      }
+      const LEAK_HEARD = { melody: 11, volume: 'medium', duration: 30 }
+      const start = (cache) => startSafety(cache, undefined, [LEAK_ALERT])
+      // One reading a second of each alert; null: no reading
+      const readings = async (tankValue, leakValue, count) => {
+        for (let i = 0; i < count; i++) {
+          if (tankValue != null) await fake.deliver(TANK, { state: tankValue })
+          if (leakValue != null) await fake.deliver(LEAK, { state: leakValue })
+          await seconds(1)
+        }
+      }
+
+      it('one that falls below its limit before it sounds does not stop the other', async () => {
+        await start()
+        await readings(90, null, 15)
+        // The leak is confirmed at 35 s, while the tank sounds, and falls 1 s later
+        await readings(90, 2, 21)
+        expect(fake.siren.log).toEqual([HEARD])
+        await readings(90, 0, 40)
+        expect(fake.siren.log).toEqual([HEARD])
+        expect(payloads()).toEqual(SEQUENCE)
+        await readings(90, 0, 600)
+        expect(fake.siren.log).toEqual([HEARD, HEARD, HEARD])
+      })
+
+      it('one that is due while the other sounds comes after it, and no sound is lost', async () => {
+        await start()
+        await readings(90, null, 15)
+        await readings(90, 2, 600)
+        expect(fake.siren.log).toEqual([HEARD, LEAK_HEARD, HEARD, HEARD])
+      })
+
+      it('one that is due during the settings of the other comes after it, and no sound is lost', async () => {
+        await start()
+        await readings(null, 2, 2)
+        await readings(90, 2, 20)
+        // The leak sends its settings, and the tank is confirmed
+        expect(alarms()).toEqual([])
+        await readings(90, 2, 600)
+        expect(fake.siren.log).toEqual([LEAK_HEARD, HEARD, HEARD, HEARD])
+      })
+
+      it('one does not wait for a sound that somebody turned off', async () => {
+        await start()
+        await readings(90, null, 25)
+        fake.haSwitch(false)
+        await readings(90, 2, 30)
+        expect(fake.siren.log).toEqual([HEARD, 'stop', LEAK_HEARD])
+      })
+
+      it('one waits for a sound from before a restart', async () => {
+        fake.receive({ melody: 6 })
+        fake.receive({ volume: 'high' })
+        fake.receive({ duration: 60 })
+        fake.receive({ alarm: true })
+        await start({ muteUntil: null, soundUntil: Date.now() + 60000 })
+        await readings(null, 2, 58)
+        expect(fake.siren.log).toEqual([HEARD])
+        await readings(null, 2, 20)
+        expect(fake.siren.log).toEqual([HEARD, LEAK_HEARD])
+      })
+
+      it('one replaces the test sound at once', async () => {
+        await start()
+        await readings(null, 2, 15)
+        await fake.deliver(TEST, {})
+        await readings(null, 2, 12)
+        expect(fake.siren.log).toEqual([{ ...HEARD, duration: 30 }, LEAK_HEARD])
+        await seconds(60) // until the sound is over
+      })
     })
 
     it('an open door sends one key per message, and closing it during the settings means no sound', async () => {

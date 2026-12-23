@@ -31,6 +31,12 @@ The owner approved this table on 2026-10-16.
   probe is not the outdoor air, and it was never under 12 °C in a year. The row
   is added when the owner picks a signal.
 
+**Two alerts at the same time.** One alert never replaces another. An alert that
+is due while another one sounds, or sends its settings, waits until that sound is
+over, and then sounds within about 10 s. So no sound is cut or lost. It does not
+wait for a sound that somebody turned off with the siren's own switch. An alert
+does replace the test sound at once.
+
 ## Never for "no data"
 
 An alert is confirmed only by a live reading that is still above the limit
@@ -60,7 +66,8 @@ Grafana alert never sounds the siren.
 
 The bot sends `{"alarm": false}` only for its own sound, so it does not cut a
 front-door sound. The one exception: a stop in the few seconds in which a safety
-sound is replacing a front-door sound stops both.
+sound is replacing a front-door sound stops both. The same happens when the alert
+stops being due in these seconds.
 
 A stopped alert does not sound again until it has cleared and comes back. This
 is not kept over a restart of the service: a tank that is still too hot is

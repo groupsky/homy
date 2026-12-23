@@ -79,7 +79,9 @@ module.exports = ({
   //   everConfirmed     the same, since play()
   //   reportedSounded   onSounded was called
   //   reportedHeard     onHeard was called
-  //   stoppedByOther    somebody else sent `alarm: false`
+  //   stoppedByOther    do not start it again: somebody else sent `alarm: false`,
+  //                     or it is from before a restart
+  //   turnedOff         somebody else sent `alarm: false`
   let current = null
   let stepTimer = null
   let confirmTimer = null
@@ -233,7 +235,8 @@ module.exports = ({
     everConfirmed: false,
     reportedSounded: false,
     reportedHeard: false,
-    stoppedByOther: false
+    stoppedByOther: false,
+    turnedOff: false
   })
 
   const start = (sound, callbacks = {}) => {
@@ -282,6 +285,7 @@ module.exports = ({
     if (payload?.alarm === true) clearTimeout(stopTimer)
     if (!current?.alarmSent || typeof payload?.alarm !== 'boolean') return
     current.stoppedByOther = !payload.alarm
+    current.turnedOff = !payload.alarm
   }
 
   const self = {
@@ -292,6 +296,9 @@ module.exports = ({
 
     // True from play() until the wanted end of the sound
     isSounding: () => current != null && (current.endAt == null || Date.now() < current.endAt),
+
+    // The same, but false after somebody else turned the siren off
+    isPlaying: () => self.isSounding() && !current.turnedOff,
 
     /**
      * Sounds the siren. It replaces a sound of this bot that still plays.
