@@ -14,8 +14,8 @@
  *   old reader's influxdb integration was for `secondary`).
  *
  * The reading has the old field names, in the old order, then `_tz` (the
- * message timestamp), `_addr`, `_type` and `device`. There is no `_ms`: the
- * bridge does not publish the read time.
+ * message timestamp), `_addr`, `_type` and `device`. There is no `_ms`, the
+ * read time.
  *
  * A device of a new driver needs only a table in mappings/<type>.js, where
  * the type is the driver package name without `@ya-modbus/driver-`. Each old

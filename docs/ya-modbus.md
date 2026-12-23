@@ -73,8 +73,8 @@ takes them now, so no sender changes:
 
 The reading of the adapter is the old reading with two differences:
 
-- No `_ms` (the read time): the bridge does not publish it (ya-modbus#617).
-  Nothing that reads these buses uses it.
+- No `_ms` (the read time): the adapter does not pass it on. The bridge
+  publishes it as `readMs`. Nothing that reads these buses uses it.
 - `_tz` is the bridge's `timestamp`, the end of the read. The old `_tz` was
   the middle of the read, so the new one is about half a read later: about
   0.2 s on `tetriary`, about 0.4 s on `main`. The gaps between readings do
@@ -119,9 +119,9 @@ All in one PR:
    several devices. With one device, `continuous` reads it without a pause, so
    use `interval`. `solar` has 900 ms: the old reader gave a reading every
    1.28 s. Its `timeout` is 400 ms (a reply takes under 0.1 s), because the SR04
-   misses a request a few times a day. After a timeout the bridge waits one
-   more timeout for a late reply, and with the default 1000 ms the gap would be
-   over 3 s.
+   misses a request a few times a day, and each miss makes the gap longer by
+   the timeout. From `mqtt-bridge` 0.37.11 on, the bridge waits one more
+   timeout after a miss (ya-modbus#883).
    If that old config has an `influxdb` integration, the adapter does not
    write those points. Check first that nothing reads them. For `main`
    nothing did, so its `raw` points with `bus=primary` ended at the move
@@ -145,6 +145,9 @@ Keep `config/modbus-serial/<bus>.config.js` and its `.env` variable: the move
 back needs them.
 
 ## Move a bus back to the old reader
+
+For `solar` the port holder is `solar`, not `solar-power`: read `solar` where
+these steps say `<bus>-power`.
 
 1. In `docker-compose.yml`, put back the `<bus>-power` block of the old
    reader. It is the block before the move (`tetriary`: PR #1716, `main`:

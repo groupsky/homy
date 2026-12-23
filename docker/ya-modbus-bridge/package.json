@@ -12,6 +12,6 @@
     "@ya-modbus/driver-microsyst-sr04": "0.3.9",
     "@ya-modbus/driver-or-we-514": "0.1.13",
     "@ya-modbus/driver-sdm630": "0.1.17",
-    "@ya-modbus/mqtt-bridge": "0.37.13"
+    "@ya-modbus/mqtt-bridge": "0.36.10"
   }
 }
