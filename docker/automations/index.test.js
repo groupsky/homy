@@ -75,6 +75,7 @@ describe('index.js MQTT message handler', () => {
   })
 
   const publishedTo = (topic) => client.publish.mock.calls.filter(([t]) => t === topic)
+
   describe('shared topic', () => {
     const send = (value, retain = true) =>
       client.emit('message', INPUT_TOPIC, Buffer.from(JSON.stringify(value)), { retain })
@@ -89,6 +90,14 @@ describe('index.js MQTT message handler', () => {
       expect(publishedTo(OUTPUT_TOPIC)).toHaveLength(1)
       expect(receive.mock.calls).toEqual([[false]])
       expect(client.subscribe.mock.calls.filter(([topic]) => topic === INPUT_TOPIC)).toHaveLength(1)
+    })
+
+    test('does not replay to a disabled bot', async () => {
+      send(1)
+      client.emit('message', 'homy/automation/z2mProbe/control', Buffer.from('{"enabled":false}'), { retain: false })
+      const receive = jest.fn()
+      await second.subscribe(INPUT_TOPIC, receive)
+      expect(receive).not.toHaveBeenCalled()
     })
 
     test('does not replay a command', async () => {
@@ -125,7 +134,6 @@ describe('index.js MQTT message handler', () => {
       expect(receive.mock.calls).toEqual([[1], [2]])
     })
   })
-
 
   test('dispatches a well-formed payload to the subscriber', () => {
     client.emit('message', INPUT_TOPIC, Buffer.from(JSON.stringify({ value: 1 })))
