@@ -32,7 +32,7 @@ async function replay (readings, config = {}) {
   const real = { now: Date.now, setTimeout: global.setTimeout, clearTimeout: global.clearTimeout }
   const sorted = [...readings].sort((a, b) => a.rx - b.rx)
   const published = []
-  const callbacks = {}
+  const callbacks = new Map()
   const timers = new Map()
   let now = sorted.length ? sorted[0].rx : 0
   let nextId = 1
@@ -57,13 +57,14 @@ async function replay (readings, config = {}) {
     await bot.start({
       persistedCache: JSON.parse(JSON.stringify(bot.persistedCache.default)),
       mqtt: {
-        subscribe: async (topic, cb) => { callbacks[topic] = cb },
+        subscribe: async (topic, cb) => { callbacks.set(topic, cb) },
         publish: async (topic, payload) => { published.push({ topic, payload }) }
       }
     })
     for (const { rx, topic, payload } of sorted) {
       advance(rx)
-      if (callbacks[topic]) callbacks[topic](payload)
+      const callback = callbacks.get(topic)
+      if (callback) callback(payload)
     }
     // let a trailing trip and a charge that waits for the meter close
     advance(now + 3600000)
@@ -79,10 +80,7 @@ module.exports = { parseLine, replay }
 
 if (require.main === module) {
   const files = process.argv.slice(2)
-  if (!files.length) {
-    console.error('usage: node cli/replay-ioniq-sessions.js FILE.ndjson...')
-    process.exit(2)
-  }
+  if (!files.length) console.error('usage: node cli/replay-ioniq-sessions.js FILE.ndjson...')
   const readings = files.flatMap((file) => fs.readFileSync(file, 'utf8').split('\n').map(parseLine).filter(Boolean))
   replay(readings).then((published) => {
     for (const { payload } of published) console.log(JSON.stringify(payload))

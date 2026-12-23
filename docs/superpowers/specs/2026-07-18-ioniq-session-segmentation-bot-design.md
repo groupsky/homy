@@ -246,10 +246,9 @@ is robust even across a total sleep gap.
   the load stopped, so the off edge is not confirmed yet), the charge record **waits** in the persisted cache
   (`pendingCharge`) and is sent once, when the meter confirms the off edge (#1915, #2069). So a short dip does
   not end the charge, and the first low reading may also come after the car moved. The off edge must be at most
-  `meterMatchToleranceMs` (15 min) after the rest end. The wait ends at the latest 17 min after the rest closed
+  `meterEndpointMaxAgeMs` (15 min) before and `meterMatchToleranceMs` (15 min) after the rest end. The wait ends at the latest 17 min after the rest closed
   (`meterMatchToleranceMs` + `chargerMeterOffMinMs`), or when the next charge closes. Then a single low reading
-  (a meter that went silent after it) ends the charge if it is at most `meterEndpointMaxAgeMs` (15 min) before
-  the rest end; if the meter still shows load, or the low reading is older, the charge gets the bounds it has
+  (a meter that went silent after it) ends the charge under the same limits; if the meter still shows load, or the low reading is older, the charge gets the bounds it has
   without the meter. The matched on and off edges are used up when the charge is finalized, so a second rest
   cannot take the same meter interval, and an off edge with no on edge is not kept.
 - **`bounds: connector` / `bounds: awake`.** No meter match (away-from-home charge, or meter gap), but the

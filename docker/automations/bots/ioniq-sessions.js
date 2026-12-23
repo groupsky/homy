@@ -86,8 +86,8 @@ const DEFAULTS = {
   // bound it. The meter and car share the same server clock but the handshake /
   // end-taper misaligns edges by a few minutes (spec §0.1: aligned within ~5-9 min).
   meterMatchToleranceMs: 900000,
-  // An unconfirmed meter endpoint (no OFF edge yet) is only trusted when its
-  // reading is at most this old at the rest close. Otherwise the meter may have
+  // A meter endpoint that was not confirmed when the rest closed (no OFF edge
+  // yet) is only trusted when its reading is at most this old at the rest close. Otherwise the meter may have
   // stopped reporting long before, and the charge would look far too short.
   meterEndpointMaxAgeMs: 900000
 }
@@ -611,18 +611,17 @@ module.exports = function createIoniqSessions (name, userConfig = {}) {
         pendingChargeTimer = setTimeout(() => settlePendingCharge(unconfirmedOffEdge(pending)), Math.max(0, pending.deadline - Date.now()))
       }
 
-      // The first low reading of a meter that then went silent. It counts as the
-      // end of the load only when it is not much older than the end of the rest.
-      // A last reading that shows load is not an end, so it is never used.
+      // The first low reading of a meter that then went silent. A last reading that shows load is not an end, so it is never used.
       const unconfirmedOffEdge = (pending) => {
         const ms = persistedCache.meterState
         if (!ms || !ms.on || !isFiniteNum(ms.belowSince)) return null
-        if (ms.belowSince < pending.record.end_ts - config.meterEndpointMaxAgeMs) return null
         return { type: 'off', ts: ms.belowSince, act: ms.belowAct }
       }
 
       // Send the waiting charge, bounded by the meter when offEdge fits it, else
-      // with the bounds found without the meter.
+      // with the bounds found without the meter. An offEdge much older than the
+      // end of the rest does not fit, also when a low reading confirms it after
+      // the car left: the meter was silent in between and can have missed load.
       const settlePendingCharge = (offEdge) => {
         const pending = persistedCache.pendingCharge
         if (!pending) return
@@ -631,7 +630,9 @@ module.exports = function createIoniqSessions (name, userConfig = {}) {
         // Cleared before the publish, like the de-dup marker in emit.
         persistedCache.pendingCharge = null
         const record = { ...pending.record }
-        if (offEdge && offEdge.ts > pending.onEdge.ts && offEdge.ts <= record.end_ts + config.meterMatchToleranceMs) {
+        if (offEdge && offEdge.ts > pending.onEdge.ts &&
+          offEdge.ts >= record.end_ts - config.meterEndpointMaxAgeMs &&
+          offEdge.ts <= record.end_ts + config.meterMatchToleranceMs) {
           applyMeterBounds(record, pending.onEdge, offEdge)
         }
         emit('charge', record)

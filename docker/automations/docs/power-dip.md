@@ -94,15 +94,20 @@ and after a restart.
 `docker/modbus-serial/CLAUDE.md`.
 
 - About every 1 s the reader reads the board's received-packets counter. A
-  counter lower than its last value is a restart. This read publishes nothing.
+  counter lower than its last value is a restart. While the counter is low
+  (under 1000, soon after a restart), so is a counter that grew by less than
+  the requests the board answered. This read publishes nothing.
 - A board that does not answer is tried again after 1 s, 2, 4 ... up to 60 s.
   It does not make the reader reopen the port, so the input modules keep
   their poll.
 - At the first good contact after a restart, each listed output gets:
   - its **wanted** value if the board was gone no longer than
     `restoreWithinMs` (15 min): the last command, even one whose write failed
-    while the board was down; with no command since the last report, the
-    reported value;
+    while the board was down or that timed out waiting for the bus; with no
+    command since the last report, the reported value. "Gone" is the longest
+    time without an answer since the last good counter check;
+  - also its wanted value after a longer outage, if the board acknowledged a
+    command for that output after the outage (#2070);
   - else its `defaultState` (off); with none set it stays as the board came up.
 - Only outputs that differ are written. Outputs with no config (out0-out7 on
   both boards, out12 on `relays00-15`) are never written. Then a full report

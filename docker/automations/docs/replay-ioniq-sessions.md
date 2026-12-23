@@ -20,8 +20,10 @@ nothing and writes nothing.
 
    ```bash
    cd docker/automations
-   node cli/replay-ioniq-sessions.js /path/to/copy/*.ndjson > sessions.ndjson
+   node cli/replay-ioniq-sessions.js /path/to/copy/*.ndjson > /path/to/copy/sessions.out
    ```
+
+   Keep the output outside the repository too: the trips in it have GPS positions.
 
 4. Find the session by `start_ts` and compare it with the point in `ioniq_sessions`. `seq` always
    differs, and `closed_by` too when the service was restarted during the stored session.

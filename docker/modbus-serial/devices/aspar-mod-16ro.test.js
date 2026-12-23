@@ -582,6 +582,42 @@ describe('restore after a board restart', () => {
     expect(board.outputs).toBe(0)
   })
 
+  it('a restore that waits through a long silence uses the default, not the old value', async () => {
+    const board = fakeBoard({outputs: 1 << 14})
+    const config = restoreConfig()
+    const state = {}
+    await poll(board, config, state, 2000)
+    board.restart()
+    // the restart is noticed, then the board does not answer for 20 minutes
+    once(board.client.readInputRegisters, (addr) => addr === 0x33, async () => {
+      board.up = false
+      throw timeout()
+    })
+    await poll(board, config, state, 20 * MIN, 500)
+    board.up = true
+    await poll(board, config, state, 61 * 1000, 100)
+    expect(outputWrites(board)).toEqual([])
+    expect(logs.find((l) => l.includes('restarted'))).toMatch(/gone 12\d{5} ms/)
+  })
+
+  it('a board that does not count some requests still sends its reports', async () => {
+    const board = fakeBoard({outputs: 1 << 9})
+    const config = restoreConfig()
+    const state = {}
+    const holding = board.client.readHoldingRegisters.getMockImplementation()
+    board.client.readHoldingRegisters.mockImplementation(async (addr, len) => {
+      const result = await holding(addr, len)
+      board.counter -= 1
+      return result
+    })
+    const reports = await poll(board, config, state, 8 * MIN, 500)
+    expect(reports).toHaveLength(2)
+    expect(logs.filter((l) => l.includes('restarted'))).toEqual([])
+    // also after a real restart, once the counter is no longer low
+    board.restart()
+    expect((await poll(board, config, state, 60 * 1000)).map((r) => r.outputs)).toEqual([1 << 9])
+  })
+
   it('a restart right after the last restore write is noticed, also when the reads after it bring the counter back (#2070)', async () => {
     const board = fakeBoard({outputs: 1 << 9})
     const config = restoreConfig()

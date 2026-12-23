@@ -648,6 +648,17 @@ describe('ioniq-sessions bot', () => {
         expect(charges[0].ac_energy_kwh).toBeNull()
       })
 
+      it('does not use an old low reading that is confirmed only after the car left', () => {
+        parkAndSleep()
+        meter(END, 0, 1011.75) // then silent for an hour
+        leave(END + 3600000)
+        meter(END + 3660000, 0, 1015)
+        const charges = published(CHARGE)
+        expect(charges).toHaveLength(1)
+        expect(charges[0].bounds).toBe('unbounded')
+        expect(charges[0].ac_energy_kwh).toBeNull()
+      })
+
       it('keeps no OFF edge without an ON edge after a close on a pending OFF edge (#2069)', () => {
         parkAndSleep()
         // the meter clock runs 5 minutes ahead, so its low reading is dated after the trip start

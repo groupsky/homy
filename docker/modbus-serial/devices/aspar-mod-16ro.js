@@ -117,6 +117,7 @@ async function read (client, config = {}, state = {}, force = false) {
 // record of a restart; its received-packets counter starts again near 0, so a
 // counter lower than its last value is a restart.
 const CHECK_INTERVAL_MS = 1000
+const LOW_COUNTER = 1000
 const RETRY_MIN_MS = 1000
 const RETRY_MAX_MS = 60000
 
@@ -166,7 +167,7 @@ function noteContact (state) {
 
 // The client, with each answered request noted as a contact and counted. The
 // board counts every request too, so its next counter value is at least
-// state.counter + 1; a lower one is a restart, also when the requests after
+// state.counter + 1; a lower one is a restart (see observeCounter), also when the requests after
 // the restart have brought the counter back near its old value.
 function tracked (client, state) {
   const track = (method) => async (...args) => {
@@ -283,8 +284,8 @@ async function readWithRestore (rawClient, config, state, maxMsBetweenReports) {
   }
 }
 
-// Reads the counter and returns true if it shows a restart (lower than the
-// requests answered since its last value allow, see tracked). The restore is
+// Reads the counter and returns true if it shows a restart (lower than its last
+// value, or than the requests answered since then allow). The restore is
 // then due with the longest silence before it. If an earlier restore is not
 // finished, its silence still counts: the wanted values are at least that old.
 async function observeCounter (client, name, state, logAnswer) {
@@ -293,15 +294,17 @@ async function observeCounter (client, name, state, logAnswer) {
   if (logAnswer && state.failures > 0 && before != null) {
     console.log(`${name} answers again after ${state.lastContact - before} ms`)
   }
-  const restarted = state.counter != null && counter < state.counter
-  if (restarted) {
-    state.pendingRestore = {
-      from: state.counter,
-      to: counter,
-      goneMs: Math.max(state.silentMs, state.pendingRestore?.goneMs || 0)
-    }
-  }
-  state.counter = counter
+  // state.counter is the last value plus the requests answered since
+  // (tracked). That count matters only soon after a restart, when the counter
+  // is low: later a restart is far below the last value anyway, and a board
+  // that does not count some request must not look restarted all the time.
+  const restarted = state.counter != null &&
+    (counter < state.counterRead || (counter < LOW_COUNTER && counter < state.counter))
+  const goneMs = Math.max(state.silentMs, state.pendingRestore?.goneMs || 0)
+  if (restarted) state.pendingRestore = { from: state.counterRead, to: counter, goneMs }
+  // a restore that waited through one more silence
+  else if (state.pendingRestore) state.pendingRestore.goneMs = goneMs
+  state.counter = state.counterRead = counter
   state.silentMs = 0
   return restarted
 }
