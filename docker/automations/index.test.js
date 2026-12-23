@@ -106,6 +106,15 @@ describe('index.js MQTT message handler', () => {
       expect(receive.mock.calls).toEqual([[2]])
     })
 
+    test('skips pending replay when a fresh update arrives', async () => {
+      send(1)
+      const receive = jest.fn()
+      const subscribed = second.subscribe(INPUT_TOPIC, receive)
+      send(2, false)
+      await subscribed
+      expect(receive.mock.calls).toEqual([[2]])
+    })
+
     test('keeps delivering after a replay throws', async () => {
       send(1)
       const error = new Error('failed replay')
