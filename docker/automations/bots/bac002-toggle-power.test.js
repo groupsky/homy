@@ -962,6 +962,39 @@ describe('bac002-toggle-power bot', () => {
         expect(ons()).toHaveLength(1)
       })
 
+      it('leaves a manual "off" alone when the room reported on while the contact data was old', async () => {
+        const state = newState()
+        await startRoom(NAME, {}, state)
+        airTheRoom()
+        readThermostatsFor(1)
+        expect(ons()).toHaveLength(1)
+        jest.advanceTimersByTime(11 * 60 * SEC)
+        send(`${ROOM_A}/reading`, { power: 'on' })
+        expect(state.wasOn).toBe(false)
+
+        power[ROOM_A] = 'off'
+        stayClosedFor(5)
+
+        expect(ons()).toHaveLength(1)
+      })
+
+      it('switches the room on when late "on" readings arrive right after the "off"', async () => {
+        await startRoom(NAME, {}, newState())
+        allClosed()
+        openRoomAWindow()
+        const openedAt = Date.now()
+        jest.advanceTimersByTime(66 * SEC)
+        send(`${ROOM_A}/reading`, { power: 'on', _tz: openedAt + 30 * SEC })
+        expect(writes.map(({ power }) => power)).toEqual(['off'])
+        send(MODULE1, { inputs: CLOSED1, _tz: openedAt + 31 * SEC })
+        send(`${ROOM_A}/reading`, { power: 'on', _tz: openedAt + 62 * SEC })
+
+        readThermostatsFor(5)
+
+        expect(ons()).toHaveLength(1)
+        expect(power[ROOM_A]).toBe('on')
+      })
+
       it('sends no message when the last try works', async () => {
         await startRoom(NAME, {}, newState())
         loseFirstOns(LIMIT - 1)

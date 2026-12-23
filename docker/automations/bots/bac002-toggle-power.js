@@ -77,11 +77,18 @@ module.exports = (name, {
     // tries are kept in memory only: a restart starts the count again.
     let onTries = 0
     // By the clock, not by _tz: late readings that arrive together must not use
-    // up the tries.
+    // up the tries or look like a confirmed state.
     let onSentAt = -Infinity
     let offSentAt = -Infinity
 
     mqtt.subscribe(readingTopic, (payload) => {
+      // The room took the "on". This needs no contact data: a manual "off"
+      // after it must be left alone also when the contacts are old.
+      if (payload.power === 'on' && onTries > 0) {
+        persistedCache.wasOn = false
+        onTries = 0
+      }
+
       if (!contacts.isFresh()) return
 
       const now = typeof payload._tz === 'number' ? payload._tz : Date.now()
@@ -91,11 +98,10 @@ module.exports = (name, {
       if (openLongEnough) {
         // The next close starts with all its tries
         onTries = 0
-        onSentAt = -Infinity
         if (payload.power === 'on') {
           mqtt.publish(writeTopic, { power: 'off' })
           persistedCache.wasOn = true
-          offSentAt = now
+          offSentAt = Date.now()
         }
         return
       }
@@ -103,12 +109,9 @@ module.exports = (name, {
       if (!persistedCache.wasOn) return
 
       if (payload.power === 'on') {
-        // Without an "on" from this bot, the reading may be from before its
+        // No "on" was sent, so the reading may be from before this bot's
         // "off" took effect. After confirmMs that "off" was lost.
-        if (onTries > 0 || (allClosed && now - offSentAt >= confirmMs)) {
-          persistedCache.wasOn = false
-          onTries = 0
-        }
+        if (allClosed && Date.now() - offSentAt >= confirmMs) persistedCache.wasOn = false
       } else if (payload.power === 'off' && allClosed && Date.now() - onSentAt >= confirmMs) {
         if (onTries >= maxOnTries) {
           persistedCache.wasOn = false
