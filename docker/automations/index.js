@@ -156,12 +156,28 @@ playground.bots.forEach(async bot => {
   if (!mqttSubscriptions[controlTopic]) {
     mqttSubscriptions[controlTopic] = []
   }
-  mqttSubscriptions[controlTopic].push((payload) => {
-    const enabled = payload.enabled
-    if (typeof enabled === 'boolean' && bot.enabled !== enabled) {
-      bot.enabled = enabled
-      controlState.enabled = enabled // Persist the change
-      console.log(`[${bot.config.type}] ${bot.name} ${enabled ? 'enabled' : 'disabled'}`)
+  // Keep the latest request while an asynchronous stop is in progress.
+  let requested = bot.enabled
+  let stopping = false
+  mqttSubscriptions[controlTopic].push(async payload => {
+    const enabled = payload?.enabled
+    if (typeof enabled !== 'boolean') return
+    requested = enabled
+    if (stopping) return
+    while (requested !== bot.enabled) {
+      const next = requested
+      if (!next && bot.hooks.onDisable) {
+        stopping = true
+        try {
+          await bot.hooks.onDisable(startParams)
+        } catch (err) {
+          console.error(`[${bot.name}] disable failed`, err)
+        } finally {
+          stopping = false
+        }
+      }
+      bot.enabled = controlState.enabled = next
+      console.log(`[${bot.config.type}] ${bot.name} ${next ? 'enabled' : 'disabled'}`)
       publishBotStatus()
     }
   })
@@ -176,7 +192,7 @@ playground.bots.forEach(async bot => {
       subscribe: async (topic, cb, { qos = 0 } = {}) => new Promise((resolve, reject) => {
         console.log(`[${bot.config.type}] subscribing to ${topic}`)
         const wrappedCb = (payload) => {
-          if (bot.enabled) cb(payload)
+          if (bot.enabled && !stopping) cb(payload)
         }
         if (mqttSubscriptions[topic]) {
           mqttSubscriptions[topic].push(wrappedCb)

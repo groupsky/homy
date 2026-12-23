@@ -22,6 +22,7 @@ const CONFIG_PATH = path.join(__dirname, '__fixtures__', 'malformed-payload-conf
 describe('index.js MQTT message handler', () => {
   let client
   let second
+  let disable
   let errorSpy
   let originalConfig
 
@@ -40,6 +41,7 @@ describe('index.js MQTT message handler', () => {
 
   beforeEach(async () => {
     jest.resetModules()
+    disable = jest.fn()
 
     client = createClient()
     jest.doMock('mqtt', () => ({ connect: jest.fn(() => client) }))
@@ -54,7 +56,7 @@ describe('index.js MQTT message handler', () => {
     // Capture the MQTT API of the second bot so the test controls when it joins.
     jest.doMock('./bots/mqtt-transform', () => (name, config) => {
       const bot = jest.requireActual('./bots/mqtt-transform')(name, config)
-      return { start(params) {
+      return { onDisable: name === 'z2mProbe' ? disable : undefined, start(params) {
         if (name === 'z2mProbe') second = params.mqtt
         bot.start(params)
       } }
@@ -75,6 +77,21 @@ describe('index.js MQTT message handler', () => {
   })
 
   const publishedTo = (topic) => client.publish.mock.calls.filter(([t]) => t === topic)
+  test.each([true, false])('disable runs once and blocks later publishes even if hook throws = %s', async fail => {
+    disable.mockImplementation(async ({ mqtt }) => {
+      await Promise.resolve()
+      await mqtt.publish(OUTPUT_TOPIC, { state: false })
+      if (fail) throw new Error('disable failed')
+    })
+    const stop = () => client.emit('message', 'homy/automation/z2mProbe/control', Buffer.from('{"enabled":false}'))
+    stop()
+    stop()
+    await new Promise(resolve => setImmediate(resolve))
+    stop()
+    await second.publish(OUTPUT_TOPIC, true)
+    expect(disable).toHaveBeenCalledTimes(1)
+    expect(publishedTo(OUTPUT_TOPIC).map(call => JSON.parse(call[1]).state)).toEqual([false])
+  })
 
   describe('shared topic', () => {
     const send = (value, retain = true) =>
