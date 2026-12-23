@@ -286,6 +286,8 @@ module.exports = ({
     if (!current?.alarmSent || typeof payload?.alarm !== 'boolean') return
     current.stoppedByOther = !payload.alarm
     current.turnedOff = !payload.alarm
+    // A restart must not bring back a sound that somebody turned off
+    onSoundUntil?.(payload.alarm ? current.endAt : null)
   }
 
   const self = {

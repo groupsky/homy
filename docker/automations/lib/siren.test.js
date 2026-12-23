@@ -674,6 +674,8 @@ describe('siren', () => {
         await readings(90, null, 15)
         await readings(90, 2, 600)
         expect(fake.siren.log).toEqual([HEARD, LEAK_HEARD, HEARD, HEARD])
+        // The first sound had its whole time
+        expect(alarms()[1] - alarms()[0]).toBeGreaterThanOrEqual(60)
       })
 
       it('one that is due during the settings of the other comes after it, and no sound is lost', async () => {
@@ -704,6 +706,26 @@ describe('siren', () => {
         expect(fake.siren.log).toEqual([HEARD])
         await readings(null, 2, 20)
         expect(fake.siren.log).toEqual([HEARD, LEAK_HEARD])
+      })
+
+      it('one does not wait after a restart for a sound that somebody turned off before it', async () => {
+        const persistedCache = { muteUntil: null, soundUntil: null }
+        await start(persistedCache)
+        await readings(90, null, 25)
+        expect(persistedCache.soundUntil).not.toBeNull()
+        fake.haSwitch(false)
+        expect(persistedCache.soundUntil).toBeNull()
+      })
+
+      it('a wall button also stops one that was heard and now waits for the other', async () => {
+        await start()
+        await readings(90, null, 120)
+        // The leak sounds in the pause of the tank, until after the tank is due again
+        await readings(90, 2, 27)
+        expect(fake.siren.log).toEqual([HEARD, LEAK_HEARD])
+        await pressWall()
+        await readings(90, 2, 600)
+        expect(fake.siren.log).toEqual([HEARD, LEAK_HEARD, 'stop'])
       })
 
       it('one replaces the test sound at once', async () => {

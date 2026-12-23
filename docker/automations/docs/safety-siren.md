@@ -51,7 +51,8 @@ Grafana alert never sounds the siren.
 
 - **A hall wall button**: `corridor1_kitchen_left` or `corridor1_kitchen_right`.
   It works only while a siren alert sounds or in the pause after a sound,
-  until the next sound is due, and during the test. Not before the
+  until the next sound is due, and during the test. A press while another alert
+  sounds also stops an alert that was heard before and waits. Not before the
   siren has reported the first sound of an alert (or 5 s after it, when the siren
   reports nothing), and not while the mute is on.
   At other times the bot ignores the buttons, so they keep working for

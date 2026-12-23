@@ -130,6 +130,9 @@ module.exports = (name, config) => {
       // Its alert is not known any more, but a stop must still work
       const soundFromBeforeRestartPlays = () => isSounding(null)
 
+      // The sound of another alert, or one from before a restart
+      const otherAlertPlays = (alert) => output.isPlaying() && !isSounding(test) && !isSounding(alert)
+
       const isMuted = () => persistedCache.muteUntil != null && Date.now() < persistedCache.muteUntil
       const publishMute = () => publish(mute.statusTopic, { state: isMuted() }, { retain: true })
 
@@ -167,7 +170,7 @@ module.exports = (name, config) => {
         // One alert never replaces another: it could cut a sound and then not
         // sound itself, or drop one that has not started. It waits until that
         // sound is over. Only the test is replaced.
-        if (output.isPlaying() && !isSounding(test) && !isSounding(alert)) return
+        if (otherAlertPlays(alert)) return
         e.times += 1
         const waitMs = (alert.durationSec + (alert.pauseSec ?? 60)) * 1000
         e.nextAt = now + waitMs
@@ -187,13 +190,16 @@ module.exports = (name, config) => {
       }
 
       // An episode is "in its sound cycle" during a sound and the pause after
-      // it, until the next sound is due. Not before its first sound, not while
+      // it, until the next sound is due, and while that sound waits for another
+      // alert's sound to end. Not before its first sound, not while
       // muted, and not while a repeat waits for the day: then a light press must
       // not stop it.
       const inCycle = (w) => {
         const e = w.episode
         if (!e || e.stopped || !e.heard || isMuted()) return false
-        return isSounding(w.alert) || Date.now() < e.nextAt
+        const now = Date.now()
+        if (isSounding(w.alert) || now < e.nextAt) return true
+        return otherAlertPlays(w.alert) && (!w.alert.dayOnly || isDay(now))
       }
 
       // A wall button stops only what is sounding or in its sound cycle, so a
