@@ -601,7 +601,8 @@ CODE_UPDATED=0
 SNAPSHOT_NAME=""
 
 # Stop further deploys until a human has looked (see the check at the top)
-# Returns 1 when the file cannot be written (a full disk)
+# Returns 1 when the file cannot be written (a full disk); the caller must go
+# on to its notice then
 # Usage: block_deploys "reason" [recovery text]
 block_deploys() {
     {
@@ -613,7 +614,10 @@ block_deploys() {
             echo ""
             echo "$2"
         fi
-    } > "$DEPLOY_BLOCK_FILE" || return 1
+    } > "$DEPLOY_BLOCK_FILE" || {
+        error "Could not write $DEPLOY_BLOCK_FILE: the next deploy is NOT blocked"
+        return 1
+    }
     log "Further deploys are blocked until $DEPLOY_BLOCK_FILE is removed"
 }
 
@@ -636,7 +640,6 @@ restore_previous_code() {
         "The running containers read their config from this checkout. Put it back:
   1. git -c submodule.recurse=false checkout $PREV_HEAD && git submodule update --init --recursive
   2. rm $DEPLOY_BLOCK_FILE"; then
-        error "Could not write $DEPLOY_BLOCK_FILE"
         blocked="Further deploys are NOT blocked: $(basename "$DEPLOY_BLOCK_FILE") could not be written."
     fi
     notify "CRITICAL: Deployment of $(format_version_short "$NEW_VERSION") stopped, and the code could NOT be put back to $(format_version_short "$PREV_HEAD"). Nothing was restarted, but the running containers may read the new config. $blocked"
@@ -1033,7 +1036,7 @@ if [ "$GATE_RC" -eq 2 ]; then
     error "The health gate could not check the services; not reporting success and not rolling back"
     dc_run ps 2>&1 | tee -a "$LOG_FILE" || true
     block_deploys "the health gate could not check the services" \
-        "Check the services by hand. If they are fine, record the version: echo $NEW_VERSION > $VERSION_FILE"
+        "Check the services by hand. If they are fine, record the version: echo $NEW_VERSION > $VERSION_FILE" || true
     notify "Deployment of $SHORT_NEW: the health gate could NOT check the services. Not rolled back - check them by hand. Snapshot: $SNAPSHOT_NOTE"
     exit 1
 fi
@@ -1069,14 +1072,14 @@ if [ "${#BLOCKERS[@]}" -gt 0 ]; then
         RECOVERY="No snapshot was taken (--skip-snapshot): their data cannot be restored from this deploy. Fix forward."
     fi
     log "$RECOVERY"
-    block_deploys "stateful service(s) ${BLOCKERS[*]} got a new image and the deploy failed ($FAILURE)" "$RECOVERY"
+    block_deploys "stateful service(s) ${BLOCKERS[*]} got a new image and the deploy failed ($FAILURE)" "$RECOVERY" || true
     notify "CRITICAL: Deployment of $SHORT_NEW failed ($FAILURE) and changed the image of stateful service(s) ${BLOCKERS[*]}. NOT rolled back: their data may already be migrated. Snapshot: $SNAPSHOT_NOTE. Restore by hand with scripts/restore-snapshot.sh."
     exit 1
 fi
 
 rollback_failed() {
     error "Rollback failed: $1"
-    block_deploys "the deploy failed ($FAILURE) and so did the rollback: $1"
+    block_deploys "the deploy failed ($FAILURE) and so did the rollback: $1" || true
     notify "CRITICAL: Rollback of $SHORT_NEW to $(format_version_short "$CURRENT_VERSION") failed: $1. Manual intervention required. Snapshot: $SNAPSHOT_NOTE"
     exit 1
 }
@@ -1093,7 +1096,7 @@ fi
 if ! [[ "$CURRENT_VERSION" =~ ^[0-9a-f]{40}$ ]] || \
    ! git rev-parse --verify -q "${CURRENT_VERSION}^{commit}" > /dev/null 2>&1; then
     error "The previous version ($CURRENT_VERSION in $VERSION_FILE) is not a known commit SHA; roll back by hand"
-    block_deploys "the deploy failed ($FAILURE) and the previous version '$CURRENT_VERSION' is not a commit SHA, so nothing was rolled back"
+    block_deploys "the deploy failed ($FAILURE) and the previous version '$CURRENT_VERSION' is not a commit SHA, so nothing was rolled back" || true
     notify "CRITICAL: Deployment of $SHORT_NEW failed ($FAILURE). The previous version is not a known commit, so nothing was rolled back."
     exit 1
 fi

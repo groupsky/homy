@@ -939,6 +939,18 @@ fail_checkout_of_old() {
     assert_output --partial "the pre-deploy snapshot failed"
 }
 
+@test "deploy.sh: a block file that cannot be written does not stop the notice of a failed gate (#2067)" {
+    recreate_on_up 1 automations img-a2
+    echo 'echo 1 > "$MOCK_DIR/inspect-budget"' > "$MOCK_DIR/up.1.sh"
+    export DEPLOY_BLOCK_FILE="$TEST_DIR/no-such-dir/.deploy-blocked"
+
+    run deploy
+    assert_failure
+    assert_output --partial "the next deploy is NOT blocked"
+    run cat "$MOCK_DIR/notify.log"
+    assert_output --partial "the health gate could NOT check the services"
+}
+
 @test "deploy.sh: a gate that could not check blocks the next deploy" {
     recreate_on_up 1 automations img-a2
     echo 'echo 1 > "$MOCK_DIR/inspect-budget"' > "$MOCK_DIR/up.1.sh"

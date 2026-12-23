@@ -136,3 +136,19 @@ EOF
     assert_output "git submodule update --init --recursive at $saved
 compose up"
 }
+
+@test "log, warn and error: a log file that cannot be written does not end the script (#2099)" {
+    run bash -c 'source scripts/docker-helper.sh; LOG_FILE=/dev/full; log one; warn two; error three; echo "still here"'
+    assert_success
+    assert_output --partial "one"
+    assert_output --partial "two"
+    assert_output --partial "three"
+    assert_output --partial "still here"
+}
+
+@test "emergency restart: a signal starts the containers once and keeps a failure status (#2099)" {
+    run bash -c 'source scripts/docker-helper.sh; setup_emergency_restart; mark_services_stopped; kill -TERM $$; sleep 5'
+    assert_equal "$status" 143
+    run grep -c "compose start" "$MOCK_DIR/calls.log"
+    assert_output "1"
+}

@@ -153,11 +153,14 @@ get_starting_services() {
 # Logging function with timestamp
 # Usage: log "message"
 # If LOG_FILE is set, logs to both stdout and file
+# A log file that cannot be written (a full disk) never ends the caller: under
+# set -e that would skip the recovery and the notice after a failure. The same
+# holds for error and warn.
 log() {
     if [ "${QUIET:-0}" -eq 0 ]; then
         local message="[$(date '+%Y-%m-%d %H:%M:%S')] $*"
         if [ -n "${LOG_FILE:-}" ]; then
-            echo "$message" | tee -a "$LOG_FILE"
+            echo "$message" | tee -a "$LOG_FILE" || true
         else
             echo "$message"
         fi
@@ -171,7 +174,7 @@ error() {
     local message="[$(date '+%Y-%m-%d %H:%M:%S')] ERROR: $*"
     echo "$message" >&2
     if [ -n "${LOG_FILE:-}" ]; then
-        echo "$message" >> "$LOG_FILE"
+        { echo "$message" >> "$LOG_FILE"; } 2>/dev/null || true
     fi
 }
 
@@ -426,7 +429,7 @@ warn() {
     message="[$(date '+%Y-%m-%d %H:%M:%S')] WARNING: $*"
     echo "$message" >&2
     if [ -n "${LOG_FILE:-}" ]; then
-        echo "$message" >> "$LOG_FILE"
+        { echo "$message" >> "$LOG_FILE"; } 2>/dev/null || true
     fi
 }
 
@@ -1236,7 +1239,9 @@ list_backups() {
 # Call this early in scripts that stop services
 setup_emergency_restart() {
     cleanup() {
-        local exit_code=$?
+        local exit_code="$1"
+        # Once only: the exit below, or a second signal, must not come back here
+        trap - EXIT INT TERM
         if [ "${SERVICES_STOPPED:-0}" -eq 1 ]; then
             log "Script interrupted! Attempting to restart services..."
             # start, not up: up would recreate containers from other images
@@ -1246,7 +1251,10 @@ setup_emergency_restart() {
         exit $exit_code
     }
 
-    trap cleanup EXIT INT TERM
+    trap 'cleanup $?' EXIT
+    # $? is the status of the last command, not of the signal
+    trap 'cleanup 130' INT
+    trap 'cleanup 143' TERM
 }
 
 # Mark services as stopped (for emergency restart)
