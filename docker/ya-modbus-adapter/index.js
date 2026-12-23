@@ -5,6 +5,7 @@ const fs = require('fs')
 const mqtt = require('mqtt')
 const {createDayFileWriter} = require('./day-file-writer')
 const {createAdapter, createWriteHandler, devicesFromBridgeConfig} = require('./adapter')
+const {createShutdown} = require('./shutdown')
 
 // The first line of the file named by NAME_FILE, or else NAME.
 function fileEnv(name) {
@@ -70,6 +71,8 @@ if (process.env.INFLUXDB_URL) {
   })
 }
 
+const shutdown = createShutdown({influx})
+
 const publish = (topic, payload) => client.publish(topic, payload)
 // Throws at startup when a device allows writes and SUBSCRIBE_TOPIC is not set.
 const writes = createWriteHandler({devices, subscribeTopic: process.env.SUBSCRIBE_TOPIC, publish})
@@ -97,23 +100,25 @@ client.on('connect', () => {
   client.subscribe(topics, (err) => {
     if (err) {
       console.error('Failure subscribing to', topics, err)
-      process.exit(1)
+      shutdown(1)
+      return
     }
     console.log('subscribed to', topics.join(', '), 'publishing to', publishTopic)
   })
 })
 
 // As in mqtt-ndjson: a lost broker connection ends the process and Docker
-// starts it again.
+// starts it again. While shutdown sends the waiting InfluxDB points, the client
+// may connect again, so commands and readings are still handled until the exit.
 for (const event of ['close', 'offline', 'error']) {
   client.on(event, (err) => {
     console.error(`mqtt ${event}`, err ?? '')
-    process.exit(1)
+    shutdown(1)
   })
 }
 
 // Node as PID 1 ignores SIGTERM without a handler (#1680).
 process.on('SIGTERM', () => {
   console.error('Received SIGTERM, exiting')
-  process.exit(0)
+  shutdown(0)
 })
