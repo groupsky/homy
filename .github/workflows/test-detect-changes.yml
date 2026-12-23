@@ -31,12 +31,13 @@ on:
       - 'scripts/lib/**'
   workflow_dispatch:
 
+permissions:
+  contents: read  # checkout
+
 jobs:
   test:
     name: Test detect-changes
     runs-on: ubuntu-latest
-    permissions:
-      contents: read
 
     steps:
       - name: Checkout code

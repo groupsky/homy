@@ -13,12 +13,13 @@ on:
       - '.github/workflows/test-sunseeker-monitoring.yml'
   workflow_dispatch:
 
+permissions:
+  contents: read  # checkout
+
 jobs:
   test:
     name: Test sunseeker-monitoring
     runs-on: ubuntu-latest
-    permissions:
-      contents: read
 
     steps:
       - name: Checkout code

@@ -193,6 +193,20 @@ Apply caching to workflows that:
 - Always add appropriate caching based on the technology stack
 - Use meaningful job and step names
 - Include proper error handling and cleanup steps
+- Give every workflow a top-level `permissions:` block (see below)
+
+### Token permissions
+
+Every workflow file has its own top-level `permissions:` block, so no job depends on the
+default token setting of the repository.
+
+- A workflow that only reads the code has `contents: read` at the top and nothing in its jobs.
+- `ci-unified.yml` has `permissions: {}` at the top. Each of its jobs lists what it needs,
+  with the reason in a comment. A new job without a block gets a token with no rights.
+- Give a write right to the one job that needs it, never to the whole workflow.
+- A `permissions:` block replaces the one above it, it does not add to it. A job that lists
+  only `packages: read` has no `contents: read`.
+- Caches, artifacts and the Codecov upload need no extra right.
 
 ## Service-Specific Workflow Patterns
 
@@ -314,7 +328,7 @@ The repository uses a unified CI/CD pipeline (`ci-unified.yml`) that implements 
 
 - ✅ **Deterministic Builds**: Single source of truth for `:latest` tags
 - ✅ **Test-Gated Promotion**: All Stage 4 tests must pass before `:latest` tagging
-- ✅ **Artifact-Based Security**: Build/test stages isolated from registry access
+- ✅ **Least Token Rights**: Each job gets only the registry access it uses; test jobs cannot push
 - ✅ **Efficient Change Detection**: Only rebuilds affected services
 - ✅ **Cascading Updates**: Base image changes automatically rebuild dependent services
 
@@ -630,10 +644,11 @@ on:
     paths: ['docker/<service>/**', '.github/workflows/test-<service>.yml']
   workflow_dispatch:
 
+permissions:
+  contents: read
+
 jobs:
   test:
-    permissions:
-      contents: read
     steps:
       - Checkout (v6.0.1)
       - Setup Node.js (v6.2.0) with npm cache
@@ -698,10 +713,9 @@ The pipeline consists of 7 sequential stages with parallel execution within stag
                  v
 ┌─────────────────────────────────────────────────────────────────┐
 │ Stage 3: Build App Images (Parallel, max 10)                    │
-│ - Load base images from Stage 2 artifacts                       │
+│ - Pull base images from GHCR                                    │
 │ - Build app images using matrix strategy                        │
-│ - Save images as tar archives with SHA-256 checksums            │
-│ - NO packages:write permission (artifact-only)                  │
+│ - Push the :sha images to GHCR (needs packages: write)          │
 └────────────────┬────────────────────────────────────────────────┘
                  │
                  v
@@ -962,22 +976,19 @@ Check Stage 3.5 effectiveness in workflow summary:
 - **Stage 3.5 Status**: ✅ (success), ⏩ (skipped), or ❌ (failed)
 - **Duration**: Typical pull time ~30s per service
 
-### Security Model: Artifact-Based Isolation
+### Security Model: Least Token Rights
 
 **Key Security Principles:**
 
-1. **Minimal Registry Access**: Only Stage 2 and Stage 5 have `packages:write` permission
-2. **Artifact-Based Flow**: Stages 2→3→4→5 pass images via artifacts with SHA-256 checksums
-3. **No Build-Time Registry Access**: Stage 3 (build) and Stage 4 (tests) cannot pull/push to GHCR
+1. **Minimal Registry Access**: Only the jobs of Stages 2, 3, 5A and 5B have `packages: write`
+2. **Images Pass Through GHCR**: Stage 3 pushes each image at the commit SHA; Stages 4 and 5 use it from there
+3. **Tests Cannot Push**: The Stage 4 jobs that pull images have `packages: read` only
 4. **Fork PR Isolation**: Fork PRs cannot access secrets or push to GHCR
-5. **Checksum Verification**: Every artifact transfer validated with SHA-256
 
 **Why This Matters:**
 
-- **Supply Chain Security**: Prevents malicious Dockerfiles from pulling/pushing arbitrary images
-- **Audit Trail**: All image transfers logged and checksummed
-- **Rate Limit Protection**: Single point of registry interaction reduces API calls
-- **Cost Control**: Prevents accidental image proliferation
+- **Supply Chain Security**: A compromised test or dependency in a job without `packages: write` cannot change an image
+- **Small Damage**: A leaked job token can do only what that one job needs
 
 ### Test-Gated Promotion
 
@@ -1021,8 +1032,8 @@ retag-unchanged-images:
 **Purpose**: Validates end-to-end MQTT message flow between core automation services (automations, features, broker).
 
 **Test Behavior**:
-1. Downloads artifacts for automations, broker, and features services
-2. Verifies SHA-256 checksums and loads images into Docker daemon
+1. Logs in to GHCR with `packages: read`
+2. Pulls the automations, broker and features images at the commit SHA, or `:latest` when that tag is missing
 3. Starts services using `docker compose` with `example.env` configuration
 4. Waits 30 seconds for service initialization (exact match to previous lights-test.yml)
 5. Runs `docker/test/index.js` integration test which:
@@ -1038,7 +1049,7 @@ retag-unchanged-images:
 - Test dependencies installed from `docker/test/package-lock.json`
 
 **Integration with CI Pipeline**:
-- **Artifact-Based**: Loads images from tar archives (no registry access)
+- **Read-Only Registry Access**: Pulls the images from GHCR; cannot push (`packages: read`)
 - **Test-Gated**: Must pass for `:latest` tag promotion
 - **Failure Handling**: Captures service logs on failure for debugging
 - **Cleanup**: Always stops and removes containers after test
