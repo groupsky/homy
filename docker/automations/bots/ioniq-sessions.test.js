@@ -464,6 +464,10 @@ describe('ioniq-sessions bot', () => {
         bms(END - 60000, { ignition: 1, speed_kph: 0, soc: 80, cum_out_kwh: 104, cum_in_kwh: 30.6, cum_chg_ah: 128 })
       }
 
+      // the longest wait for the meter: meterMatchToleranceMs + chargerMeterOffMinMs
+      const WAIT = 900000 + 120000
+      const leave = (offset = END + 60000) => bms(offset, { ignition: 1, speed_kph: 10, soc: 80, cum_out_kwh: 104, cum_in_kwh: 30.6, cum_chg_ah: 128 })
+
       it('links the charge to the meter when the OFF edge is still pending', () => {
         parkAndSleep()
         meter(END, 0, 1011.75) // load stops; OFF edge needs 120 s more
@@ -484,8 +488,11 @@ describe('ioniq-sessions bot', () => {
       it('does not end the charge at a reading that still shows load', () => {
         parkAndSleep()
         meter(END - 30000, 1230, 1000 + 11.75 * (END - 30000 - ON) / (END - ON)) // last reading with load
-        bms(END + 60000, { ignition: 1, speed_kph: 10, soc: 80, cum_out_kwh: 104, cum_in_kwh: 30.6, cum_chg_ah: 128 })
+        leave()
+        expect(published(CHARGE)).toHaveLength(0) // waits for the meter
+        jest.advanceTimersByTime(WAIT)
 
+        expect(published(CHARGE)).toHaveLength(1)
         const c = published(CHARGE)[0]
         expect(c.bounds).not.toBe('meter')
         expect(c.ac_energy_kwh).toBeNull()
@@ -547,7 +554,8 @@ describe('ioniq-sessions bot', () => {
         meter(ON, 1230, 1000)
         meter(ON + 60000, 1230, 1000.02)
         bms(END - 60000, { ignition: 1, speed_kph: 0, soc: 80, cum_out_kwh: 104, cum_in_kwh: 30.6, cum_chg_ah: 128 })
-        bms(END + 60000, { ignition: 1, speed_kph: 10, soc: 80, cum_out_kwh: 104, cum_in_kwh: 30.6, cum_chg_ah: 128 })
+        leave()
+        jest.advanceTimersByTime(WAIT)
 
         const c = published(CHARGE)[0]
         expect(c.bounds).toBe('unbounded')
@@ -570,6 +578,117 @@ describe('ioniq-sessions bot', () => {
         expect(published(CHARGE)).toHaveLength(1)
         expect(published(PARK)).toHaveLength(1)
         expect(persistedCache.meterEdges).toEqual([])
+      })
+
+      it('does not end the charge at a dip when the load comes back after the rest closed (#2069)', () => {
+        parkAndSleep()
+        meter(END - 40000, 0, 1011.7) // a dip
+        leave(END - 30000)
+        meter(END - 20000, 1230, 1011.71) // the load is back
+        meter(END, 0, 1011.75) // the real end
+        meter(END + 130000, 0, 1011.75)
+
+        const charges = published(CHARGE)
+        expect(charges).toHaveLength(1)
+        expect(charges[0].bounds).toBe('meter')
+        expect(charges[0].duration_sec).toBe((END - ON) / 1000)
+        expect(charges[0].ac_energy_kwh).toBeCloseTo(11.75, 5)
+        expect(persistedCache.pendingCharge).toBeNull()
+      })
+
+      it('links the charge when the first low reading comes after the car moved (#2069)', () => {
+        parkAndSleep()
+        meter(END - 30000, 1230, 1011.74)
+        leave(END - 5000)
+        meter(END, 0, 1011.75)
+        expect(published(CHARGE)).toHaveLength(0) // one low reading can be a dip
+        meter(END + 130000, 0, 1011.75)
+
+        const charges = published(CHARGE)
+        expect(charges).toHaveLength(1)
+        expect(charges[0].bounds).toBe('meter')
+        expect(charges[0].end_ts).toBe(BASE + END - 5000)
+        expect(charges[0].ac_energy_kwh).toBeCloseTo(11.75, 5)
+        jest.advanceTimersByTime(2 * WAIT)
+        expect(published(CHARGE)).toHaveLength(1)
+      })
+
+      it('stays unbounded when the load ends too long after the car moved', () => {
+        parkAndSleep()
+        leave(END)
+        for (let t = END + 60000; t <= END + WAIT; t += 60000) { jest.advanceTimersByTime(60000); meter(t, 1230, 1012) }
+        jest.advanceTimersByTime(60000)
+        expect(published(CHARGE)).toHaveLength(1)
+        expect(published(CHARGE)[0].bounds).toBe('unbounded')
+        // the OFF edge that comes later has no ON edge: it is not kept
+        meter(END + 2 * WAIT, 0, 1013)
+        meter(END + 2 * WAIT + 130000, 0, 1013)
+        expect(persistedCache.meterEdges).toEqual([])
+        expect(published(CHARGE)).toHaveLength(1)
+      })
+
+      it('uses one low reading of a meter that is silent after it', () => {
+        parkAndSleep()
+        meter(END, 0, 1011.75)
+        leave(END + 14 * 60000)
+        jest.advanceTimersByTime(WAIT)
+        const c = published(CHARGE)[0]
+        expect(c.bounds).toBe('meter')
+        expect(c.ac_energy_kwh).toBeCloseTo(11.75, 5)
+      })
+
+      it('does not use one low reading when the meter was then silent for over 15 minutes before the car left (#2069)', () => {
+        parkAndSleep()
+        meter(END, 0, 1011.75)
+        leave(END + 16 * 60000)
+        jest.advanceTimersByTime(WAIT)
+        const charges = published(CHARGE)
+        expect(charges).toHaveLength(1)
+        expect(charges[0].bounds).toBe('unbounded')
+        expect(charges[0].ac_energy_kwh).toBeNull()
+      })
+
+      it('keeps no OFF edge without an ON edge after a close on a pending OFF edge (#2069)', () => {
+        parkAndSleep()
+        // the meter clock runs 5 minutes ahead, so its low reading is dated after the trip start
+        const ahead = (offset) => { at(offset); return mqtt._emit(METER, { ts: BASE + offset + 300000, ap: 0, act: 1011.75 }) }
+        ahead(END)
+        leave()
+        ahead(END + 130000)
+        expect(published(CHARGE)[0].bounds).toBe('meter')
+        expect(persistedCache.meterEdges).toEqual([])
+      })
+
+      it('sends a waiting charge after a restart, linked when the meter settles', async () => {
+        parkAndSleep()
+        leave(END - 5000)
+        jest.clearAllTimers()
+        await start(JSON.parse(JSON.stringify(persistedCache)))
+        meter(END, 0, 1011.75)
+        meter(END + 130000, 0, 1011.75)
+        expect(published(CHARGE)).toHaveLength(1)
+        expect(published(CHARGE)[0].bounds).toBe('meter')
+      })
+
+      it('sends a waiting charge at once when its deadline passed while the service was down', async () => {
+        parkAndSleep()
+        leave(END - 5000)
+        jest.clearAllTimers()
+        at(END + 2 * WAIT)
+        await start(JSON.parse(JSON.stringify(persistedCache)))
+        jest.advanceTimersByTime(1)
+        expect(published(CHARGE)).toHaveLength(1)
+        expect(published(CHARGE)[0].bounds).toBe('unbounded')
+      })
+
+      it('sends a waiting charge before the next one takes its place', () => {
+        parkAndSleep()
+        leave(END)
+        vmcu(END + 60000, { gear: 'P', speed_kph: 0 })
+        off(END + 60000)
+        bms(END + 11 * 60000, { ignition: 1, speed_kph: 10, soc: 85, cum_out_kwh: 104, cum_in_kwh: 32, cum_chg_ah: 132 })
+        jest.advanceTimersByTime(WAIT)
+        expect(published(CHARGE).map((c) => c.soc_end)).toEqual([80, 85])
       })
     })
 

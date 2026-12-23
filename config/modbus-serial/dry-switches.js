@@ -60,7 +60,8 @@ module.exports = {
         // outputs in the power-up state (#2008, see aspar-mod-16ro.js). After
         // a restart each listed output gets back its wanted value (the last
         // command, even one whose write failed) if the board was gone no
-        // longer than restoreWithinMs, else defaultState.
+        // longer than restoreWithinMs, else defaultState. A command that the
+        // board acknowledged after the outage wins over defaultState (#2070).
         // defaultState is also the board's own power-up state (def* coils).
         // An output that is not listed is never written. {} = the board-wide
         // values; an output can override them, e.g. {defaultState: true}.

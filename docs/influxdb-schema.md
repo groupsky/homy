@@ -444,7 +444,8 @@ measurement (see `docs/superpowers/specs/2026-07-18-ioniq-session-segmentation-b
 **Timestamp**: `start_ts` (epoch ms), written at `ms` precision. Records are intentionally **back-dated to
 session start** (not write/emit time) so a "sessions over time" axis places each session where it began —
 this matters most for sleep-gap `charge`/`park` rests, which are only computed (and published) retrospectively
-on resume, well after `start_ts`. `end_ts` is carried as a field, not the timestamp.
+on resume, well after `start_ts`. A home charge whose meter load has no confirmed end when the car leaves is
+published up to 17 minutes after that (homy#2069), so it can come after a later trip. `end_ts` is carried as a field, not the timestamp.
 **Fields**: every other payload key, typed by JS runtime type (same discipline as the `ioniq` converter):
 numbers → float (uniformly, even integers); booleans → boolean; strings → string; `null`/`undefined` metrics
 are **omitted** (no sentinel — a session with an unmeasurable metric simply has no field for it, never a
@@ -489,6 +490,8 @@ append-only, so downstream consumers there must de-dup on `(kind, start_ts, end_
 analysis, and the "Charging & parking" Grafana dashboard (`ioniq-sessions`; it was "Trips & charging" until the trips moved to `ioniq-journeys`, #1874) (`docs/ioniq-monitoring-alerting-spec.md` §7) — this
 measurement is its data source, unblocking the dashboard that was previously deferred for lack of session
 boundaries.
+**Check a stored session**: run the bot again over the raw readings, offline: see
+`docker/automations/docs/replay-ioniq-sessions.md`.
 
 #### `ioniq_charges` Measurement
 **Source**: the `energy-report` service (#1854), every 15 minutes, from the charges of `ioniq_sessions`
