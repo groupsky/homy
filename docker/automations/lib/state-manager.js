@@ -36,6 +36,11 @@ class StateManager {
     this.cache = new Map()
     this.reactiveStates = new Map()
     this.writeTimeouts = new Map()
+    // Saves of one bot run one after another, because they share one temp file.
+    // botName -> promise of the save that writes now
+    this.runningSaves = new Map()
+    // botName -> { state, promise } of the one save that starts after it
+    this.waitingSaves = new Map()
     this.debounceMs = debounceMs
     this.enabled = enabled
   }
@@ -61,21 +66,74 @@ class StateManager {
       return null
     }
     const statePath = this._getStatePath(botName)
+    let data
     try {
-      const data = await fs.readFile(statePath, 'utf8')
-      return JSON.parse(data)
+      data = await fs.readFile(statePath, 'utf8')
     } catch (error) {
       if (error.code === 'ENOENT') {
         return null
       }
       throw error
     }
+    try {
+      return JSON.parse(data)
+    } catch (error) {
+      // One broken file must not stop the service, and with it all other bots.
+      await this._setAsideCorrupt(botName, statePath, error)
+      return null
+    }
   }
 
+  // Keeps the broken file for a look. An older .corrupt file is replaced.
+  async _setAsideCorrupt(botName, statePath, parseError) {
+    const corruptPath = `${statePath}.corrupt`
+    console.error(`[StateManager] State file ${statePath} of bot ${botName} is not valid JSON, using default state and moving the file to ${corruptPath}:`, parseError)
+    try {
+      await fs.rename(statePath, corruptPath)
+    } catch (error) {
+      console.error(`[StateManager] Failed to move ${statePath} to ${corruptPath}:`, error)
+    }
+  }
+
+  // Resolves when this state, or a newer one that replaced it while it waited,
+  // is on disk.
   async _saveToDisk(botName, state) {
     if (!this.enabled) {
       return
     }
+    const waiting = this.waitingSaves.get(botName)
+    if (waiting) {
+      waiting.state = state
+      return waiting.promise
+    }
+    const running = this.runningSaves.get(botName)
+    if (!running) {
+      return this._startSave(botName, state)
+    }
+
+    const next = { state }
+    const startNext = () => {
+      this.waitingSaves.delete(botName)
+      return this._startSave(botName, next.state)
+    }
+    // The caller of the running save handles its error; this save starts anyway.
+    next.promise = running.then(startNext, startNext)
+    this.waitingSaves.set(botName, next)
+    return next.promise
+  }
+
+  _startSave(botName, state) {
+    const save = this._writeToDisk(botName, state).finally(() => {
+      // A waiting save takes over the entry, so there is no gap between the two.
+      if (!this.waitingSaves.has(botName)) {
+        this.runningSaves.delete(botName)
+      }
+    })
+    this.runningSaves.set(botName, save)
+    return save
+  }
+
+  async _writeToDisk(botName, state) {
     await this._ensureStateDir()
     const statePath = this._getStatePath(botName)
     const tempPath = `${statePath}.tmp`
@@ -101,11 +159,16 @@ class StateManager {
     }
 
     const timeoutId = setTimeout(async () => {
+      // Before the save: a change during the save sets a new timer, which must stay.
+      this.writeTimeouts.delete(botName)
       try {
         await this._saveToDisk(botName, state)
-        this.writeTimeouts.delete(botName)
       } catch (error) {
         console.error(`[StateManager] Failed to save state for bot ${botName}:`, error)
+        // Leave a mark without a timer, so flushAll tries again.
+        if (!this.writeTimeouts.has(botName)) {
+          this.writeTimeouts.set(botName, null)
+        }
       }
     }, this.debounceMs)
 
@@ -150,9 +213,12 @@ class StateManager {
 
   async flushAll() {
     const flushPromises = []
+    // A bot with a running save is written once more after it, in case that
+    // save fails or has an older state.
+    const botNames = new Set([...this.writeTimeouts.keys(), ...this.runningSaves.keys()])
 
-    for (const [botName, timeoutId] of this.writeTimeouts) {
-      clearTimeout(timeoutId)
+    for (const botName of botNames) {
+      clearTimeout(this.writeTimeouts.get(botName))
       const state = this.cache.get(botName)
       if (state !== null && state !== undefined) {
         flushPromises.push(this._saveToDisk(botName, state))

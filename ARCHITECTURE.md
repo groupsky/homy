@@ -147,7 +147,10 @@ The system is actively running in production with:
 ### Known Limitations
 1. **Opt-in Automation State**: Bots persist state only when they declare a `persistedCache`
    hook (see `docker/automations/lib/state-manager.js`). Bots that do not
-   keep everything in memory and lose in-flight timers on restart
+   keep everything in memory and lose in-flight timers on restart.
+   A state file that is not valid JSON does not stop the service: the bot starts with its
+   default state, the log has an error, and the file is kept as `<file>.corrupt`. The default
+   also applies to `<bot>__control.json`, so a bot that was switched off by hand can be on again
 2. **No Event Sourcing**: State changes are not historically tracked or replayable  
 3. **Limited Reactivity**: No reactive programming model for dependent computations
 4. **Basic Feature Layer**: No device-specific protection mechanisms implemented yet
