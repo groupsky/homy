@@ -2,6 +2,7 @@ module.exports = (name, {
   listenTopic,
   listenFilter = () => true,
   timeout,
+  repeat = false,
   emitTopic,
   emitValue,
   verbose
@@ -21,6 +22,21 @@ module.exports = (name, {
   start: ({ mqtt, persistedCache }) => {
     let timer = null
 
+    // A matching status keeps the timer active until a non-matching report cancels it.
+    const emit = () => {
+      const value = emitValue instanceof Function ? emitValue(persistedCache.lastPayload) : emitValue
+      if (repeat) {
+        persistedCache.timerStartTime = Date.now()
+        timer = setTimeout(emit, timeout)
+      } else {
+        persistedCache.timerActive = false
+        persistedCache.timerStartTime = null
+        persistedCache.lastPayload = null
+        timer = null
+      }
+      mqtt.publish(emitTopic, value)
+    }
+
     // Restore timer if it was active
     if (persistedCache.timerActive && persistedCache.timerStartTime) {
       const elapsed = Date.now() - persistedCache.timerStartTime
@@ -30,24 +46,13 @@ module.exports = (name, {
         if (verbose) {
           console.log(`[${name}] restoring timer with ${remaining/60000} minutes remaining`)
         }
-        timer = setTimeout(() => {
-          const valueToEmit = emitValue instanceof Function ? emitValue(persistedCache.lastPayload) : emitValue
-          mqtt.publish(emitTopic, valueToEmit)
-          persistedCache.timerActive = false
-          persistedCache.timerStartTime = null
-          persistedCache.lastPayload = null
-          timer = null
-        }, remaining)
+        timer = setTimeout(emit, remaining)
       } else {
         // Timer should have already fired, emit immediately
         if (verbose) {
           console.log(`[${name}] timer expired during downtime, emitting immediately`)
         }
-        const valueToEmit = emitValue instanceof Function ? emitValue(persistedCache.lastPayload) : emitValue
-        mqtt.publish(emitTopic, valueToEmit)
-        persistedCache.timerActive = false
-        persistedCache.timerStartTime = null
-        persistedCache.lastPayload = null
+        emit()
       }
     }
 
@@ -61,14 +66,7 @@ module.exports = (name, {
           persistedCache.lastPayload = payload
           persistedCache.timerActive = true
 
-          timer = setTimeout(() => {
-            const valueToEmit = emitValue instanceof Function ? emitValue(payload) : emitValue
-            mqtt.publish(emitTopic, valueToEmit)
-            persistedCache.timerActive = false
-            persistedCache.timerStartTime = null
-            persistedCache.lastPayload = null
-            timer = null
-          }, timeout)
+          timer = setTimeout(emit, timeout)
         }
       } else {
         if (verbose) {

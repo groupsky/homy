@@ -73,7 +73,7 @@ describe.each([
     expect(commands).toEqual([true])
     jest.advanceTimersByTime(1)
     expect(commands).toEqual([true, false])
-    jest.advanceTimersByTime(timeout - schedule.duration)
+    jest.advanceTimersByTime(timeout - schedule.duration + 1)
     expect(publish).not.toHaveBeenCalled()
   })
 })
