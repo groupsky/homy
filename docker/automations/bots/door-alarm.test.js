@@ -15,8 +15,7 @@ describe('door-alarm bot', () => {
     alarmDevice: {
       stateTopic: 'z2m/house1/floor1-alarm',
       commandTopic: 'z2m/house1/floor1-alarm/set',
-      settingGapMs: 0,
-      settingMaxMs: 0
+      settingGapMs: 0
     },
     escalationSteps: [
       { delayMs: 60000, durationSec: 10, volume: 'low' },

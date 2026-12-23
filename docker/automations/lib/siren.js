@@ -6,10 +6,9 @@
  * alone. Other senders leave their settings on the siren, so all settings are
  * sent before every sound.
  *
- * A sound never depends on an answer from the siren. After each setting the
- * helper waits `settingGapMs`, and up to `settingMaxMs` when the siren has not
- * reported the value, and then goes on. So `alarm: true` is sent at most
- * 2 x settingMaxMs + settingGapMs after play().
+ * A sound never waits for an answer from the siren. After each setting the
+ * helper waits `settingGapMs` and then goes on, so `alarm: true` is sent
+ * 3 x settingGapMs after play().
  *
  * While a sound should play:
  * - the siren reports that it stopped early: it sounds again for the rest of
@@ -30,6 +29,8 @@ const CONFIRM_MS = 5 * 1000
 // how much of a sound may be missing at its end.
 const END_TOLERANCE_MS = 3 * 1000
 const RETRY_BLOCKED_MS = 1000
+// zigbee2mqtt may send `last_seen` without the milliseconds
+const LAST_SEEN_STEP_MS = 1000
 // How much longer than its sound a command may wait for the broker. After that
 // the sound counts as over, so it does not hold back other sounds for ever.
 const UNSENT_MAX_MS = 60 * 1000
@@ -44,9 +45,10 @@ const sirensByTopic = new Map()
  * @param {string} options.commandTopic
  * @param {string} [options.stateTopic] without it nothing is known about the siren
  * @param {number} [options.priority]
- * @param {number} [options.settingGapMs] shortest wait after each setting
- * @param {number} [options.settingMaxMs] longest wait for a setting to be reported
+ * @param {number} [options.settingGapMs] wait after each setting
  * @param {function(): boolean} [options.isEnabled] the bot may send
+ * @param {function(?number)} [options.onSoundUntil] when the sound that was just
+ *   sent will end, or null when it was stopped. Keep it for resume().
  * @param {function(string, Error)} options.onError a message was not sent
  */
 module.exports = ({
@@ -56,20 +58,22 @@ module.exports = ({
   stateTopic,
   priority = 0,
   settingGapMs = 1000,
-  settingMaxMs = 2000,
   isEnabled = () => true,
+  onSoundUntil,
   onError
 }) => {
   if (!sirensByTopic.has(commandTopic)) sirensByTopic.set(commandTopic, new Map())
   const sirens = sirensByTopic.get(commandTopic)
 
-  // The last values the siren reported
-  const reported = {}
+  // The last `alarm` the siren reported
+  let reportedAlarm
   // The sound from play() until it is over:
-  //   sound, onSounded, onReplaced  as given to play()
+  //   sound, callbacks  as given to play()
   //   alarmSent         `alarm: true` was sent at least once
   //   replacedSound     a sound that this one replaces may still play
   //   alarmAt           when it was last sent; null during the settings
+  //   commandAt         the same, but set before the message is sent
+  //   failed            the last `alarm: true` was not sent
   //   endAt             when the sound should end; null before the first alarm
   //   confirmed         the siren reported `alarm: true` since the last one was sent
   //   everConfirmed     the same, since play()
@@ -99,6 +103,16 @@ module.exports = ({
     current = null
   }
 
+  // Ends a sound that cannot be sent now. The bot hears of it when the siren got
+  // no `alarm: true`, so that it can try again.
+  const drop = () => {
+    const { callbacks, reportedSounded, replacedSound } = current
+    finish()
+    // Nobody else ends the sound that this one was replacing
+    if (!reportedSounded && replacedSound) sendStop()
+    if (!reportedSounded) callbacks.onNotSounded?.()
+  }
+
   const others = () => [...sirens.values()].filter((other) => other !== self)
   const isBlocked = () => others().some((other) => other.priority >= priority && other.isActive())
 
@@ -106,7 +120,7 @@ module.exports = ({
     let failed = false
     clearTimeout(stopTimer)
     stopTimer = setTimeout(() => {
-      if (!(failed || reported.alarm === true) || current || others().some((other) => other.isActive())) return
+      if (!(failed || reportedAlarm === true) || current || others().some((other) => other.isActive())) return
       send({ alarm: false }, 'alarm stop')
     }, CONFIRM_MS)
     failed = !await send({ alarm: false }, 'alarm stop')
@@ -120,46 +134,52 @@ module.exports = ({
   // The time of a sound counts from when its command was sent and not from the
   // call: while the broker is away the command waits for the reconnect, and an
   // `alarm: false` that waits behind it would silence it at once.
-  const setEnd = (run) => {
-    run.endAt = Date.now() + run.sound.durationSec * 1000
+  const setEnd = (run, endAt = Date.now() + run.sound.durationSec * 1000) => {
+    run.endAt = endAt
     clearTimeout(endTimer)
     endTimer = setTimeout(() => {
-      const quiet = run.confirmed && reported.alarm === false
+      const quiet = run.confirmed && reportedAlarm === false
       finish()
       if (!quiet) sendStop()
-    }, run.sound.durationSec * 1000 + END_TOLERANCE_MS)
+    }, endAt - Date.now() + END_TOLERANCE_MS)
   }
 
   // A bot that is disabled in the middle of the messages must not go on with
   // the rest of them when it is enabled again.
   const dropWhenDisabled = () => {
     if (isEnabled()) return false
-    finish()
+    drop()
     return true
   }
 
   const confirmLater = (run) => {
     clearTimeout(confirmTimer)
     confirmTimer = setTimeout(() => {
-      if (run.confirmed || run.stoppedByOther || (run.endAt != null && Date.now() >= run.endAt)) return
+      if ((run.confirmed && !run.failed) || run.stoppedByOther || (run.endAt != null && Date.now() >= run.endAt)) return
       if (!dropWhenDisabled()) publishAlarm(run, true)
     }, CONFIRM_MS)
   }
 
   const publishAlarm = async (run, again) => {
+    // Checked here and not only in play(): the settings took some seconds
+    if (!run.reportedSounded && run.callbacks.isAllowed?.() === false) return drop()
     // Set before the message is sent: a publish may never settle
+    run.commandAt = Date.now()
     if (!again) confirmLater(run)
     const sent = await send({ alarm: true }, 'alarm')
     if (run !== current) return
+    run.failed = !sent
     if (sent && !run.reportedSounded) {
       run.reportedSounded = true
-      run.onSounded?.()
+      run.callbacks.onSounded?.()
     }
     if (run.stoppedByOther) return
+    if (again && !run.reportedSounded && !sent) return drop()
     run.alarmAt = Date.now()
     // After the second message the siren maybe starts only now, so it gets the
     // whole time
     if (run.endAt == null || (again && !run.everConfirmed)) setEnd(run)
+    if (sent) onSoundUntil?.(run.endAt)
   }
 
   const sendAlarm = () => {
@@ -184,46 +204,46 @@ module.exports = ({
       if (settings.length === 0) return sendAlarm()
       const [key, value] = settings.shift()
       send({ [key]: value }, `alarm setting ${key}`)
-      after(settingGapMs, () => {
-        // The siren never reports its duration, so there is no wait for it
-        if (key === 'duration' || reported[key] === value) return next()
-        after(settingMaxMs - settingGapMs, next)
-      })
+      after(settingGapMs, next)
     }
     next()
   }
 
-  const start = (sound, { onSounded, onReplaced } = {}) => {
+  const newRun = (sound, callbacks, replacedSound) => ({
+    sound,
+    callbacks,
+    replacedSound,
+    alarmSent: false,
+    alarmAt: null,
+    commandAt: null,
+    failed: false,
+    endAt: null,
+    confirmed: false,
+    everConfirmed: false,
+    reportedSounded: false,
+    stoppedByOther: false
+  })
+
+  const start = (sound, callbacks = {}) => {
     let replacedSound = current != null && (current.alarmSent || current.replacedSound)
     finish()
     if (isBlocked()) {
-      blockedTimer = setTimeout(() => start(sound, { onSounded, onReplaced }), RETRY_BLOCKED_MS)
+      blockedTimer = setTimeout(() => start(sound, callbacks), RETRY_BLOCKED_MS)
       return
     }
     for (const other of others()) {
       if (other.giveWay()) replacedSound = true
     }
-    current = {
-      sound,
-      onSounded,
-      onReplaced,
-      replacedSound,
-      alarmSent: false,
-      alarmAt: null,
-      endAt: null,
-      confirmed: false,
-      everConfirmed: false,
-      reportedSounded: false,
-      stoppedByOther: false
-    }
+    current = newRun(sound, callbacks, replacedSound)
     sendSettings()
   }
 
   const onState = (payload) => {
     if (payload == null || typeof payload !== 'object') return
-    for (const key of ['volume', 'melody', 'alarm']) {
-      if (payload[key] !== undefined) reported[key] = payload[key]
-    }
+    if (payload.alarm !== undefined) reportedAlarm = payload.alarm
+    // An old state that comes late or again says nothing about this command
+    const lastSeen = typeof payload.last_seen === 'number' ? payload.last_seen : Date.parse(payload.last_seen)
+    if (current?.alarmSent && lastSeen + LAST_SEEN_STEP_MS <= current.commandAt) return
     // With another melody it may be a late report about the sound before
     if (payload.alarm === true && current?.alarmSent && (payload.melody ?? current.sound.melody) === current.sound.melody) {
       current.confirmed = true
@@ -264,9 +284,34 @@ module.exports = ({
      * @param {{melody: number, volume: string, durationSec: number}} sound
      * @param {object} [callbacks]
      * @param {function()} [callbacks.onSounded] called once when `alarm: true` was sent
+     * @param {function()} [callbacks.onNotSounded] the siren got no `alarm: true`:
+     *   it could not be sent, or was not allowed any more
+     * @param {function(): boolean} [callbacks.isAllowed] asked again right before
+     *   the first `alarm: true`
      * @param {function()} [callbacks.onReplaced] a higher bot replaced this sound while it played
      */
     play: (sound, callbacks) => start(sound, callbacks),
+
+    /**
+     * After a restart: this bot's sound from before it still plays. No bot with
+     * a lower priority may replace or stop it. It is not started again when it
+     * stops early.
+     * @param {?number} endAt the last value of onSoundUntil
+     */
+    resume: (endAt) => {
+      if (!(endAt > Date.now())) return
+      finish()
+      for (const other of others()) other.giveWay()
+      current = {
+        ...newRun({}, {}, false),
+        alarmSent: true,
+        alarmAt: Date.now(),
+        commandAt: 0,
+        reportedSounded: true,
+        stoppedByOther: true
+      }
+      setEnd(current, endAt)
+    },
 
     /**
      * Drops a sound that has not started, and stops one that plays. Sends
@@ -277,7 +322,9 @@ module.exports = ({
     silence: async (ownSoundPlays = false) => {
       const stop = current?.alarmSent || current?.replacedSound || (ownSoundPlays && !isBlocked())
       finish()
-      if (stop) await sendStop()
+      if (!stop) return
+      onSoundUntil?.(null)
+      await sendStop()
     },
 
     // A bot with a higher priority takes the siren. A sound that has not
@@ -285,10 +332,10 @@ module.exports = ({
     // Returns whether a sound of this bot may still play.
     giveWay: () => {
       if (!current) return false
-      const { sound, onSounded, onReplaced, alarmSent, replacedSound } = current
+      const { sound, callbacks, alarmSent, replacedSound } = current
       finish()
-      if (!alarmSent) blockedTimer = setTimeout(() => start(sound, { onSounded, onReplaced }), RETRY_BLOCKED_MS)
-      else onReplaced?.()
+      if (!alarmSent) blockedTimer = setTimeout(() => start(sound, callbacks), RETRY_BLOCKED_MS)
+      else callbacks.onReplaced?.()
       return alarmSent || replacedSound
     },
 

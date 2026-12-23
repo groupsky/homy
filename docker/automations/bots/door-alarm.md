@@ -49,7 +49,7 @@ The door alarm bot monitors a door sensor and triggers escalating alarms on a Zi
 
 - **`alarmDevice.stateTopic`** (string, optional): MQTT topic of the siren's state
   - Example: `'z2m/house1/floor1-alarm'`
-  - With it the bot sounds again when the siren stops early. Without it every sound starts 5 s after its first message
+  - With it the bot sounds again when the siren stops early. Without it nothing is known about the siren, so each sound gets a second alarm message after 5 s
 
 - **`escalationSteps`** (array): Array of escalation step objects
   - Each step defines when and how to trigger the alarm
@@ -85,7 +85,7 @@ The door alarm bot monitors a door sensor and triggers escalating alarms on a Zi
 
 1. **Door Closed**: No alarms, all timers cleared
 2. **Door Opens**: Schedules all escalation alarms
-3. **Alarm Triggers**: At each configured delay the bot sends the settings, and 3 to 5 s later the alarm. If a safety alert sounds then, the step waits until it is over
+3. **Alarm Triggers**: At each configured delay the bot sends the settings, and 3 s later the alarm. If a safety alert sounds then, the step waits until it is over
 4. **Door Closes**: Immediately cancels all pending alarms. It stops the siren (`{alarm: false}`) only while this bot's own last sound still plays
 
 ### Escalation Example

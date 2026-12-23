@@ -69,7 +69,8 @@ module.exports = (name, config) => {
   return {
     persistedCache: {
       version: 1,
-      default: { muteUntil: null },
+      // soundUntil: when the sound that plays ends, for a restart during it
+      default: { muteUntil: null, soundUntil: null },
       migrate: ({ state }) => state
     },
 
@@ -98,8 +99,11 @@ module.exports = (name, config) => {
         isEnabled,
         ...siren,
         priority: 1,
+        onSoundUntil: (endAt) => { persistedCache.soundUntil = endAt },
         onError: (what, error) => console.error(`[${name}] failed to publish ${what}:`, error.message)
       })
+
+      output.resume(persistedCache.soundUntil)
 
       // Subscribed before the siren helper, so that a retained state is not missed
       const alive = watchInputAge({
@@ -118,11 +122,13 @@ module.exports = (name, config) => {
 
       output.listen()
 
-      const sound = (what, onSounded) => {
+      const sound = (what, callbacks) => {
         lastSound = what
-        output.play(what, { onSounded })
+        output.play(what, callbacks)
       }
       const isSounding = (what) => lastSound === what && output.isSounding()
+      // Its alert is not known any more, but a stop must still work
+      const soundFromBeforeRestartPlays = () => isSounding(null)
 
       const isMuted = () => persistedCache.muteUntil != null && Date.now() < persistedCache.muteUntil
       const publishMute = () => publish(mute.statusTopic, { state: isMuted() }, { retain: true })
@@ -131,7 +137,16 @@ module.exports = (name, config) => {
         if (!w.episode) return
         log(`${w.alert.label || w.alert.name} cleared (${why})`)
         w.episode = null
-        await output.silence()
+        // Not the sound of another alert
+        if (lastSound === w.alert) await output.silence()
+      }
+
+      // A sound that never reached the siren is not one of the alert's sounds
+      const takeBack = (e) => {
+        if (!e.starting) return
+        e.starting = false
+        e.times -= 1
+        e.nextAt = Date.now()
       }
 
       // Called on every reading and every CHECK_INTERVAL_MS. It starts no
@@ -154,18 +169,25 @@ module.exports = (name, config) => {
         e.nextAt = now + waitMs
         e.starting = true
         log(`${alert.label || alert.name}: sounding (${e.times}/${alert.times ?? 1})`)
-        sound(alert, () => {
-          e.starting = false
-          e.nextAt = Date.now() + waitMs
+        sound(alert, {
+          // The day may end while the settings are sent
+          isAllowed: () => !alert.dayOnly || isDay(Date.now()),
+          onSounded: () => {
+            e.starting = false
+            e.heard = true
+            e.nextAt = Date.now() + waitMs
+          },
+          onNotSounded: () => takeBack(e)
         })
       }
 
       // An episode is "in its sound cycle" during a sound and the pause after
-      // it, until the next sound is due. Not while muted, and not while a
-      // repeat waits for the day: then a light press must not stop it.
+      // it, until the next sound is due. Not before its first sound, not while
+      // muted, and not while a repeat waits for the day: then a light press must
+      // not stop it.
       const inCycle = (w) => {
         const e = w.episode
-        if (!e || e.stopped || e.times === 0 || isMuted()) return false
+        if (!e || e.stopped || !e.heard || isMuted()) return false
         return isSounding(w.alert) || Date.now() < e.nextAt
       }
 
@@ -173,12 +195,13 @@ module.exports = (name, config) => {
       // light press never stops a quiet alert (night, mute). The Home
       // Assistant button is a deliberate stop and also stops quiet alerts.
       const stop = async (why, { onlySounding }) => {
-        const testActive = isSounding(test)
+        const otherActive = isSounding(test) || soundFromBeforeRestartPlays()
         const active = watch.filter((w) => w.episode && !w.episode.stopped && (!onlySounding || inCycle(w)))
-        if (active.length === 0 && !testActive) return
+        if (active.length === 0 && !otherActive) return
         log(`stopped by ${why}`)
         active.forEach((w) => { w.episode.stopped = true })
-        await output.silence()
+        // Not an alert that nobody has heard yet
+        if (otherActive || active.some((w) => w.alert === lastSound)) await output.silence()
       }
 
       for (const w of watch) {
@@ -259,11 +282,7 @@ module.exports = (name, config) => {
           const silenced = payload.state ? output.silence() : null
           if (payload.state) {
             // A sound that the mute drops before it starts does not count
-            for (const { episode: e } of watch.filter((w) => w.episode?.starting)) {
-              e.starting = false
-              e.times -= 1
-              e.nextAt = Date.now()
-            }
+            for (const { episode } of watch) if (episode) takeBack(episode)
           }
           await publishMute()
           await silenced

@@ -28,7 +28,7 @@ describe('safety-siren bot', () => {
   let httpPost
 
   const config = (overrides = {}) => ({
-    siren: { stateTopic: SIREN_STATE, commandTopic: SIREN_SET, settingGapMs: 0, settingMaxMs: 0 },
+    siren: { stateTopic: SIREN_STATE, commandTopic: SIREN_SET, settingGapMs: 0 },
     alerts: [{
       name: 'tank_overheat',
       label: 'Tank over 85 °C',

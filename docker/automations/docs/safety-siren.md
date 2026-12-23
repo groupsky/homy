@@ -45,7 +45,8 @@ Grafana alert never sounds the siren.
 
 - **A hall wall button**: `corridor1_kitchen_left` or `corridor1_kitchen_right`.
   It works only while a siren alert sounds or in the pause after a sound,
-  until the next sound is due, and during the test. Not while the mute is on.
+  until the next sound is due, and during the test. Not in the 3 s before the
+  first sound of an alert, and not while the mute is on.
   At other times the bot ignores the buttons, so they keep working for
   the lights. A light press at night or during the mute never stops an alert
   that waits quietly. A press always toggles that button's light too: no bot
@@ -92,7 +93,8 @@ silences a safety alert.
 
 A safety sound goes first. It replaces a door sound at once. A door sound that
 is due while a safety sound plays waits until that sound is over, and is
-dropped when the door closes. In the pause between two safety sounds the door
+dropped when the door closes. The safety bot keeps the end time of its sound over
+a restart, so this holds then too. In the pause between two safety sounds the door
 bot can sound. After a restart with the door open, only the last step that was
 missed sounds.
 
@@ -152,11 +154,12 @@ They stop it with `{"alarm": false}`. All are plain JSON without `_bot`/`_tz`
 (#1713). The code is `docker/automations/lib/siren.js`. Other senders leave
 their settings on the siren, so the bots send all of them before every sound.
 
-**A sound never waits for an answer.** After volume and melody the bot waits
-1 s when the siren already reports the value, and at most 2 s when it does not.
-After the duration it waits 1 s, because the siren never reports it. So
-`{"alarm": true}` goes out 3 to 5 s after the first message, whatever the siren
+**A sound never waits for an answer.** The bot waits 1 s after each setting. So
+`{"alarm": true}` goes out 3 s after the first message, whatever the siren
 reports.
+
+**The hours are checked again right before the first `{"alarm": true}`.** When
+the day ends during the settings, the alert waits for the morning.
 
 **While the sound should play:**
 
@@ -164,7 +167,10 @@ reports.
   sends all four messages again, with the time that is left as the duration.
   Not in the last 3 s of a sound.
 - **The siren does not report that it sounds** within 5 s: the bot sends
-  `{"alarm": true}` once more, and the wanted time counts from there.
+  `{"alarm": true}` once more, and the wanted time counts from there. A report
+  with a `last_seen` from before the command does not count.
+- **`{"alarm": true}` could not be sent, two times**: the alert tries the whole
+  sound again. It does not count as one of the alert's sounds.
 - **The siren has not reported that it stopped** 3 s after the wanted end: the
   bot sends `{"alarm": false}`.
 - **The siren still reports a sound** 5 s after the bot sent `{"alarm": false}`,
@@ -174,7 +180,8 @@ reports.
   of the alert still sounds. Before the bot's own `{"alarm": true}` it is
   ignored, so it cannot drop a safety sound that is about to start.
 
-A stop, a clear or the mute during the four messages means no sound. A sound
+The Home Assistant stop, a clear or the mute during the four messages means no
+sound. A wall button does this only for a repeat. A sound
 that the mute drops this way does not count as one of the alert's sounds. The test
 button does nothing while an alert sounds, because the test is shorter and
 would cut it.
