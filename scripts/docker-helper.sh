@@ -172,10 +172,17 @@ log() {
 # Always outputs to stderr and log file (if set)
 error() {
     local message="[$(date '+%Y-%m-%d %H:%M:%S')] ERROR: $*"
-    echo "$message" >&2
+    echo "$message" >&2 || true
     if [ -n "${LOG_FILE:-}" ]; then
         { echo "$message" >> "$LOG_FILE"; } 2>/dev/null || true
     fi
+}
+
+# tee into a log file for a pipeline whose status matters: with pipefail, a log
+# that cannot be written (a full disk) must not make a good command look failed
+# Usage: command 2>&1 | tee_log <log file>
+tee_log() {
+    tee -a "$1" || true
 }
 
 # Confirmation prompt with y/N response
@@ -427,7 +434,7 @@ services_running() {
 warn() {
     local message
     message="[$(date '+%Y-%m-%d %H:%M:%S')] WARNING: $*"
-    echo "$message" >&2
+    echo "$message" >&2 || true
     if [ -n "${LOG_FILE:-}" ]; then
         { echo "$message" >> "$LOG_FILE"; } 2>/dev/null || true
     fi
@@ -939,7 +946,7 @@ deploy_up() {
 
     log "Running up for: ${DEPLOY_UP_LIST[*]}"
     if COMPOSE_FILE="$(compose_base_files):$DEPLOY_OVERRIDE_FILE" dc_timeout up -d --no-build --pull never --no-deps "${DEPLOY_UP_LIST[@]}" 2>&1 \
-            | tee -a "${LOG_FILE:-/dev/null}"; then
+            | tee_log "${LOG_FILE:-/dev/null}"; then
         return 0
     else
         rc=$?
@@ -1365,7 +1372,7 @@ update_submodules() {
     local log_file="${1:-${LOG_FILE:-/dev/null}}"
 
     log "Updating submodules..."
-    if ! git submodule update --init --recursive 2>&1 | tee -a "$log_file"; then
+    if ! git submodule update --init --recursive 2>&1 | tee_log "$log_file"; then
         log "WARNING: submodule update failed. Continuing with the submodules already checked out."
     fi
     return 0
@@ -1494,9 +1501,9 @@ checkout_git_version() {
 
     # Non-recursive: submodule.recurse applies to checkout too, and a broken
     # submodule must not make a rollback fail. See git_no_submodules(), #1406.
-    if ! git_no_submodules checkout "$version" 2>&1 | tee -a "$log_file"; then
+    if ! git_no_submodules checkout "$version" 2>&1 | tee_log "$log_file"; then
         log "WARNING: git checkout failed. Trying with --force..."
-        if ! git_no_submodules checkout --force "$version" 2>&1 | tee -a "$log_file"; then
+        if ! git_no_submodules checkout --force "$version" 2>&1 | tee_log "$log_file"; then
             log "WARNING: Could not checkout version."
             return 1
         fi
@@ -1513,6 +1520,7 @@ export -f get_unhealthy_services
 export -f get_starting_services
 export -f log
 export -f error
+export -f tee_log
 export -f confirm
 export -f notify
 export -f dotenv_value

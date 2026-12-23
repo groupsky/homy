@@ -29,6 +29,14 @@ setup() {
     export HEALTH_STABLE_SECONDS=0 HEALTH_POLL_INTERVAL=0 HEALTH_GATE_MARGIN=0
 }
 
+# Notices go to $MOCK_DIR/notify.log
+record_notices() {
+    printf '#!/bin/bash\nfor a in "$@"; do case "$a" in text=*) echo "$a" >> "$MOCK_DIR/notify.log" ;; esac; done\n' > "$MOCK_BIN/curl"
+    chmod +x "$MOCK_BIN/curl"
+    echo token > secrets/telegram_bot_token
+    echo chat > secrets/telegram_chat_id
+}
+
 teardown() {
     teardown_test_env
 }
@@ -109,10 +117,7 @@ compose start"
 
 @test "rollback.sh: a failed up and a failed start are both reported (#2099)" {
     touch "$MOCK_DIR/up.1.fail" "$MOCK_DIR/fail-start"
-    printf '#!/bin/bash\nfor a in "$@"; do case "$a" in text=*) echo "$a" >> "$MOCK_DIR/notify.log" ;; esac; done\n' > "$MOCK_BIN/curl"
-    chmod +x "$MOCK_BIN/curl"
-    echo token > secrets/telegram_bot_token
-    echo chat > secrets/telegram_chat_id
+    record_notices
     run scripts/rollback.sh -y 2024_01_27_120000
     assert_failure
     assert_output --partial "Not every existing container could be started"
@@ -151,4 +156,39 @@ compose up"
     assert_equal "$status" 143
     run grep -c "compose start" "$MOCK_DIR/calls.log"
     assert_output "1"
+}
+
+@test "a log that cannot be written does not turn a good checkout or up into a failure (#2099)" {
+    run bash -c 'source scripts/docker-helper.sh; checkout_git_version "$1" /dev/full' _ "$saved"
+    assert_success
+    assert_equal "$(git rev-parse HEAD)" "$saved"
+
+    # nothing has the hash compose expects, so automations goes to up
+    echo "automations other-hash" > "$MOCK_DIR/hashes"
+    run bash -c 'source scripts/docker-helper.sh; LOG_FILE=/dev/full; deploy_up automations'
+    assert_success
+    # and a failed up is still a failure
+    touch "$MOCK_DIR/up.2.fail"
+    run bash -c 'source scripts/docker-helper.sh; LOG_FILE=/dev/full; deploy_up automations'
+    assert_failure
+}
+
+@test "rollback.sh: docker that stops answering after up still sends the CRITICAL notice (#2099)" {
+    record_notices
+    echo 'touch "$MOCK_DIR/fail-ps"' > "$MOCK_DIR/up.1.sh"
+    run scripts/rollback.sh -y 2024_01_27_120000
+    assert_failure
+    run cat "$MOCK_DIR/notify.log"
+    assert_output --partial "CRITICAL"
+}
+
+@test "rollback.sh: a version that cannot be recorded is reported (#2099)" {
+    record_notices
+    echo 'map(.State.Status = "running" | .State.Running = true)' > "$MOCK_DIR/up.1.jq"
+    export VERSION_FILE="$TEST_DIR/no-such-dir/.deployed-version"
+    run scripts/rollback.sh -y 2024_01_27_120000
+    assert_failure
+    run cat "$MOCK_DIR/notify.log"
+    assert_output --partial "could not be recorded"
+    assert_output --partial "$saved"
 }
