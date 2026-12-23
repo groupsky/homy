@@ -67,15 +67,17 @@ for (const {clientId, converter} of instances) {
     }
 }
 
-// Set once a stop signal arrives, so closing the MQTT connections is not taken
-// for a connection failure and late messages are not written.
+// Set once the service stops (a stop signal or a lost MQTT connection), so
+// closing the MQTT connections is not taken for a connection failure and late
+// messages are not written.
 let stopping = false
 const bridges = []
 
 /**
  * Runs one bridge: subscribes to its topics and writes converted points with
- * its tags. Any MQTT connection problem exits the whole process, so Docker
- * restarts every bridge together and none is left silently disconnected.
+ * its tags. Any MQTT connection problem stops the whole process (the
+ * waiting points are flushed first), so Docker restarts every bridge together
+ * and none is left silently disconnected.
  */
 function startBridge({clientId, topics, converter, tags, skipRetained}) {
     const log = `[${clientId}]`
@@ -93,7 +95,8 @@ function startBridge({clientId, topics, converter, tags, skipRetained}) {
             if (err) {
                 if (stopping) return
                 console.log(log, 'Failure subscribing to topic', err)
-                process.exit(1)
+                shutdown('MQTT subscribe failed', 1)
+                return
             }
             console.log(log, 'subscribed to', topics)
         })
@@ -104,22 +107,22 @@ function startBridge({clientId, topics, converter, tags, skipRetained}) {
     client.on('close', function () {
         if (stopping) return
         console.log(log, 'closed', mqttUrl)
-        process.exit(1)
+        shutdown('MQTT connection lost', 1)
     })
     client.on('disconnect', function () {
         if (stopping) return
         console.log(log, 'disconnect', mqttUrl)
-        process.exit(1)
+        shutdown('MQTT connection lost', 1)
     })
     client.on('error', function (err) {
         if (stopping) return
         console.log(log, 'error from mqtt', err)
-        process.exit(1)
+        shutdown('MQTT connection lost', 1)
     })
     client.on('offline', function () {
         if (stopping) return
         console.log(log, 'offline', mqttUrl)
-        process.exit(1)
+        shutdown('MQTT connection lost', 1)
     })
 
     client.on('message', function (topic, message, packet) {
@@ -160,6 +163,7 @@ instances.forEach(startBridge)
 
 // docker stop sends SIGTERM; as PID 1 the process would ignore it without a
 // handler. The write APIs are flushed before exit so pending points are kept.
+// The MQTT handlers above use the same path with exit code 1.
 const shutdown = createShutdown({
     writeApis: bridges.map(({writeApi}) => writeApi),
     stop: () => {
