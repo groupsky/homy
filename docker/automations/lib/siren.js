@@ -13,7 +13,8 @@
  * When a setting of another sender lands after the own one and before the
  * `alarm: true`, the own one is sent again at once. When the own one was not
  * seen after another value, it is sent once more right before `alarm: true`.
- * The time of `alarm: true` does not change.
+ * The time of `alarm: true` does not change. An `alarm: true` that was not sent
+ * is tried again, with all settings right before it.
  *
  * While a sound should play:
  * - the siren reports that it stopped early: it sounds again for the rest of
@@ -181,12 +182,26 @@ module.exports = ({
     run.callbacks.onHeard?.()
   }
 
+  // The time the siren is told to sound, when the end of the sound is known
+  const remainingSec = (run) => Math.ceil((run.endAt - Date.now()) / 1000)
+
+  const settingsOf = (sound, durationSec) => [['volume', sound.volume], ['melody', sound.melody], ['duration', durationSec]]
+
   const publishAlarm = async (run, again) => {
     // Checked here and not only in play(): the settings took some seconds. Not
     // when the first message still waits for the broker: it will sound anyway.
     if ((!again || run.failed) && !run.reportedSounded && run.callbacks.isAllowed?.() === false) return drop()
     // Set before the message is sent: a publish may never settle
     run.commandAt = Date.now()
+    // Other senders may have changed the settings since the alarm that was not
+    // sent. Not awaited and without gaps, so the alarm is not late.
+    if (again && run.failed) {
+      // A report about these settings must not look like an early stop
+      run.alarmAt = run.commandAt
+      // A sound that the siren never reported gets its whole time again
+      const duration = run.everConfirmed ? remainingSec(run) : run.sound.durationSec
+      for (const [key, value] of settingsOf(run.sound, duration)) send({ [key]: value }, `alarm setting ${key} again`)
+    }
     if (!again) confirmLater(run)
     const sent = await send({ alarm: true }, 'alarm')
     if (run !== current) return
@@ -228,12 +243,15 @@ module.exports = ({
   // (`landed`): one that comes sooner was there before it, for example the
   // setting of a sound that this one replaced. The own message may also never
   // come back, so another value is remembered (`overridden`) until it does.
+  // The siren takes only the first key of a command, so an own value in a later
+  // key does not put it back.
   // Nothing here touches the timer of the next step, so the alarm is never late.
   const checkSettings = (payload) => {
     for (const [key, setting] of current?.settings ?? []) {
       const value = payload?.[key]
       if (value === undefined) continue
       if (value === setting.value) {
+        if (Object.keys(payload)[0] !== key) continue
         setting.landed = true
         setting.overridden = false
         continue
@@ -251,9 +269,7 @@ module.exports = ({
     const run = current
     run.alarmAt = null
     run.settings = new Map()
-    const { volume, melody, durationSec } = run.sound
-    const duration = run.endAt == null ? durationSec : Math.ceil((run.endAt - Date.now()) / 1000)
-    const settings = [['volume', volume], ['melody', melody], ['duration', duration]]
+    const settings = settingsOf(run.sound, run.endAt == null ? run.sound.durationSec : remainingSec(run))
 
     const next = () => {
       if (dropWhenDisabled()) return

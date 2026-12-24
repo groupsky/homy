@@ -191,7 +191,8 @@ message did not come back, or the repeat failed), it sends its own once more
 right before `{"alarm": true}`, without waiting. `{"alarm": true}` still goes out
 3 s after the first message. While the bots' own messages come back in time, they
 lead to no repeat. A setting that the bot sees only after it sent
-`{"alarm": true}` is not corrected.
+`{"alarm": true}` is not corrected. An own value counts as seen only when it is
+the first key of a message, because the siren takes only that one.
 
 **The hours are checked again right before the first `{"alarm": true}`.** When
 the day ends during the settings, the alert waits for the morning. The newest
@@ -205,6 +206,8 @@ reading is checked again too: it must be fresh and above the limit.
 - **The siren does not report that it sounds** within 5 s: the bot sends
   `{"alarm": true}` once more, and the wanted time counts from there. A report
   with a `last_seen` from before the command does not count.
+  When the first `{"alarm": true}` could not be sent, the three settings go
+  out again right before the second one, without gaps.
 - **`{"alarm": true}` could not be sent, two times**: the alert tries the whole
   sound again. It does not count as one of the alert's sounds.
 - **The siren has not reported that it stopped** 3 s after the wanted end: the

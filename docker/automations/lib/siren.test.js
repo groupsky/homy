@@ -266,6 +266,18 @@ describe('siren', () => {
       expect(fake.siren.heard).toEqual([HEARD])
     })
 
+    it('the own value in a later key of a message does not cancel the repeat', async () => {
+      create().play(SOUND)
+      await seconds(2.5)
+      fake.mqtt.publish.mockRejectedValueOnce(new Error('no'))
+      fake.receive({ duration: 5 })
+      // The siren takes only the volume of this one
+      fake.receive({ volume: 'high', duration: 60 })
+      await seconds(10)
+      expect(payloads().slice(-2)).toEqual([{ duration: 60 }, { alarm: true }])
+      expect(fake.siren.heard).toEqual([HEARD])
+    })
+
     it('during the settings of a repeat after an early stop: the own one is sent again', async () => {
       use({ maxSec: 10 })
       create().play(SOUND)
@@ -428,6 +440,43 @@ describe('siren', () => {
       await seconds(120)
       expect(fake.siren.heard).toHaveLength(1)
     })
+
+    it('a failed alarm is tried again with all settings, in time', async () => {
+      const online = fake.mqtt.publish.getMockImplementation()
+      let failed = false
+      fake.mqtt.publish.mockImplementation(async (topic, payload) => {
+        if (failed || !payload.alarm) return online(topic, payload)
+        failed = true
+        throw new Error('no')
+      })
+      create().play(SOUND)
+      await seconds(5)
+      fake.receive({ volume: 'low' })
+      await seconds(5)
+      expect(payloads().slice(-4)).toEqual(SEQUENCE)
+      expect(alarms()).toEqual([8])
+      expect(fake.siren.heard).toEqual([HEARD])
+    })
+
+    it('a failed alarm of a repeat after an early stop is tried again with the time that is left', async () => {
+      use({ maxSec: 10 })
+      const online = fake.mqtt.publish.getMockImplementation()
+      let count = 0
+      fake.mqtt.publish.mockImplementation(async (topic, payload) => {
+        if (!payload.alarm || ++count !== 2) return online(topic, payload)
+        throw new Error('no')
+      })
+      create().play(SOUND)
+      await seconds(17)
+      fake.receive({ volume: 'low' })
+      await seconds(5)
+      const [volume, melody, { duration }, alarm] = payloads().slice(-4)
+      expect([volume, melody, alarm]).toEqual([{ volume: 'high' }, { melody: 6 }, { alarm: true }])
+      expect(duration).toBeGreaterThan(0)
+      expect(duration).toBeLessThan(50)
+      expect(fake.siren.heard.at(-1)).toMatchObject({ melody: 6, volume: 'high' })
+    })
+
   })
 
   describe('silence', () => {
@@ -706,9 +755,9 @@ describe('siren', () => {
       expect(fake.siren.heard).toHaveLength(1)
       await tank(90, 600)
       error.mockRestore()
-      // The broker came back between the settings and the alarm: the siren held
-      // a duration of 10 s, so the first sound goes on for the other 50 s
-      expect(fake.siren.heard.slice(1)).toEqual([{ ...HEARD, duration: 50 }, HEARD, HEARD])
+      // The broker came back between the settings and the alarm: all settings
+      // went with the second alarm, so the first sound has its whole time
+      expect(fake.siren.heard).toEqual([HEARD, HEARD, HEARD])
     })
 
     it('an alert confirmed in the last second of the day waits for the morning', async () => {
