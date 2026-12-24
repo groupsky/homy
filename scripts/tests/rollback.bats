@@ -103,10 +103,13 @@ teardown() {
 
 @test "rollback.sh: a failed up starts the existing containers again and still fails (#2099)" {
     touch "$MOCK_DIR/up.1.fail"
+    record_notices
     run scripts/rollback.sh -y 2024_01_27_120000
     assert_failure
     assert_output --partial "Starting the previous version failed"
     refute_output --partial "Rollback complete"
+    run cat "$MOCK_DIR/notify.log"
+    assert_output --partial "only the newer version has stay stopped"
     # after the failed up, once, and not again from the EXIT trap
     run grep -oE "compose (up|start)" "$MOCK_DIR/calls.log"
     assert_output "compose up
@@ -154,6 +157,19 @@ compose up"
 @test "emergency restart: a signal starts the containers once and keeps a failure status (#2099)" {
     run bash -c 'source scripts/docker-helper.sh; setup_emergency_restart; mark_services_stopped; kill -TERM $$; sleep 5'
     assert_equal "$status" 143
+    run grep -c "compose start" "$MOCK_DIR/calls.log"
+    assert_output "1"
+}
+
+@test "emergency restart: a second signal during the start does not cut it off (#2099)" {
+    # TERM and INT reach the script while compose start still runs
+    echo 'kill -TERM "$SCRIPT_PID"; kill -INT "$SCRIPT_PID"; sleep 1' > "$MOCK_DIR/start.sh"
+    jq 'map(.State.Status = "exited" | .State.Running = false)' "$MOCK_DIR/containers.json" > "$MOCK_DIR/c.tmp"
+    mv "$MOCK_DIR/c.tmp" "$MOCK_DIR/containers.json"
+    run bash -c 'export SCRIPT_PID=$$; source scripts/docker-helper.sh; setup_emergency_restart; mark_services_stopped; kill -TERM $$; sleep 5'
+    assert_equal "$status" 143
+    assert_output --partial "Emergency restart attempted"
+    assert_equal "$(jq -r '.[0].State.Status' "$MOCK_DIR/containers.json")" "running"
     run grep -c "compose start" "$MOCK_DIR/calls.log"
     assert_output "1"
 }

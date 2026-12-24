@@ -1247,8 +1247,11 @@ list_backups() {
 setup_emergency_restart() {
     cleanup() {
         local exit_code="$1"
-        # Once only: the exit below, or a second signal, must not come back here
-        trap - EXIT INT TERM
+        # Once only: the exit below must not come back here. A second signal
+        # (Ctrl-C pressed twice) is ignored: its default action would end the
+        # script in the middle of the start. dc_timeout limits the wait.
+        trap - EXIT
+        trap '' INT TERM
         if [ "${SERVICES_STOPPED:-0}" -eq 1 ]; then
             log "Script interrupted! Attempting to restart services..."
             # start, not up: up would recreate containers from other images

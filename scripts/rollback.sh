@@ -235,7 +235,9 @@ if ! COMPOSE_FILE="$(compose_base_files)" dc_timeout up -d --no-build --pull nev
     # The containers up did not reach are still stopped. `start` runs them on
     # the images they have: with the restored data and the checked-out config
     # of the previous version, but better than leaving the system down.
-    START_NOTE="The containers that exist were started again, some may still run the newer version."
+    # `start` goes by the checked-out compose file: the container of a service
+    # that only the newer version has stays stopped (`ps -a` below lists it).
+    START_NOTE="The existing containers of the target version's services were started again, some may still run the newer image. Services that only the newer version has stay stopped."
     if ! dc_timeout start 2>&1 | tee_log "$ROLLBACK_LOG"; then
         error "Not every existing container could be started"
         START_NOTE="Starting the containers that exist failed too: services may be DOWN."

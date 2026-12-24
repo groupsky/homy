@@ -11,6 +11,7 @@
 #   up.N.jq             jq program applied to containers.json by the N-th `compose up`
 #   up.N.sh             script run by the N-th `compose up` (after up.N.jq)
 #   up.N.fail           the N-th `compose up` exits 1 (after applying up.N.jq)
+#   start.sh            script run by every `compose start`, before it starts
 #   inspect-budget      `docker inspect` succeeds this many more times, then fails
 #   inspect.jq          jq filter applied to what `docker inspect` returns,
 #                       with $now = the fake clock (file clock)
@@ -127,6 +128,9 @@ if [ "$1" = "compose" ]; then
             fi
             ;;
         stop|start)
+            if [ "$sub" = start ] && [ -f "$MOCK_DIR/start.sh" ]; then
+                bash "$MOCK_DIR/start.sh"
+            fi
             [ "$sub" = stop ] && [ -e "$MOCK_DIR/stop-noop" ] && exit 0
             want=$([ "$sub" = stop ] && echo exited || echo running)
             jq --arg st "$want" --args '
