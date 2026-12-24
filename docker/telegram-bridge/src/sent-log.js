@@ -1,4 +1,4 @@
-// One JSON line per Telegram Bot API call, so a searchable history of what the
+// One JSON line per message (a plain-text retry adds no second line), so a searchable history of what the
 // household was told exists: the Bot API cannot list messages a bot has sent.
 // The line carries the full text, never the bot token and never the chat id.
 
