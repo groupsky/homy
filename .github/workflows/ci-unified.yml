@@ -32,9 +32,9 @@ concurrency:
   group: ${{ github.ref == 'refs/heads/master' && format('ci-master-{0}', github.sha) || format('ci-pr-{0}', github.ref) }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/master' }}
 
-permissions:
-  contents: read
-  packages: read
+# No rights by default: each job lists its own, with the reason. A job added
+# without a permissions block gets a token that can do nothing.
+permissions: {}
 
 jobs:
   # ============================================================================
@@ -47,7 +47,7 @@ jobs:
     timeout-minutes: 5
     runs-on: ubuntu-latest
     permissions:
-      contents: read
+      contents: read  # checkout
     outputs:
       should_run: ${{ steps.check.outputs.should_run }}
 
@@ -166,8 +166,8 @@ jobs:
     if: needs.check-relevant-paths.outputs.should_run == 'true'
     runs-on: ubuntu-latest
     permissions:
-      contents: read
-      packages: read
+      contents: read  # checkout
+      packages: read  # look up which images exist in GHCR
     outputs:
       # All base images in the repository
       base_images: ${{ steps.detect.outputs.base_images }}
@@ -358,8 +358,7 @@ jobs:
     timeout-minutes: 2
     needs: detect-changes
     runs-on: ubuntu-latest
-    permissions:
-      contents: read
+    permissions: {}  # reads only the output of detect-changes
     # Always run - unused base images should block ALL builds (including master)
     if: always()
 
@@ -404,7 +403,7 @@ jobs:
   # Prepares base images needed by services that will build in Stage 3.
   # Processes: changed_base_images + base_images_needed (deduplicated).
   # Sequential processing to avoid Docker Hub rate limits and cache conflicts.
-  # This is the ONLY stage with packages:write permission for registry access.
+  # Stages 3, 5A and 5B also have packages: write; no other job does.
   # ============================================================================
   prepare-base-images:
     name: Prepare Base Images
@@ -427,8 +426,8 @@ jobs:
        needs.detect-changes.outputs.base_images_needed != '[]') &&
       (needs.validate-base-images.result == 'success' || needs.validate-base-images.result == 'skipped')
     permissions:
-      contents: read
-      packages: write  # CRITICAL: Only this stage can push to GHCR
+      contents: read  # checkout
+      packages: write  # push the base images to GHCR
     env:
       BASE_IMAGES: ${{ needs.detect-changes.outputs.changed_base_images }}
       BASE_IMAGES_NEEDED: ${{ needs.detect-changes.outputs.base_images_needed }}
@@ -656,10 +655,9 @@ jobs:
   # ============================================================================
   # Stage 3: Build App Images (Parallel Matrix)
   # ============================================================================
-  # Builds service images in parallel using base images from Stage 2 artifacts.
-  # NO registry access (enforced by permissions) - must use artifacts only.
-  # If a Dockerfile tries to pull, the build will FAIL (desired behavior).
-  # This enforces the critical security requirement: artifacts flow Stage 2 → 3 → 4.
+  # Builds service images in parallel. Pulls the base images from GHCR and
+  # pushes each built image to GHCR at the commit SHA, before any test runs.
+  # Stage 5A adds the other tags (such as :latest) only after the tests pass.
   # ============================================================================
   build-app-images:
     name: Build App Images (${{ matrix.build.primary_service }})
@@ -674,8 +672,8 @@ jobs:
       (needs.prepare-base-images.result == 'success' || needs.prepare-base-images.result == 'skipped')
     runs-on: ubuntu-latest
     permissions:
-      contents: read
-      packages: write  # Required to pull base images and push app images to GHCR
+      contents: read  # checkout
+      packages: write  # pull base images from GHCR and push app images to it
     strategy:
       matrix:
         build: ${{ fromJson(needs.detect-changes.outputs.build_groups) }}
@@ -773,7 +771,7 @@ jobs:
   # A) Version Consistency Check - Validates .nvmrc matches Dockerfile node version
   # B) Unit Tests - Runs test suite and uploads coverage
   # C) Healthcheck Tests - Pulls images from GHCR and validates healthcheck passes
-  # All jobs have packages:read permission to pull images from GHCR.
+  # Jobs that pull images from GHCR have packages: read.
   # ============================================================================
 
   # Stage 4A: Version Consistency Check (Parallel Matrix)
@@ -787,7 +785,7 @@ jobs:
       needs.detect-changes.outputs.version_check_services != '[]'
     runs-on: ubuntu-latest
     permissions:
-      contents: read
+      contents: read  # checkout
     strategy:
       matrix:
         service: ${{ fromJson(needs.detect-changes.outputs.version_check_services) }}
@@ -867,8 +865,8 @@ jobs:
       (needs.build-app-images.result == 'success' || needs.build-app-images.result == 'skipped')
     runs-on: ubuntu-latest
     permissions:
-      contents: read
-      packages: read  # Required to pull images from GHCR
+      contents: read  # checkout
+      packages: read  # pull the image under test from GHCR
     strategy:
       matrix:
         service: ${{ fromJson(needs.detect-changes.outputs.healthcheck_services) }}
@@ -1024,8 +1022,8 @@ jobs:
        contains(fromJson(needs.detect-changes.outputs.changed_services), 'features'))
     runs-on: ubuntu-latest
     permissions:
-      contents: read
-      packages: read  # CRITICAL: Required for GHCR fallback when artifacts don't exist
+      contents: read  # checkout
+      packages: read  # pull the images under test from GHCR
 
     steps:
       - name: Checkout code
@@ -1191,8 +1189,7 @@ jobs:
       (needs.lights-integration-test.result == 'success' || needs.lights-integration-test.result == 'skipped')
     runs-on: ubuntu-latest
     permissions:
-      contents: read
-      packages: write
+      packages: write  # add tags to the images in GHCR
     strategy:
       matrix:
         service: ${{ fromJson(needs.detect-changes.outputs.to_build) }}
@@ -1301,7 +1298,7 @@ jobs:
       (needs.lights-integration-test.result == 'success' || needs.lights-integration-test.result == 'skipped')
     runs-on: ubuntu-latest
     permissions:
-      actions: read
+      actions: read  # list the base commit's workflow runs
     steps:
       - name: Wait until the base commit's runs are finished
         env:
@@ -1350,8 +1347,8 @@ jobs:
       (needs.lights-integration-test.result == 'success' || needs.lights-integration-test.result == 'skipped')
     runs-on: ubuntu-latest
     permissions:
-      contents: read
-      packages: write
+      contents: read  # checkout
+      packages: write  # add the SHA tags to the images in GHCR
     strategy:
       # Matrix over distinct GHCR IMAGE names, not service names. Every tag below
       # addresses an image, and several services share one (five modbus-serial
@@ -1534,8 +1531,8 @@ jobs:
       github.ref == 'refs/heads/master'
     runs-on: ubuntu-latest
     permissions:
-      contents: read
-      packages: read
+      contents: read  # checkout
+      packages: read  # check that each image has its SHA tag in GHCR
 
     steps:
       - name: Checkout code
@@ -1672,9 +1669,9 @@ jobs:
         github.event.pull_request.user.login != 'dependabot[bot]'))
     runs-on: ubuntu-latest
     permissions:
-      contents: read
-      packages: read
-      actions: read
+      contents: read  # checkout
+      packages: read  # read the image digests from GHCR
+      actions: read  # find the newest green master run (dry run on a pull request)
     outputs:
       commit: ${{ steps.record.outputs.commit }}
       file_b64: ${{ steps.record.outputs.file_b64 }}
@@ -1822,7 +1819,6 @@ jobs:
     if: always() && needs.record-image-digests.outputs.file_b64 != ''
     runs-on: ubuntu-latest
     permissions:
-      contents: read
       id-token: write      # the OIDC token Sigstore signs with
       attestations: write  # stores the attestation with the repository
     outputs:
@@ -1977,8 +1973,7 @@ jobs:
       - publish-image-digests
     if: always()  # Always run to provide summary even on failure
     runs-on: ubuntu-latest
-    permissions:
-      contents: read
+    permissions: {}  # reads only the results of the other jobs
 
     steps:
       - name: Determine workflow status
