@@ -186,8 +186,11 @@ reports.
 **Another sender's setting lands in between.** The bot watches the `set` topic
 until its `{"alarm": true}`. When another `volume`, `melody` or `duration` lands
 after the bot's own, the bot sends its own again at once, at most 3 times per
-setting. `{"alarm": true}` still goes out 3 s after the first message. The bots'
-own messages lead to no repeat. A setting that the bot sees only after it sent
+setting. When the bot did not see its own message after the other value (the
+message did not come back, or the repeat failed), it sends its own once more
+right before `{"alarm": true}`, without waiting. `{"alarm": true}` still goes out
+3 s after the first message. While the bots' own messages come back in time, they
+lead to no repeat. A setting that the bot sees only after it sent
 `{"alarm": true}` is not corrected.
 
 **The hours are checked again right before the first `{"alarm": true}`.** When

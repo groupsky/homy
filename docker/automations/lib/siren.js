@@ -11,8 +11,9 @@
  * 3 x settingGapMs after play().
  *
  * When a setting of another sender lands after the own one and before the
- * `alarm: true`, the own one is sent again at once. The time of `alarm: true`
- * does not change.
+ * `alarm: true`, the own one is sent again at once. When the own one was not
+ * seen after another value, it is sent once more right before `alarm: true`.
+ * The time of `alarm: true` does not change.
  *
  * While a sound should play:
  * - the siren reports that it stopped early: it sounds again for the rest of
@@ -82,7 +83,7 @@ module.exports = ({
   //   alarmAt           when it was last sent; null during the settings
   //   commandAt         the same, but set before the message is sent
   //   settings          the settings sent so far, only until `alarm: true`:
-  //                     key -> { value, landed, repeats }
+  //                     key -> { value, landed, overridden, repeats }
   //   failed            the last `alarm: true` was not sent
   //   endAt             when the sound should end; null before the first alarm
   //   confirmed         the siren reported `alarm: true` since the last one was sent
@@ -207,9 +208,15 @@ module.exports = ({
 
   const sendAlarm = () => {
     const run = current
+    const settings = run.settings
     run.settings = null
     // A repeat after an early stop: its time may be over by now
     if (run.alarmSent && (run.stoppedByOther || Date.now() >= run.endAt)) return
+    // The own message did not come back, or a repeat of it failed, so the
+    // other value may still be on the siren. Not awaited, like every setting.
+    for (const [key, { value, overridden }] of settings) {
+      if (overridden) send({ [key]: value }, `alarm setting ${key} again`)
+    }
     run.alarmSent = true
     run.confirmed = false
     if (run.endAt == null) endTimer = setTimeout(finish, run.sound.durationSec * 1000 + UNSENT_MAX_MS)
@@ -219,7 +226,8 @@ module.exports = ({
   // Every subscriber sees the commands in the order in which they reached the
   // broker. So another value counts only after the own message came back
   // (`landed`): one that comes sooner was there before it, for example the
-  // setting of a sound that this one replaced.
+  // setting of a sound that this one replaced. The own message may also never
+  // come back, so another value is remembered (`overridden`) until it does.
   // Nothing here touches the timer of the next step, so the alarm is never late.
   const checkSettings = (payload) => {
     for (const [key, setting] of current?.settings ?? []) {
@@ -227,7 +235,11 @@ module.exports = ({
       if (value === undefined) continue
       if (value === setting.value) {
         setting.landed = true
-      } else if (setting.landed && setting.repeats < MAX_SETTING_REPEATS) {
+        setting.overridden = false
+        continue
+      }
+      setting.overridden = true
+      if (setting.landed && setting.repeats < MAX_SETTING_REPEATS) {
         setting.landed = false
         setting.repeats += 1
         send({ [key]: setting.value }, `alarm setting ${key} again`)
@@ -248,7 +260,7 @@ module.exports = ({
       if (settings.length === 0) return sendAlarm()
       const [key, value] = settings.shift()
       // Set before the message is sent: it may come back at once
-      run.settings.set(key, { value, landed: false, repeats: 0 })
+      run.settings.set(key, { value, landed: false, overridden: false, repeats: 0 })
       send({ [key]: value }, `alarm setting ${key}`)
       after(settingGapMs, next)
     }
