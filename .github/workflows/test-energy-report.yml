@@ -22,12 +22,13 @@ on:
       - '.github/workflows/test-energy-report.yml'
   workflow_dispatch:
 
+permissions:
+  contents: read  # checkout
+
 jobs:
   test:
     name: Test energy-report
     runs-on: ubuntu-latest
-    permissions:
-      contents: read
 
     steps:
       - name: Checkout code

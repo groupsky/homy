@@ -29,12 +29,13 @@ on:
       - '.github/workflows/test-modbus-serial.yml'
   workflow_dispatch:
 
+permissions:
+  contents: read  # checkout
+
 jobs:
   test:
     name: Test modbus-serial
     runs-on: ubuntu-latest
-    permissions:
-      contents: read
 
     steps:
       - name: Checkout code
