@@ -301,4 +301,10 @@ Configure Grafana alerts for:
 
 ## Shutdown
 
-On SIGTERM or SIGINT the service stops reading MQTT, closes the InfluxDB write API (this sends the points still in the memory batch), then exits. The flush is cut off after 5 s, under the 10 s that `docker stop` waits. See `shutdown.js`.
+On SIGTERM or SIGINT the service stops reading MQTT, sends the points still in memory to InfluxDB, then exits. A lost broker connection takes the same path and exits with code 1, so Docker restarts the service. While InfluxDB is away the write is tried again every 200 ms. The flush is cut off after 5 s, under the 10 s that `docker stop` waits. The exit code after a stop signal is 0 only when every point that was waiting at the stop is written. See `shutdown.js`.
+
+## InfluxDB outage
+
+A failed write is tried again for up to one hour, so an InfluxDB restart loses no points. While InfluxDB is away, up to 32000 lines (per bridge in `mqtt-influx`) wait in memory; above that the oldest are dropped, down to about 70 % of the limit, and the client logs how many. The full 32000 lines are one hour at 8 lines per second; one message can make several lines. The waiting points are in memory only: a stop while InfluxDB is still away loses them. See `tracked-write-api.js`.
+
+`shutdown.js`, `tracked-write-api.js`, `fake-broker.js` and their tests are the same in `docker/mqtt-influx` and `docker/automation-events-processor`. Change both copies; `shared-copies.test.js` fails when they differ.

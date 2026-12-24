@@ -1,3 +1,4 @@
+const {spawnSync} = require('child_process')
 const {InfluxDB, Point} = require('@influxdata/influxdb-client')
 const createShutdown = require('./shutdown')
 const createWriteApi = require('./tracked-write-api')
@@ -204,6 +205,83 @@ describe('shutdown', () => {
     expect(took).toBeGreaterThanOrEqual(290)
     expect(took).toBeLessThan(2000)
     expect(log).toHaveBeenCalledWith(expect.stringContaining('took more than 300 ms'))
+    expect(exit).toHaveBeenCalledWith(1)
+  })
+
+  it('writes the point when InfluxDB comes back 1 s after the stop began', async () => {
+    const start = Date.now()
+    server.use(http.post(`${url}/api/v2/write`, async ({request}) => {
+      const body = await request.text()
+      if (Date.now() - start < 1000) return HttpResponse.error()
+      bodies.push(body)
+      return new HttpResponse(null, {status: 204})
+    }))
+    const writeApi = newWriteApi()
+    writeApi.writePoints([point()])
+
+    const exit = jest.fn()
+    await createShutdown({writeApis: [writeApi], exit, log: () => {}})('SIGTERM')
+
+    expect(bodies.join('')).toContain('m v=1')
+    expect(exit).toHaveBeenCalledWith(0)
+  })
+
+  it('retries an earlier batch while the last write hangs', async () => {
+    const gate = new Promise((resolve) => { gates.push(resolve) })
+    let attempts = 0
+    let delivered = 0
+    server.use(http.post(`${url}/api/v2/write`, async ({request}) => {
+      // The big first batch is the only one sent gzipped.
+      if (request.headers.get('content-encoding') === 'gzip') {
+        attempts += 1
+        if (attempts > 1) delivered += 1
+        return new HttpResponse(null, {status: attempts === 1 ? 503 : 204})
+      }
+      await gate
+      return new HttpResponse(null, {status: 204})
+    }))
+    const writeApi = newWriteApi()
+    writeApi.writePoints(Array.from({length: 1000}, (_, i) => point('early').tag('n', String(i))))
+    for (let i = 0; i < 40 && attempts === 0; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 50))
+    }
+    expect(attempts).toBe(1)
+    writeApi.writePoints([point('last')])
+
+    const exit = jest.fn()
+    await createShutdown({writeApis: [writeApi], exit, log: () => {}, msTimeout: 1500})('SIGTERM')
+
+    expect(delivered).toBe(1)
+    // The hung write was not saved.
+    expect(exit).toHaveBeenCalledWith(1)
+  })
+
+  it('exits 0 when the last write ends just before the cutoff and MQTT is slow to close', async () => {
+    const writeApi = {close: () => new Promise((resolve) => setTimeout(resolve, 250))}
+    const exit = jest.fn()
+    await createShutdown({writeApis: [writeApi], stop: () => new Promise(() => {}), exit, log: () => {}, msTimeout: 300})('SIGTERM')
+
+    expect(exit).toHaveBeenCalledWith(0)
+  })
+
+  // A separate process: Jest itself keeps the event loop alive and would hide a
+  // process that ends before exit() is called.
+  it('ends the process with the given code when MQTT never closes', () => {
+    const script = `require('./shutdown')({
+      writeApis: [{close: async () => {}}],
+      stop: () => new Promise(() => {}),
+    })('MQTT connection lost', 1)`
+    const {status} = spawnSync('node', ['-e', script], {cwd: __dirname, timeout: 10000})
+    expect(status).toBe(1)
+  })
+
+  it('exits with the given code after the flush', async () => {
+    const writeApi = newWriteApi()
+    writeApi.writePoints([point()])
+
+    const exit = jest.fn(() => { expect(bodies.join('')).toContain('m v=1') })
+    await createShutdown({writeApis: [writeApi], exit, log: () => {}})('MQTT connection lost', 1)
+
     expect(exit).toHaveBeenCalledWith(1)
   })
 })

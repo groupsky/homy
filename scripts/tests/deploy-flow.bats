@@ -1667,6 +1667,8 @@ OLDSNAP
     assert_failure
     assert_output --partial "automations"
     assert_output --partial "not IMAGE@sha256"
+    # This text also goes to Telegram as HTML, which refuses a message with an unknown tag (#2096)
+    refute_output --regexp "<[a-z]+>"
     run lookups
     assert_output ""
 }

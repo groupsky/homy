@@ -19,12 +19,13 @@ on:
       - '.github/workflows/test-ya-modbus-adapter.yml'
   workflow_dispatch:
 
+permissions:
+  contents: read  # checkout
+
 jobs:
   test:
     name: Test ya-modbus-adapter
     runs-on: ubuntu-latest
-    permissions:
-      contents: read
 
     steps:
       - name: Checkout code

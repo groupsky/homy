@@ -467,7 +467,7 @@ if [ "$FROM_DIGESTS" -eq 1 ]; then
     fi
     while IFS=$'\t' read -r svc ref; do
         if ! [[ "$ref" =~ ^ghcr\.io/groupsky/homy/[a-z0-9._/-]+@sha256:[0-9a-f]{64}$ ]]; then
-            refuse_digests "image-digests.json gives $svc '$ref', not IMAGE@sha256:<digest> of a homy image."
+            refuse_digests "image-digests.json gives $svc '$ref', not IMAGE@sha256:DIGEST of a homy image."
         fi
     done < <(jq -r '.services | to_entries[] | [.key, (.value | tostring)] | @tsv' "$DIGESTS_FILE")
     jq '.services' "$DIGESTS_FILE" > "$DIGESTS_PINS"
