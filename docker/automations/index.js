@@ -122,7 +122,9 @@ playground.bots.forEach(async bot => {
     controlStateKey,
     defaultControlState,
     1, // version
-    null // no migration needed
+    null, // no migration needed
+    // The file may have said "off": stay off until someone enables the bot
+    { brokenState: { enabled: false } }
   )
 
   // Use reactive state for enabled

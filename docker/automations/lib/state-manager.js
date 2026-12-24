@@ -63,7 +63,9 @@ class StateManager {
     return path.join(this.stateDir, `${botName}.json`)
   }
 
-  async _loadFromDisk(botName) {
+  // `brokenData` replaces a file that is not valid JSON. Without it the bot
+  // starts with its default state.
+  async _loadFromDisk(botName, brokenData = null) {
     if (!this.enabled) {
       return null
     }
@@ -81,19 +83,35 @@ class StateManager {
       return JSON.parse(data)
     } catch (error) {
       // One broken file must not stop the service, and with it all other bots.
-      await this._setAsideCorrupt(botName, statePath, error)
-      return null
+      await this._setAsideCorrupt(botName, statePath, error, brokenData)
+      return brokenData
     }
   }
 
   // Keeps the broken file for a look. An older .corrupt file is replaced.
-  async _setAsideCorrupt(botName, statePath, parseError) {
+  async _setAsideCorrupt(botName, statePath, parseError, brokenData) {
     const corruptPath = `${statePath}.corrupt`
-    console.error(`[StateManager] State file ${statePath} of bot ${botName} is not valid JSON, using default state and moving the file to ${corruptPath}:`, parseError)
+    const used = brokenData ? `state ${stringify(brokenData.state)}` : 'default state'
+    console.error(`[StateManager] State file ${statePath} of bot ${botName} is not valid JSON, using ${used} and keeping the file as ${corruptPath}:`, parseError)
     try {
-      await fs.rename(statePath, corruptPath)
+      if (!brokenData) {
+        await fs.rename(statePath, corruptPath)
+        return
+      }
+      await fs.copyFile(statePath, corruptPath)
     } catch (error) {
-      console.error(`[StateManager] Failed to move ${statePath} to ${corruptPath}:`, error)
+      console.error(`[StateManager] Failed to keep ${statePath} as ${corruptPath}:`, error)
+    }
+    if (!brokenData) {
+      return
+    }
+    // The replacement must be on disk, or the next start uses the default
+    // state. It overwrites the broken file in one step, so a stop before that
+    // leaves the broken file to be found again.
+    try {
+      await this._saveToDisk(botName, brokenData)
+    } catch (error) {
+      console.error(`[StateManager] Failed to save state for bot ${botName}:`, error)
     }
   }
 
@@ -178,21 +196,23 @@ class StateManager {
     this.writeTimeouts.set(botName, timeoutId)
   }
 
-  async _ensureCached(botName) {
+  async _ensureCached(botName, brokenData) {
     if (!this.cache.has(botName)) {
-      const diskState = await this._loadFromDisk(botName)
+      const diskState = await this._loadFromDisk(botName, brokenData)
       this.cache.set(botName, diskState)
     }
   }
 
-  async createBotState(botName, defaultState = {}, version = 1, migrate = null) {
+  // `brokenState` is used and saved instead of the default state when the state
+  // file is not valid JSON.
+  async createBotState(botName, defaultState = {}, version = 1, migrate = null, { brokenState } = {}) {
     const cacheKey = `${botName}-${version}-${stringify(defaultState)}`
 
     if (this.reactiveStates.has(cacheKey)) {
       return this.reactiveStates.get(cacheKey)
     }
 
-    await this._ensureCached(botName)
+    await this._ensureCached(botName, brokenState && { version, default: defaultState, state: brokenState })
     const cachedData = this.cache.get(botName)
     const userState = handleStateMigration(botName, cachedData, version, defaultState, migrate)
 

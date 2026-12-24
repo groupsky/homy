@@ -424,6 +424,42 @@ describe('StateManager', () => {
       })
     })
 
+    describe('broken state file with a state for that case', () => {
+      const fallback = { brokenState: { enabled: false } }
+      const load = (manager) => manager.createBotState('switch__control', { enabled: true }, 1, null, fallback)
+      let statePath
+      let errorSpy
+
+      beforeEach(async () => {
+        errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {})
+        statePath = path.join(TEST_STATE_DIR, 'switch__control.json')
+        await fs.mkdir(TEST_STATE_DIR, { recursive: true })
+        await fs.writeFile(statePath, '{"sta', 'utf8')
+      })
+
+      it('gives that state and has it on disk for the next start', async () => {
+        expect(await load(stateManager)).toEqual({ enabled: false })
+        expect(await fs.readFile(`${statePath}.corrupt`, 'utf8')).toBe('{"sta')
+        expect(await load(new StateManager({ stateDir: TEST_STATE_DIR }))).toEqual({ enabled: false })
+      })
+
+      it('keeps the broken file when that state cannot be saved', async () => {
+        jest.spyOn(fs, 'writeFile').mockRejectedValueOnce(new Error('Disk full'))
+
+        expect(await load(stateManager)).toEqual({ enabled: false })
+        expect(await fs.readFile(statePath, 'utf8')).toBe('{"sta')
+        expect(errorSpy).toHaveBeenCalledWith('[StateManager] Failed to save state for bot switch__control:', expect.any(Error))
+        expect(await load(new StateManager({ stateDir: TEST_STATE_DIR }))).toEqual({ enabled: false })
+      })
+
+      it('saves that state also when the broken file cannot be copied', async () => {
+        jest.spyOn(fs, 'copyFile').mockRejectedValueOnce(new Error('No permission'))
+
+        expect(await load(stateManager)).toEqual({ enabled: false })
+        expect(await load(new StateManager({ stateDir: TEST_STATE_DIR }))).toEqual({ enabled: false })
+      })
+    })
+
     it('should still fail on a read error that is not a parse error', async () => {
       jest.spyOn(fs, 'readFile').mockRejectedValueOnce(Object.assign(new Error('denied'), { code: 'EACCES' }))
 
