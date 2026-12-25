@@ -230,8 +230,9 @@ module.exports = ({
     run.callbacks.onHeard?.()
   }
 
-  // The time the siren is told to sound, when the end of the sound is known
-  const remainingSec = (run) => Math.ceil((run.endAt - Date.now()) / 1000)
+  // The time the siren is told to sound. The end is not known until the first
+  // `alarm: true` was sent.
+  const remainingSec = (run) => run.endAt == null ? run.sound.durationSec : Math.ceil((run.endAt - Date.now()) / 1000)
 
   const settingsOf = (sound, durationSec) => [['volume', sound.volume], ['melody', sound.melody], ['duration', durationSec]]
 
@@ -289,15 +290,16 @@ module.exports = ({
     const settings = run.settings
     run.settings = null
     // A repeat after an early stop: its time may be over by now
-    if (run.alarmSent && (run.stoppedByOther || Date.now() >= run.endAt)) return
+    if (run.alarmSent && (run.stoppedByOther || (run.endAt != null && Date.now() >= run.endAt))) return
     // The own message did not come back, or a repeat of it failed, so the
     // other value may still be on the siren. Not awaited, like every setting.
     for (const [key, { value, overridden }] of settings) {
       if (overridden) send({ [key]: value }, `alarm setting ${key} again`)
     }
+    // Only one such timer: a repeat must not leave the first one behind
+    if (!run.alarmSent) endTimer = setTimeout(finish, run.sound.durationSec * 1000 + UNSENT_MAX_MS)
     run.alarmSent = true
     run.confirmed = false
-    if (run.endAt == null) endTimer = setTimeout(finish, run.sound.durationSec * 1000 + UNSENT_MAX_MS)
     publishAlarm(run, false)
   }
 
@@ -361,7 +363,7 @@ module.exports = ({
     run.alarmAt = null
     run.replaced = false
     run.settings = new Map()
-    const settings = settingsOf(run.sound, run.endAt == null ? run.sound.durationSec : remainingSec(run))
+    const settings = settingsOf(run.sound, remainingSec(run))
 
     const next = () => {
       if (dropWhenDisabled()) return

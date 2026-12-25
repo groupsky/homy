@@ -581,6 +581,52 @@ describe('siren', () => {
       expect(fake.siren.heard.at(-1)).toEqual(HEARD)
     })
 
+    it.each([
+      ['the first alarm settles late', 1, { alarm: true }],
+      ['the first alarm settles late, after an alarm: false', 1, { alarm: false }],
+      ['no alarm ever settles', Infinity, { alarm: true }],
+      ['no alarm ever settles, after an alarm: false', Infinity, { alarm: false }]
+    ])('%s: every duration is right, and the sound goes on', async (_, slow, foreign) => {
+      const online = fake.mqtt.publish.getMockImplementation()
+      fake.mqtt.publish.mockImplementation((topic, payload) => {
+        const sent = online(topic, payload)
+        return payload.alarm && slow-- > 0 ? new Promise(() => {}) : sent
+      })
+      const siren = create()
+      siren.play(SOUND)
+      await seconds(5)
+      fake.receive(foreign)
+      await seconds(15)
+      expect(fake.siren.state.alarm).toBe(true)
+      const durations = payloads().filter(({ duration }) => duration !== undefined).map(({ duration }) => duration)
+      durations.forEach((duration) => expect(duration).toBeGreaterThan(0))
+      durations.forEach((duration) => expect(duration).toBeLessThanOrEqual(60))
+      await seconds(200)
+      expect(siren.isActive()).toBe(false)
+      const count = payloads().length
+      await seconds(600)
+      expect(payloads()).toHaveLength(count)
+    })
+
+    it('an early stop with alarms that never settle leaves no timer that ends the next sound', async () => {
+      use({ maxSec: 10 })
+      const online = fake.mqtt.publish.getMockImplementation()
+      let hang = true
+      fake.mqtt.publish.mockImplementation((topic, payload) => {
+        const sent = online(topic, payload)
+        return payload.alarm && hang ? new Promise(() => {}) : sent
+      })
+      const siren = create()
+      siren.play(SOUND)
+      await seconds(30)
+      hang = false
+      await siren.silence()
+      await seconds(80)
+      siren.play(SOUND)
+      await seconds(50)
+      expect(siren.isActive()).toBe(true)
+    })
+
     it('an early stop and a late publish of the alarm do not start the settings twice', async () => {
       const online = fake.mqtt.publish.getMockImplementation()
       let slow = true
