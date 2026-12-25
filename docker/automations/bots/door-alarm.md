@@ -107,6 +107,7 @@ Using the default configuration:
 - **Message republishing**: Sensors that republish the same state multiple times are handled correctly through duplicate detection
 - **Door already open on startup**: Starts monitoring from first state message received
 - **Door closes while its own sound plays**: Cancels the pending alarms and stops the sound (also after a restart, from the steps that had sounded)
+- **Another sender's command replaces or stops the sound of the current step** (also the siren's own switch in Home Assistant): The step sounds again for the time that is left (#2006). Only the door closing, or a safety alert, ends it. See "Another sender's command during a sound" in `docs/safety-siren.md`
 - **Door closes before any step, or after its sound ended**: Sends nothing. The siren is shared with the `safetySiren` bot (#1770), so a door closing must not silence a safety alert (`docs/safety-siren.md`)
 
 ### State Persistence
