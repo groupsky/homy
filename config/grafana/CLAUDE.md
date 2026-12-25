@@ -384,12 +384,12 @@ is delegated to a single dedicated rule; see "Staleness / Absence Alerts" below.
   (equal weight per bucket ⇒ true time-weighted average, and `threshold × window hours` really is
   energy), or `integral("field", 1h)` for a direct kWh figure. Validate the gate across at least one
   full year, not one season
-- **`noDataState: OK` is usually forced here.** Be precise about *why*, because the obvious
-  explanation is wrong: a multi-condition `classic_conditions` does **not** go NoData just because one
-  input is empty. Grafana v9.5 (`pkg/expr/classic`) combines the per-condition NoData flag with the
-  same operator as the firing flag, so under `and` a single empty input among several populated ones
-  collapses NoData to false; the empty condition simply evaluates **false** and the rule reports OK.
-  Either way `count(... = true)` over a window with no matching rows returns no rows rather than `0`
+- **`noDataState: OK` is usually forced here.** One empty query is enough to make the whole rule
+  "no data": Grafana 9.5 checks every data query before it looks at the result of
+  `classic_conditions`, so the `and` of the conditions does not help (seen in Grafana 9.5.21 with
+  `.github/scripts/test-power-cut-alerts`, #1812). To combine two sources where one may be empty,
+  use one InfluxQL query over two subqueries, as `total-power-outage-alert.yaml` does.
+  `count(... = true)` over a window with no matching rows returns no rows rather than `0`
   (see above), so "actuator wedged fully off, self-test included" is invisible to this rule — pair it
   with a second rule that infers the same fault from its *effect* and never reads the actuator state
   at all (here, `boiler-solar-no-contribution`: tank top never exceeded the electric cutoff while PV

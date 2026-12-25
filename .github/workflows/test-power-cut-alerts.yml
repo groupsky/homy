@@ -1,0 +1,42 @@
+name: Test Power Cut Alerts
+
+# Integration test for the alerts of a power cut (#1812) with a real Grafana
+# and InfluxDB: "TOTAL POWER OUTAGE" stays quiet while the UPS reports the cut,
+# and pages when only the meters are silent or the UPS data is missing.
+# See .github/scripts/test-power-cut-alerts/run.sh.
+
+on:
+  push:
+    branches:
+      - master
+    paths:
+      - 'config/grafana/provisioning/alerting/**'
+      # run.sh takes the images to test from these files.
+      - 'docker/grafana/Dockerfile'
+      - 'docker/influxdb/Dockerfile'
+      - '.github/scripts/test-power-cut-alerts/**'
+      - '.github/workflows/test-power-cut-alerts.yml'
+  pull_request:
+    paths:
+      - 'config/grafana/provisioning/alerting/**'
+      # run.sh takes the images to test from these files.
+      - 'docker/grafana/Dockerfile'
+      - 'docker/influxdb/Dockerfile'
+      - '.github/scripts/test-power-cut-alerts/**'
+      - '.github/workflows/test-power-cut-alerts.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read  # checkout
+
+jobs:
+  test:
+    name: Test power cut alerts
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+
+      - name: Run integration test
+        run: .github/scripts/test-power-cut-alerts/run.sh
