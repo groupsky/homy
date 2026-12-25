@@ -978,6 +978,49 @@ describe('bac002-toggle-power bot', () => {
         expect(ons()).toHaveLength(1)
       })
 
+      it('leaves a manual "off" alone when the room reported on after a restart, before every contact reported', async () => {
+        const state = newState()
+        await startRoom(NAME, {}, state)
+        loseFirstOns(1)
+        airTheRoom()
+        readThermostatsFor(12)
+        expect(ons()).toHaveLength(1)
+        expect(power[ROOM_A]).toBe('off')
+
+        const saved = JSON.parse(JSON.stringify(state))
+        subscribers = {}
+        await startRoom(NAME, {}, saved)
+        readThermostatsFor(5)
+        // A person switches it on, then off
+        power[ROOM_A] = 'on'
+        readThermostatsFor(72)
+        power[ROOM_A] = 'off'
+        stayClosedFor(10)
+
+        expect(ons()).toHaveLength(1)
+        expect(power[ROOM_A]).toBe('off')
+      })
+
+      it('switches the room on after a restart when an "on" reading from before the "off" comes first', async () => {
+        const state = newState()
+        await startRoom(NAME, {}, state)
+        allClosed()
+        openRoomAWindow()
+        readThermostatsFor(30)
+        expect(writes.map(({ power }) => power)).toEqual(['off'])
+
+        const saved = JSON.parse(JSON.stringify(state))
+        subscribers = {}
+        await startRoom(NAME, {}, saved)
+        send(`${ROOM_A}/reading`, { power: 'on' })
+        expect(saved.wasOn).toBe(true)
+        allClosed()
+        readThermostatsFor(5)
+
+        expect(ons()).toHaveLength(1)
+        expect(power[ROOM_A]).toBe('on')
+      })
+
       it('switches the room on when late "on" readings arrive right after the "off"', async () => {
         await startRoom(NAME, {}, newState())
         allClosed()

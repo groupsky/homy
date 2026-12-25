@@ -80,8 +80,11 @@ module.exports = (name, {
     // up the tries.
     let onSentAt = -Infinity
     let offSentAt = -Infinity
+    const startedAt = Date.now()
 
     mqtt.subscribe(readingTopic, (payload) => {
+      const now = typeof payload._tz === 'number' ? payload._tz : Date.now()
+
       // The room took the "on". This needs no contact data: a manual "off"
       // after it must be left alone also when the contacts are old.
       if (payload.power === 'on' && onTries > 0) {
@@ -89,9 +92,15 @@ module.exports = (name, {
         onTries = 0
       }
 
-      if (!contacts.isFresh()) return
+      if (!contacts.isFresh()) {
+        // After a restart the tries are forgotten and the contacts take minutes
+        // to report. A room that reads on confirmMs after the start, or after
+        // this bot's "off", is on. If a window is open, the bot switches it off
+        // and sets wasOn again when the contacts are back.
+        if (payload.power === 'on' && now - Math.max(startedAt, offSentAt) >= confirmMs) persistedCache.wasOn = false
+        return
+      }
 
-      const now = typeof payload._tz === 'number' ? payload._tz : Date.now()
       const openLongEnough = openSince.some(since => since != null && now - since >= openDelayMs)
       const allClosed = persistedCache.switchStates.every(open => !open)
 
