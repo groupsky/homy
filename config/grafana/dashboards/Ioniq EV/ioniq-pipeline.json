@@ -685,7 +685,7 @@
           "refId": "A"
         }
       ],
-      "title": "Network now",
+      "title": "Last network",
       "type": "stat"
     },
     {
@@ -776,7 +776,7 @@
         "type": "influxdb",
         "uid": "P3C6603E967DC8568"
       },
-      "description": "Bytes the logger sent and received since its service started (group net). Do not add the lines: mobile + wifi is not the total, because they come from two different counters. All counters start again from 0 when the service restarts. Mobile and wifi are missing on phones that do not count them.",
+      "description": "Bytes the logger sent and received since its service started (group net). Do not add the lines: mobile + wifi is not the total, because they come from two different counters. All counters start again from 0 when the service restarts. Mobile and wifi are missing on phones that do not count them. The line breaks after 30 min without data.",
       "fieldConfig": {
         "defaults": {
           "color": {
@@ -803,7 +803,7 @@
               "type": "linear"
             },
             "showPoints": "never",
-            "spanNulls": 3600000,
+            "spanNulls": 1800000,
             "stacking": {
               "group": "A",
               "mode": "none"
@@ -856,7 +856,7 @@
             "type": "influxdb",
             "uid": "P3C6603E967DC8568"
           },
-          "query": "SELECT last(\"total_bytes\") FROM \"ioniq\" WHERE \"group\"='net' AND $timeFilter GROUP BY time($__interval) fill(none)",
+          "query": "SELECT last(\"total_bytes\") FROM \"ioniq\" WHERE \"group\"='net' AND $timeFilter GROUP BY time($__interval) fill(null)",
           "rawQuery": true,
           "refId": "A"
         },
@@ -866,7 +866,7 @@
             "type": "influxdb",
             "uid": "P3C6603E967DC8568"
           },
-          "query": "SELECT last(\"mobile_bytes\") FROM \"ioniq\" WHERE \"group\"='net' AND $timeFilter GROUP BY time($__interval) fill(none)",
+          "query": "SELECT last(\"mobile_bytes\") FROM \"ioniq\" WHERE \"group\"='net' AND $timeFilter GROUP BY time($__interval) fill(null)",
           "rawQuery": true,
           "refId": "B"
         },
@@ -876,7 +876,7 @@
             "type": "influxdb",
             "uid": "P3C6603E967DC8568"
           },
-          "query": "SELECT last(\"wifi_bytes\") FROM \"ioniq\" WHERE \"group\"='net' AND $timeFilter GROUP BY time($__interval) fill(none)",
+          "query": "SELECT last(\"wifi_bytes\") FROM \"ioniq\" WHERE \"group\"='net' AND $timeFilter GROUP BY time($__interval) fill(null)",
           "rawQuery": true,
           "refId": "C"
         }
