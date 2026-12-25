@@ -195,6 +195,10 @@ Apply caching to workflows that:
 - Include proper error handling and cleanup steps
 - Give every workflow a top-level `permissions:` block (see below)
 
+### Check of the workflow files
+
+`test-workflows.yml` runs `actionlint` on every change in `.github/workflows/`; ignored findings are in `.github/actionlint.yaml`, each with its reason.
+
 ### Token permissions
 
 Every workflow file has its own top-level `permissions:` block, so no job depends on the

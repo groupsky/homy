@@ -1,0 +1,53 @@
+name: Test Workflows
+
+# Checks the workflow files with actionlint: wrong expressions, wrong `needs`
+# names and shell mistakes in `run` steps (#1241). actionlint reads only *.yml
+# and *.yaml, so the *.disabled files are not checked. The ignored findings are
+# in .github/actionlint.yaml, each with its reason.
+
+on:
+  push:
+    branches:
+      - master
+    paths:
+      - '.github/workflows/**'
+      - '.github/actionlint.yaml'
+  pull_request:
+    paths:
+      - '.github/workflows/**'
+      - '.github/actionlint.yaml'
+  workflow_dispatch:
+
+permissions:
+  contents: read  # checkout
+
+jobs:
+  actionlint:
+    name: actionlint
+    # Not ubuntu-latest: actionlint uses the shellcheck of the runner image, and
+    # a new image can bring a new shellcheck with new findings.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@0c366fd6a839edf440554fa01a7085ccba70ac98 # v6.0.1
+
+      # For a new version change both values. The SHA-256 is in the file
+      # actionlint_<version>_checksums.txt of the release.
+      - name: Install actionlint
+        env:
+          VERSION: 1.7.12
+          SHA256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
+        run: |
+          set -euo pipefail
+          ARCHIVE="$RUNNER_TEMP/actionlint.tar.gz"
+          curl -fsSL --retry 5 --max-time 60 -o "$ARCHIVE" \
+            "https://github.com/rhysd/actionlint/releases/download/v${VERSION}/actionlint_${VERSION}_linux_amd64.tar.gz"
+          echo "$SHA256  $ARCHIVE" | sha256sum --check --strict
+          tar -xzf "$ARCHIVE" -C "$RUNNER_TEMP" actionlint
+
+      - name: Check the workflow files
+        run: |
+          shellcheck --version
+          "$RUNNER_TEMP/actionlint" -color

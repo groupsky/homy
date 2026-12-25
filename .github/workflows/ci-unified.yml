@@ -571,7 +571,6 @@ jobs:
                   echo "Image exists in GHCR"
                   break
                 else
-                  EXIT_CODE=$?
                   if [ $attempt -lt 3 ]; then
                     echo "Attempt $attempt failed, retrying..."
                     sleep $((attempt * 2))
@@ -1936,7 +1935,7 @@ jobs:
               "https://github.com/$GITHUB_REPOSITORY/releases/download/image-digests-$SHA/$name"
           done
           cmp image-digests.json ../image-digests.json
-          GH_TOKEN= gh attestation verify image-digests.json --bundle image-digests.sigstore.json \
+          GH_TOKEN='' gh attestation verify image-digests.json --bundle image-digests.sigstore.json \
             --repo "$GITHUB_REPOSITORY" \
             --cert-identity "https://github.com/$GITHUB_REPOSITORY/.github/workflows/ci-unified.yml@refs/heads/master" \
             --cert-oidc-issuer https://token.actions.githubusercontent.com \
