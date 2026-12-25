@@ -316,6 +316,16 @@ because it is the sensor that fails — issue #1472)
 **Cadence**: once when influxdb answers `/health` after a start, then every 15 minutes (`SHARD_CHECK_INTERVAL`, in seconds)
 **Use Cases**: The `influxdb-shard-open-failed` alert; see "Field Types and Broken Shards"
 
+#### `fleet_ups` Measurement
+**Source**: the UPS monitor, a service on the host itself, outside this repository. It also sends the "Mains lost" and "Back" messages.
+**Tag Structure**: `host` (the machine the UPS feeds; `routy` runs this stack), `ups`. More than one host writes here, so always filter on `host`.
+**Fields**:
+- `status` (string): the UPS status flags, for example `OL` (on line), `OB DISCHRG` (on battery), `OB LB` (low battery)
+- `on_battery`, `on_line`, `low_battery`, `replace_battery` (boolean): the same flags, one by one
+- `battery_charge` (%), `battery_runtime` (s), `load` (%), `input_voltage` (V) and more (float), when the UPS reports them
+**Cadence**: one point a minute on line, one a second on battery and for a minute before and after. Points arrive in batches every 15 seconds.
+**Use Cases**: The `webhook-totalout01` alert ("TOTAL POWER OUTAGE") stays quiet while `routy` is on battery. After 20 minutes without an on-line point it pages again: the UPS does not last that long, so the reading is stuck (#1812)
+
 ### Vehicle Telemetry
 
 #### `ioniq` Measurement
