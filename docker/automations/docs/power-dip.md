@@ -96,7 +96,8 @@ and after a restart.
 - About every 1 s the reader reads the board's received-packets counter. A
   counter lower than its last value is a restart. While the counter is low
   (under 1000, soon after a restart), so is a counter that grew by less than
-  the requests the board answered. This read publishes nothing.
+  the requests the board answered, on a board that was seen to count every
+  request of a full report. This read publishes nothing.
 - A board that does not answer is tried again after 1 s, 2, 4 ... up to 60 s.
   It does not make the reader reopen the port, so the input modules keep
   their poll.

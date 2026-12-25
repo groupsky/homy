@@ -239,7 +239,7 @@ async function readWithRestore (rawClient, config, state, maxMsBetweenReports) {
 
   try {
     state.lastCheck = now
-    await observeCounter(client, name, state, true)
+    await observeCounter(client, name, state, false)
 
     if (state.pendingRestore) {
       await restoreOutputs(client, name, state)
@@ -261,7 +261,7 @@ async function readWithRestore (rawClient, config, state, maxMsBetweenReports) {
     // them, before anything is saved or sent: if the board restarted during
     // the report, its outputs are the power-up ones. Then keep what was known
     // before and restore on the next pass.
-    if (await observeCounter(client, name, state, false)) {
+    if (await observeCounter(client, name, state, true)) {
       state.reportPending = true
       state.failures = 0
       state.nextTryAt = null
@@ -288,18 +288,21 @@ async function readWithRestore (rawClient, config, state, maxMsBetweenReports) {
 // value, or than the requests answered since then allow). The restore is
 // then due with the longest silence before it. If an earlier restore is not
 // finished, its silence still counts: the wanted values are at least that old.
-async function observeCounter (client, name, state, logAnswer) {
+async function observeCounter (client, name, state, afterReport) {
   const before = state.lastContact
   const counter = await readCounter(client)
-  if (logAnswer && state.failures > 0 && before != null) {
+  if (!afterReport && state.failures > 0 && before != null) {
     console.log(`${name} answers again after ${state.lastContact - before} ms`)
   }
   // state.counter is the last value plus the requests answered since
   // (tracked). That count matters only soon after a restart, when the counter
-  // is low: later a restart is far below the last value anyway, and a board
-  // that does not count some request must not look restarted all the time.
+  // is low: later a restart is far below the last value anyway. It is used only
+  // for a board that was seen to count every request of a full report
+  // (state.countsAll). Another board would look restarted at each report after
+  // a start of this service at a low counter, and lose its wanted outputs.
   const restarted = state.counter != null &&
-    (counter < state.counterRead || (counter < LOW_COUNTER && counter < state.counter))
+    (counter < state.counterRead || (state.countsAll && counter < LOW_COUNTER && counter < state.counter))
+  if (afterReport && !restarted && counter >= state.counter) state.countsAll = true
   const goneMs = Math.max(state.silentMs, state.pendingRestore?.goneMs || 0)
   if (restarted) state.pendingRestore = { from: state.counterRead, to: counter, goneMs }
   // a restore that waited through one more silence

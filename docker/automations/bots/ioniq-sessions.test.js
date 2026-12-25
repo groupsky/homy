@@ -17,7 +17,7 @@ const PARK = 'ioniq/derived/park'
 const BASE = 1700000000000
 
 describe('ioniq-sessions bot', () => {
-  let mqtt, persistedCache, bot
+  let mqtt, persistedCache, bot, enabled
 
   function makeMqtt () {
     const cbs = {}
@@ -27,7 +27,8 @@ describe('ioniq-sessions bot', () => {
       // Capture the de-dup marker AT PUBLISH TIME so tests can assert it was set
       // in the pre-publish mutation (exactly-once mitigation, spec §5.5).
       publish: jest.fn().mockImplementation((topic, payload) => {
-        mqtt._published.push({
+        // index.js skips the publish of a disabled bot
+        if (enabled) mqtt._published.push({
           topic,
           payload,
           lastEmittedAtPublish: persistedCache.lastEmitted ? { ...persistedCache.lastEmitted } : null
@@ -55,7 +56,8 @@ describe('ioniq-sessions bot', () => {
   const start = async (cache) => {
     persistedCache = cache
     bot = createIoniqSessions('ioniq-sessions', {})
-    await bot.start({ mqtt, persistedCache })
+    enabled = true
+    await bot.start({ mqtt, persistedCache, isEnabled: () => enabled })
   }
 
   // Feed a frame at receipt (fake) time BASE+offset, payload ts = same.
@@ -610,6 +612,23 @@ describe('ioniq-sessions bot', () => {
         expect(charges[0].end_ts).toBe(BASE + END - 5000)
         expect(charges[0].ac_energy_kwh).toBeCloseTo(11.75, 5)
         jest.advanceTimersByTime(2 * WAIT)
+        expect(published(CHARGE)).toHaveLength(1)
+      })
+
+      it('keeps the waiting charge while the bot is disabled, and sends it after it is enabled again', () => {
+        parkAndSleep()
+        leave(END - 5000)
+        enabled = false // a disabled bot gets no messages, and its publishes are dropped
+        jest.advanceTimersByTime(3 * WAIT)
+        expect(published(CHARGE)).toHaveLength(0)
+        expect(persistedCache.pendingCharge).not.toBeNull()
+
+        enabled = true
+        jest.advanceTimersByTime(60000)
+        expect(published(CHARGE)).toHaveLength(1)
+        expect(published(CHARGE)[0].energy_in_kwh).toBeCloseTo(10.6, 5)
+        expect(persistedCache.pendingCharge).toBeNull()
+        jest.advanceTimersByTime(3 * WAIT)
         expect(published(CHARGE)).toHaveLength(1)
       })
 

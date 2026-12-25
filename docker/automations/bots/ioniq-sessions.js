@@ -35,6 +35,8 @@ const SCHEMA_VERSION = 2
 // Hard cap on the persisted charger-meter edge record so it can never grow
 // unbounded (edges are also pruned per rest close / trip start).
 const MAX_METER_EDGES = 64
+// How often a waiting charge looks again whether the disabled bot is enabled
+const DISABLED_RETRY_MS = 60 * 1000
 
 function isFiniteNum (v) {
   return typeof v === 'number' && Number.isFinite(v)
@@ -151,7 +153,7 @@ module.exports = function createIoniqSessions (name, userConfig = {}) {
       }
     },
 
-    start: async ({ mqtt, persistedCache }) => {
+    start: async ({ mqtt, persistedCache, isEnabled }) => {
       // Merged latest-view across frames: gear+speed come from vmcu; ignition,
       // soc, hv_kw, counters, aux_12v come from bms/2101; odometer/connector/
       // ambient refresh their own fields. Rebuilt from incoming samples after a
@@ -608,7 +610,17 @@ module.exports = function createIoniqSessions (name, userConfig = {}) {
         pendingChargeTimer = null
         const pending = persistedCache.pendingCharge
         if (!pending) return
-        pendingChargeTimer = setTimeout(() => settlePendingCharge(unconfirmedOffEdge(pending)), Math.max(0, pending.deadline - Date.now()))
+        pendingChargeTimer = setTimeout(settleAtDeadline, Math.max(0, pending.deadline - Date.now()))
+      }
+
+      // The publish of a disabled bot is dropped, so the charge waits until the
+      // bot is enabled again.
+      const settleAtDeadline = () => {
+        if (isEnabled && !isEnabled()) {
+          pendingChargeTimer = setTimeout(settleAtDeadline, DISABLED_RETRY_MS)
+          return
+        }
+        settlePendingCharge(unconfirmedOffEdge(persistedCache.pendingCharge))
       }
 
       // The first low reading of a meter that then went silent. A last reading that shows load is not an end, so it is never used.

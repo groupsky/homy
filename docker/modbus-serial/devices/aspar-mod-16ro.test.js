@@ -618,6 +618,27 @@ describe('restore after a board restart', () => {
     expect((await poll(board, config, state, 60 * 1000)).map((r) => r.outputs)).toEqual([1 << 9])
   })
 
+  it.each([10, 100])('a board that does not count some requests does not look restarted when the reader starts at a low counter (%s)', async (counter) => {
+    const board = fakeBoard({counter, outputs: (1 << 9) | (1 << 14)})
+    const config = restoreConfig()
+    const state = {}
+    const holding = board.client.readHoldingRegisters.getMockImplementation()
+    board.client.readHoldingRegisters.mockImplementation(async (addr, len) => {
+      const result = await holding(addr, len)
+      board.counter -= 1
+      return result
+    })
+    const reports = await poll(board, config, state, 8 * MIN, 500)
+    expect(logs.filter((l) => l.includes('restarted'))).toEqual([])
+    expect(outputWrites(board)).toEqual([])
+    expect(reports.map((r) => r.outputs)).toEqual([(1 << 9) | (1 << 14), (1 << 9) | (1 << 14)])
+    // a real restart is still noticed, once, and restored
+    board.restart()
+    await poll(board, config, state, 60 * 1000)
+    expect(logs.filter((l) => l.includes('restarted'))).toHaveLength(1)
+    expect(board.outputs).toBe((1 << 9) | (1 << 14))
+  })
+
   it('a restart right after the last restore write is noticed, also when the reads after it bring the counter back (#2070)', async () => {
     const board = fakeBoard({outputs: 1 << 9})
     const config = restoreConfig()
