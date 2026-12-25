@@ -602,6 +602,291 @@
         "type": "influxdb",
         "uid": "P3C6603E967DC8568"
       },
+      "description": "Per local month, from ev_month. €/kWh: money paid for charges with a known price ÷ kWh into the battery; home and away split it. €/100 km: only the trips with a price. kWh/100 km: all trips. A month without a value has no bar. Each unit has its own axis. The label filter does not apply here.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "fillOpacity": 80,
+            "lineWidth": 1,
+            "gradientMode": "none",
+            "axisPlacement": "auto",
+            "axisLabel": "",
+            "hideFrom": {
+              "legend": false,
+              "tooltip": false,
+              "viz": false
+            }
+          },
+          "mappings": [],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "text",
+                "value": null
+              }
+            ]
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "eur_per_kwh"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "€/kWh"
+              },
+              {
+                "id": "unit",
+                "value": "currencyEUR"
+              },
+              {
+                "id": "decimals",
+                "value": 3
+              },
+              {
+                "id": "min",
+                "value": 0
+              },
+              {
+                "id": "custom.axisPlacement",
+                "value": "left"
+              },
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "blue"
+                }
+              },
+              {
+                "id": "custom.axisLabel",
+                "value": "€/kWh"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "eur_per_kwh_home"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "€/kWh home"
+              },
+              {
+                "id": "unit",
+                "value": "currencyEUR"
+              },
+              {
+                "id": "decimals",
+                "value": 3
+              },
+              {
+                "id": "min",
+                "value": 0
+              },
+              {
+                "id": "custom.axisPlacement",
+                "value": "left"
+              },
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "light-blue"
+                }
+              },
+              {
+                "id": "custom.axisLabel",
+                "value": "€/kWh"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "eur_per_kwh_away"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "€/kWh away"
+              },
+              {
+                "id": "unit",
+                "value": "currencyEUR"
+              },
+              {
+                "id": "decimals",
+                "value": 3
+              },
+              {
+                "id": "min",
+                "value": 0
+              },
+              {
+                "id": "custom.axisPlacement",
+                "value": "left"
+              },
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "purple"
+                }
+              },
+              {
+                "id": "custom.axisLabel",
+                "value": "€/kWh"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "eur_per_100km"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "€/100 km"
+              },
+              {
+                "id": "unit",
+                "value": "suffix: €"
+              },
+              {
+                "id": "decimals",
+                "value": 2
+              },
+              {
+                "id": "min",
+                "value": 0
+              },
+              {
+                "id": "custom.axisPlacement",
+                "value": "right"
+              },
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "orange"
+                }
+              },
+              {
+                "id": "custom.axisLabel",
+                "value": "€/100 km"
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "kwh_per_100km"
+            },
+            "properties": [
+              {
+                "id": "displayName",
+                "value": "kWh/100 km"
+              },
+              {
+                "id": "unit",
+                "value": "suffix: kWh"
+              },
+              {
+                "id": "decimals",
+                "value": 1
+              },
+              {
+                "id": "min",
+                "value": 0
+              },
+              {
+                "id": "custom.axisPlacement",
+                "value": "right"
+              },
+              {
+                "id": "color",
+                "value": {
+                  "mode": "fixed",
+                  "fixedColor": "green"
+                }
+              },
+              {
+                "id": "custom.axisLabel",
+                "value": "kWh/100 km"
+              }
+            ]
+          }
+        ]
+      },
+      "gridPos": {
+        "h": 9,
+        "w": 24,
+        "x": 0,
+        "y": 13
+      },
+      "id": 9,
+      "options": {
+        "orientation": "vertical",
+        "stacking": "none",
+        "showValue": "auto",
+        "groupWidth": 0.7,
+        "barWidth": 0.9,
+        "xField": "month",
+        "xTickLabelRotation": 0,
+        "xTickLabelSpacing": 0,
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true,
+          "calcs": []
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "pluginVersion": "9.5.21",
+      "targets": [
+        {
+          "datasource": {
+            "type": "influxdb",
+            "uid": "P3C6603E967DC8568"
+          },
+          "query": "SELECT \"month\", \"eur_per_kwh\", \"eur_per_kwh_home\", \"eur_per_kwh_away\", \"eur_per_100km\", \"kwh_per_100km\" FROM \"ev_month\" WHERE $timeFilter",
+          "rawQuery": true,
+          "refId": "A",
+          "resultFormat": "table"
+        }
+      ],
+      "transformations": [
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {
+              "Time": true
+            }
+          }
+        }
+      ],
+      "title": "Cost and consumption per month",
+      "type": "barchart"
+    },
+    {
+      "datasource": {
+        "type": "influxdb",
+        "uid": "P3C6603E967DC8568"
+      },
       "description": "One row per journey, newest first. A journey ends at a stop of more than 30 min without a charge, or at home with a charge. Places are the ids of ev-journal; empty when the place is not known. Use the filter in a column header to pick a place. Click the start time to show the journey on the map below. Times are minutes: driving, waiting and charging on the way. Charged: kWh into the battery on the way. Cost: the price of the kWh used, when known.",
       "fieldConfig": {
         "defaults": {
@@ -967,7 +1252,7 @@
         "h": 14,
         "w": 24,
         "x": 0,
-        "y": 13
+        "y": 22
       },
       "id": 7,
       "options": {
@@ -1034,7 +1319,7 @@
         "h": 14,
         "w": 24,
         "x": 0,
-        "y": 27
+        "y": 36
       },
       "id": 8,
       "options": {

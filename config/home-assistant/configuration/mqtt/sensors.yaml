@@ -301,15 +301,16 @@
   json_attributes_template: "{{ {'month': value_json.month, 'totals': value_json.totals, 'charges': value_json.charges} | tojson }}"
 
 # The Ioniq journeys (#1874), from ev-journal, retained: the number of
-# journeys this month; the attributes hold the month totals and the last 10
-# journeys. `updated`, `home_charge` and `advice` are left out: they change
+# journeys this month; the attributes hold the month totals, the last 10
+# journeys and `overview`, the cost per kWh and per 100 km for all time and
+# the last 30 days (#1901; none when it is missing). `updated`, `home_charge` and `advice` are left out: they change
 # between journeys, and each change of an attribute is a new state in the
 # recorder.
 - name: ioniq_journeys
   state_topic: "homy/ioniq/journeys"
   value_template: "{{ value_json.month.journeys | default(0) }}"
   json_attributes_topic: "homy/ioniq/journeys"
-  json_attributes_template: "{{ {'month': value_json.month, 'journeys': value_json.journeys} | tojson }}"
+  json_attributes_template: "{{ {'month': value_json.month, 'journeys': value_json.journeys, 'overview': value_json.overview | default(none)} | tojson }}"
 
 # The kitchen oven (#1907), from the hcpy bridge, with Bulgarian state text.
 # Only the bridge's LWT topics decide availability (see selects.yaml). The
