@@ -383,12 +383,87 @@ describe('StateManager', () => {
       expect(botState).toEqual(defaultState)
     })
 
-    it('should handle invalid JSON gracefully', async () => {
-      const statePath = path.join(TEST_STATE_DIR, 'invalid-bot.json')
-      await fs.mkdir(TEST_STATE_DIR, { recursive: true })
-      await fs.writeFile(statePath, 'invalid json{', 'utf8')
+    describe.each([
+      ['empty', ''],
+      ['cut-off', '{"default":{"count":0},"state":{"cou'],
+      ['overwritten', '{"default":{"count":0},"state":{"count":1},"version":1}":1}']
+    ])('%s state file', (kind, content) => {
+      let statePath
+      let errorSpy
 
-      await expect(stateManager._loadFromDisk('invalid-bot')).rejects.toThrow()
+      beforeEach(async () => {
+        errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {})
+        statePath = path.join(TEST_STATE_DIR, 'broken-bot.json')
+        await fs.mkdir(TEST_STATE_DIR, { recursive: true })
+        await fs.writeFile(statePath, content, 'utf8')
+      })
+
+      it('gives the default state, logs an error and keeps the file as .corrupt', async () => {
+        const botState = await stateManager.createBotState('broken-bot', { count: 0 })
+
+        expect(botState).toEqual({ count: 0 })
+        expect(errorSpy).toHaveBeenCalledTimes(1)
+        expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('broken-bot'), expect.any(SyntaxError))
+        expect(await fs.readFile(`${statePath}.corrupt`, 'utf8')).toBe(content)
+        await expect(fs.access(statePath)).rejects.toMatchObject({ code: 'ENOENT' })
+      })
+
+      it('saves and loads new state again', async () => {
+        const botState = await stateManager.createBotState('broken-bot', { count: 0 })
+        botState.count = 7
+        await stateManager.cleanup()
+
+        expect(await stateManager.createBotState('broken-bot', { count: 0 })).toEqual({ count: 7 })
+      })
+
+      it('gives the default state also when the file cannot be renamed', async () => {
+        jest.spyOn(fs, 'rename').mockRejectedValueOnce(new Error('Read-only file system'))
+
+        expect(await stateManager.createBotState('broken-bot', { count: 0 })).toEqual({ count: 0 })
+        expect(errorSpy).toHaveBeenCalledTimes(2)
+      })
+    })
+
+    describe('broken state file with a state for that case', () => {
+      const fallback = { brokenState: { enabled: false } }
+      const load = (manager) => manager.createBotState('switch__control', { enabled: true }, 1, null, fallback)
+      let statePath
+      let errorSpy
+
+      beforeEach(async () => {
+        errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {})
+        statePath = path.join(TEST_STATE_DIR, 'switch__control.json')
+        await fs.mkdir(TEST_STATE_DIR, { recursive: true })
+        await fs.writeFile(statePath, '{"sta', 'utf8')
+      })
+
+      it('gives that state and has it on disk for the next start', async () => {
+        expect(await load(stateManager)).toEqual({ enabled: false })
+        expect(await fs.readFile(`${statePath}.corrupt`, 'utf8')).toBe('{"sta')
+        expect(await load(new StateManager({ stateDir: TEST_STATE_DIR }))).toEqual({ enabled: false })
+      })
+
+      it('keeps the broken file when that state cannot be saved', async () => {
+        jest.spyOn(fs, 'writeFile').mockRejectedValueOnce(new Error('Disk full'))
+
+        expect(await load(stateManager)).toEqual({ enabled: false })
+        expect(await fs.readFile(statePath, 'utf8')).toBe('{"sta')
+        expect(errorSpy).toHaveBeenCalledWith('[StateManager] Failed to save state for bot switch__control:', expect.any(Error))
+        expect(await load(new StateManager({ stateDir: TEST_STATE_DIR }))).toEqual({ enabled: false })
+      })
+
+      it('saves that state also when the broken file cannot be copied', async () => {
+        jest.spyOn(fs, 'copyFile').mockRejectedValueOnce(new Error('No permission'))
+
+        expect(await load(stateManager)).toEqual({ enabled: false })
+        expect(await load(new StateManager({ stateDir: TEST_STATE_DIR }))).toEqual({ enabled: false })
+      })
+    })
+
+    it('should still fail on a read error that is not a parse error', async () => {
+      jest.spyOn(fs, 'readFile').mockRejectedValueOnce(Object.assign(new Error('denied'), { code: 'EACCES' }))
+
+      await expect(stateManager.createBotState('denied-bot', { count: 0 })).rejects.toThrow('denied')
     })
 
     it('should log errors during debounced saves', async () => {
@@ -398,7 +473,8 @@ describe('StateManager', () => {
       const botState = await stateManager.createBotState('error-save-bot', { test: false })
       botState.test = true
 
-      await new Promise(resolve => setTimeout(resolve, 150))
+      const end = Date.now() + 4000
+      while (!consoleSpy.mock.calls.length && Date.now() < end) await new Promise(resolve => setTimeout(resolve, 5))
 
       expect(consoleSpy).toHaveBeenCalledWith(
         '[StateManager] Failed to save state for bot error-save-bot:',
@@ -408,6 +484,173 @@ describe('StateManager', () => {
       consoleSpy.mockRestore()
       writeFileSpy.mockRestore()
     })
+  })
+
+  describe('overlapping saves', () => {
+    const LONG = 'a long text that a shorter state does not cover'
+    let statePath
+    let botState
+    let releaseFirst
+    let firstStarted
+    let written
+
+    const readSaved = async () => JSON.parse(await fs.readFile(statePath, 'utf8')).state
+    const debounce = () => new Promise(resolve => setTimeout(resolve, 30))
+    // A loaded machine can be slow, so wait for the result and not for a time.
+    const waitForSaved = async (file, text) => {
+      const end = Date.now() + 4000
+      let saved
+      do {
+        await new Promise(resolve => setTimeout(resolve, 5))
+        saved = await fs.readFile(file, 'utf8').then(data => JSON.parse(data).state, () => undefined)
+      } while (saved?.text !== text && Date.now() < end)
+      expect(saved).toEqual({ text })
+    }
+
+    // The first write opens and truncates the file, then stops until
+    // releaseFirst() is called, like a slow disk. The other writes are normal.
+    beforeEach(async () => {
+      stateManager = new StateManager({ stateDir: TEST_STATE_DIR, debounceMs: 5 })
+      statePath = path.join(TEST_STATE_DIR, 'slow-bot.json')
+      botState = await stateManager.createBotState('slow-bot', { text: null })
+      written = []
+
+      const writeFile = fs.writeFile
+      const released = new Promise(resolve => { releaseFirst = resolve })
+      firstStarted = new Promise(resolve => {
+        jest.spyOn(fs, 'writeFile').mockImplementation(async (file, data, ...rest) => {
+          written.push(JSON.parse(data).state.text)
+          if (written.length > 1) return writeFile(file, data, ...rest)
+          const handle = await fs.open(file, 'w')
+          try {
+            resolve()
+            await released
+            await handle.writeFile(data, 'utf8')
+          } finally {
+            await handle.close()
+          }
+        })
+      })
+
+      botState.text = LONG
+      await firstStarted
+    })
+
+    afterEach(() => releaseFirst())
+
+    it('leaves a valid file with the newest state, and skips the states between', async () => {
+      const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {})
+      for (const text of ['b', 'c', 'd']) {
+        botState.text = text
+        await debounce()
+      }
+      expect(written).toEqual([LONG])
+
+      releaseFirst()
+      await stateManager.flushAll()
+
+      expect(await readSaved()).toEqual({ text: 'd' })
+      expect(written).toEqual([LONG, 'd'])
+      expect(errorSpy).not.toHaveBeenCalled()
+    })
+
+    it('does not hold up the saves of another bot', async () => {
+      const other = await stateManager.createBotState('other-bot', { text: null })
+      other.text = 'x'
+
+      await waitForSaved(path.join(TEST_STATE_DIR, 'other-bot.json'), 'x')
+    })
+
+    it.each([
+      ['with a change still in the debounce time', async () => {}],
+      ['with a change that waits for the running save', debounce]
+    ])('cleanup() ends with the newest state on disk, %s', async (when, wait) => {
+      botState.text = 'newest'
+      await wait()
+
+      let done = false
+      const cleanup = stateManager.cleanup().then(() => { done = true })
+      await debounce()
+      expect(done).toBe(false)
+
+      releaseFirst()
+      await cleanup
+
+      expect(await readSaved()).toEqual({ text: 'newest' })
+    })
+
+    it('cleanup() after a finished slow save still writes a change in the debounce time', async () => {
+      stateManager.debounceMs = 10000
+      botState.text = 'newest'
+      releaseFirst()
+      await waitForSaved(statePath, LONG)
+
+      await stateManager.cleanup()
+
+      expect(await readSaved()).toEqual({ text: 'newest' })
+    })
+
+    it('a failed save does not stop the save that waits for it', async () => {
+      const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {})
+      jest.spyOn(fs, 'rename').mockRejectedValueOnce(new Error('Disk full'))
+      botState.text = 'newest'
+      await debounce()
+
+      releaseFirst()
+
+      await waitForSaved(statePath, 'newest')
+      await stateManager.cleanup()
+      expect(errorSpy).toHaveBeenCalledTimes(1)
+      expect(written).toEqual([LONG, 'newest'])
+    })
+
+    it('cleanup() also writes a change that comes while it waits', async () => {
+      botState.text = 'before'
+      const cleanup = stateManager.cleanup()
+      stateManager.debounceMs = 10000
+      botState.text = 'during'
+
+      releaseFirst()
+      await cleanup
+
+      expect(await readSaved()).toEqual({ text: 'during' })
+    })
+
+    it('cleanup() waits for the slow save of one bot when the save of another fails', async () => {
+      const errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {})
+      const rename = fs.rename
+      jest.spyOn(fs, 'rename').mockImplementation(async (from, to) => {
+        if (to.endsWith('failing-bot.json')) throw new Error('Disk full')
+        return rename(from, to)
+      })
+      const failing = await stateManager.createBotState('failing-bot', { text: null })
+      failing.text = 'x'
+      botState.text = 'newest'
+
+      const cleanup = stateManager.cleanup()
+      await debounce()
+      releaseFirst()
+      await cleanup
+
+      expect(await readSaved()).toEqual({ text: 'newest' })
+      expect(errorSpy).toHaveBeenCalledWith(expect.stringContaining('during cleanup'), expect.any(Error))
+    })
+  })
+
+  it('cleanup() tries again to write a state whose last save failed', async () => {
+    jest.spyOn(console, 'error').mockImplementation(() => {})
+    stateManager = new StateManager({ stateDir: TEST_STATE_DIR, debounceMs: 5 })
+    const botState = await stateManager.createBotState('retry-bot', { count: 0 })
+    jest.spyOn(fs, 'rename').mockRejectedValueOnce(new Error('Disk full'))
+    botState.count = 1
+    const end = Date.now() + 4000
+    while (!console.error.mock.calls.length && Date.now() < end) await new Promise(resolve => setTimeout(resolve, 5))
+    expect(console.error).toHaveBeenCalledTimes(1)
+
+    await stateManager.cleanup()
+
+    const saved = JSON.parse(await fs.readFile(path.join(TEST_STATE_DIR, 'retry-bot.json'), 'utf8'))
+    expect(saved.state).toEqual({ count: 1 })
   })
 
   describe('disabled state manager', () => {
