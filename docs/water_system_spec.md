@@ -447,7 +447,7 @@ water_system:
 **High Priority:**
 1. ~~Distribution manifold locations~~ ✅ *Resolved: service room near boiler*
 2. ~~Reverse valve specifications~~ ✅ *Resolved: PPR Ball Valves* - location still unknown
-3. Thermostatic mixing valve: **not installed**, hot water can burn. Its place is between the hot outlet of the tank and `distribution1`. It is not the circulation pump of point 4. No model is chosen yet → [Issue #1473](https://github.com/groupsky/homy/issues/1473)
+3. Thermostatic mixing valve: **not installed**, hot water can burn. Its place is between the hot outlet of the tank and `distribution1`. It is not the circulation pump of point 4. No model is chosen yet (background: [Issue #1473](https://github.com/groupsky/homy/issues/1473))
 
 **Medium Priority:**
 4. Hot water circulation pump specifications → [Issue #1003](https://github.com/groupsky/homy/issues/1003)
