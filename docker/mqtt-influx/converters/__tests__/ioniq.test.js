@@ -73,6 +73,17 @@ describe('ioniq converter', () => {
         expect(ioniq(frame)).toHaveLength(1)
     })
 
+    it.each([[true, 'T'], [false, 'F']])('writes the online state %s without the ts of the message (#1429)', (online, field) => {
+        const before = Date.now()
+        const points = ioniq({ _type: 'ioniq', group: 'status', online, ts: 1720000000005 })
+        expect(points).toHaveLength(1)
+        // The arrival time (ns) in place of the message's ts
+        const [series, fields, time] = points[0].toLineProtocol().split(' ')
+        expect(series).toBe('ioniq,group=status')
+        expect(fields).toBe(`online=${field}`)
+        expect(Number(time.slice(0, 13))).toBeGreaterThanOrEqual(before)
+    })
+
     it('drops a bms/2101 frame with cell_min_v and cell_max_v both 0 (garbage no-data frame)', () => {
         const frame = {
             _type: 'ioniq', group: 'bms/2101', state: 'parked', ts: 1720000000006,
