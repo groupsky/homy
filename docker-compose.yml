@@ -861,6 +861,7 @@ services:
         {"clientId": "mqtt-influx-tetriary", "topic": "/modbus/tetriary/+/+", "tags": {"bus": "tetriary"}},
         {"clientId": "mqtt-influx-dry-switches", "topic": "/modbus/dry-switches/+/reading", "tags": {"bus": "dry-switches"}},
         {"clientId": "mqtt-influx-ioniq", "topic": "ioniq/parsed/#"},
+        {"clientId": "mqtt-influx-ioniq-status", "topic": "ioniq/status", "skipRetained": true},
         {"clientId": "mqtt-influx-ioniq-sessions", "topic": "ioniq/derived/#"},
         {"clientId": "mqtt-influx-zigbee", "topic": "z2m/house1/+,z2m/house1/+/availability", "converter": "zigbee", "tags": {"mesh": "house1"}},
         {"clientId": "mqtt-influx-oven", "topic": "homeconnect/+/state/+,homeconnect/+/event/+,homeconnect/+/LWT", "converter": "homeconnect"},

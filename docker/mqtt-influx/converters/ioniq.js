@@ -93,6 +93,9 @@ function isGarbageBmsFrame(data) {
  * only for the text whose `firing_at` is the newest one, so an older text
  * never fires again (#1914).
  * Timestamp: data.ts (epoch ms) passed straight to the ms-precision write API.
+ * Group `status` (#1429) gets no timestamp, so the point has the time the
+ * message arrives: the broker sends `online: false` itself when the connection
+ * is lost, but the logger wrote that text, with its ts, when it connected.
  */
 module.exports = function ioniq(data) {
     if (isGarbageBmsFrame(data)) {
@@ -115,7 +118,7 @@ module.exports = function ioniq(data) {
     if (isAppAlert && Number.isFinite(data.firing) && Number.isFinite(data.ts)) {
         point.floatField('firing_at', data.firing > 0 ? data.ts : 0)
     }
-    if (data.ts !== undefined && data.ts !== null) {
+    if (data.group !== 'status' && data.ts !== undefined && data.ts !== null) {
         point.timestamp(data.ts)
     }
 

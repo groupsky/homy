@@ -21,7 +21,7 @@
       }
     ]
   },
-  "description": "Hyundai Ioniq Electric — pipeline health: per-group ingest rate, per-group last-seen liveness, diagnostic-trouble-code history and code lists, and an approximate storage-growth proxy.",
+  "description": "Hyundai Ioniq Electric — pipeline health: per-group ingest rate, per-group last-seen liveness, the logger's online state and network use, diagnostic-trouble-code history and code lists, and an approximate storage-growth proxy.",
   "editable": true,
   "fiscalYearStartMonth": 0,
   "graphTooltip": 0,
@@ -184,6 +184,16 @@
           "query": "SELECT count(\"value\") AS \"dtc\" FROM \"ioniq\" WHERE \"group\"='derived/dtc_count' AND $timeFilter GROUP BY time(1m) fill(0)",
           "rawQuery": true,
           "refId": "F"
+        },
+        {
+          "alias": "net",
+          "datasource": {
+            "type": "influxdb",
+            "uid": "P3C6603E967DC8568"
+          },
+          "query": "SELECT count(\"total_bytes\") AS \"net\" FROM \"ioniq\" WHERE \"group\"='net' AND $timeFilter GROUP BY time(1m) fill(0)",
+          "rawQuery": true,
+          "refId": "G"
         }
       ],
       "title": "Samples/min per group",
@@ -560,6 +570,325 @@
         "type": "influxdb",
         "uid": "P3C6603E967DC8568"
       },
+      "description": "Age of the newest sample in net (timestamp of its last() value). Reduces the Time field with unit dateTimeFromNow over a fixed 30-day lookback — last() reports AGE while count() reports only presence, and neither survives an empty window, so $timeFilter is avoided. Hours/days old while the car sleeps is normal; a group far staler than its siblings is the real signal of a stuck feed.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "thresholds"
+          },
+          "mappings": [],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "text",
+                "value": null
+              }
+            ]
+          },
+          "unit": "dateTimeFromNow"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 4,
+        "x": 0,
+        "y": 13
+      },
+      "id": 14,
+      "options": {
+        "colorMode": "none",
+        "graphMode": "none",
+        "justifyMode": "center",
+        "orientation": "horizontal",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "/^[Tt]ime$/",
+          "values": false
+        },
+        "textMode": "auto"
+      },
+      "pluginVersion": "9.5.2",
+      "targets": [
+        {
+          "datasource": {
+            "type": "influxdb",
+            "uid": "P3C6603E967DC8568"
+          },
+          "query": "SELECT last(\"total_bytes\") FROM \"ioniq\" WHERE \"group\"='net' AND time > now() - 30d",
+          "rawQuery": true,
+          "refId": "A"
+        }
+      ],
+      "title": "Net last-seen",
+      "type": "stat"
+    },
+    {
+      "datasource": {
+        "type": "influxdb",
+        "uid": "P3C6603E967DC8568"
+      },
+      "description": "The last network the logger reported (net transport): cellular, wifi or ethernet. The field is missing while there is no network, so this is the last known one; \"Net last-seen\" shows how old the group is. Fixed 30-day lookback, because the logger is silent while the car sleeps.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "thresholds"
+          },
+          "mappings": [],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "text",
+                "value": null
+              }
+            ]
+          },
+          "unit": "string"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 4,
+        "x": 4,
+        "y": 13
+      },
+      "id": 15,
+      "options": {
+        "colorMode": "none",
+        "graphMode": "none",
+        "justifyMode": "center",
+        "orientation": "horizontal",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "/^transport$/",
+          "values": false
+        },
+        "textMode": "auto"
+      },
+      "pluginVersion": "9.5.2",
+      "targets": [
+        {
+          "resultFormat": "table",
+          "datasource": {
+            "type": "influxdb",
+            "uid": "P3C6603E967DC8568"
+          },
+          "query": "SELECT last(\"transport\") AS \"transport\" FROM \"ioniq\" WHERE \"group\"='net' AND time > now() - 30d",
+          "rawQuery": true,
+          "refId": "A"
+        }
+      ],
+      "title": "Network now",
+      "type": "stat"
+    },
+    {
+      "datasource": {
+        "type": "influxdb",
+        "uid": "P3C6603E967DC8568"
+      },
+      "description": "Whether the logger in the car was connected to the broker (group status, field online). One point is stored for each change, so the query also reads the 30 days before the window to know the state at its start. The time is when the message arrived. Offline is normal while the car is parked: the logger has power only while the car is on.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "thresholds"
+          },
+          "custom": {
+            "fillOpacity": 70,
+            "lineWidth": 0,
+            "spanNulls": false
+          },
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "false": {
+                  "color": "text",
+                  "index": 1,
+                  "text": "Offline"
+                },
+                "true": {
+                  "color": "green",
+                  "index": 0,
+                  "text": "Online"
+                }
+              }
+            }
+          ],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "text",
+                "value": null
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 4,
+        "w": 16,
+        "x": 8,
+        "y": 13
+      },
+      "id": 16,
+      "options": {
+        "alignValue": "left",
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": false
+        },
+        "mergeValues": true,
+        "rowHeight": 0.8,
+        "showValue": "auto",
+        "tooltip": {
+          "mode": "single",
+          "sort": "none"
+        }
+      },
+      "pluginVersion": "9.5.2",
+      "targets": [
+        {
+          "alias": "Logger",
+          "datasource": {
+            "type": "influxdb",
+            "uid": "P3C6603E967DC8568"
+          },
+          "query": "SELECT \"online\" FROM \"ioniq\" WHERE \"group\"='status' AND time >= ${__from}ms - 30d AND time <= ${__to}ms",
+          "rawQuery": true,
+          "refId": "A"
+        }
+      ],
+      "title": "Logger online",
+      "type": "state-timeline"
+    },
+    {
+      "datasource": {
+        "type": "influxdb",
+        "uid": "P3C6603E967DC8568"
+      },
+      "description": "Bytes the logger sent and received since its service started (group net). Do not add the lines: mobile + wifi is not the total, because they come from two different counters. All counters start again from 0 when the service restarts. Mobile and wifi are missing on phones that do not count them.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "axisCenteredZero": false,
+            "axisColorMode": "text",
+            "axisLabel": "",
+            "axisPlacement": "auto",
+            "barAlignment": 0,
+            "drawStyle": "line",
+            "fillOpacity": 10,
+            "gradientMode": "none",
+            "hideFrom": {
+              "legend": false,
+              "tooltip": false,
+              "viz": false
+            },
+            "lineInterpolation": "linear",
+            "lineWidth": 1,
+            "pointSize": 5,
+            "scaleDistribution": {
+              "type": "linear"
+            },
+            "showPoints": "never",
+            "spanNulls": 3600000,
+            "stacking": {
+              "group": "A",
+              "mode": "none"
+            },
+            "thresholdsStyle": {
+              "mode": "off"
+            }
+          },
+          "mappings": [],
+          "min": 0,
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              }
+            ]
+          },
+          "unit": "bytes"
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 24,
+        "x": 0,
+        "y": 17
+      },
+      "id": 17,
+      "options": {
+        "legend": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "pluginVersion": "9.5.2",
+      "targets": [
+        {
+          "alias": "total",
+          "datasource": {
+            "type": "influxdb",
+            "uid": "P3C6603E967DC8568"
+          },
+          "query": "SELECT last(\"total_bytes\") FROM \"ioniq\" WHERE \"group\"='net' AND $timeFilter GROUP BY time($__interval) fill(none)",
+          "rawQuery": true,
+          "refId": "A"
+        },
+        {
+          "alias": "mobile",
+          "datasource": {
+            "type": "influxdb",
+            "uid": "P3C6603E967DC8568"
+          },
+          "query": "SELECT last(\"mobile_bytes\") FROM \"ioniq\" WHERE \"group\"='net' AND $timeFilter GROUP BY time($__interval) fill(none)",
+          "rawQuery": true,
+          "refId": "B"
+        },
+        {
+          "alias": "wifi",
+          "datasource": {
+            "type": "influxdb",
+            "uid": "P3C6603E967DC8568"
+          },
+          "query": "SELECT last(\"wifi_bytes\") FROM \"ioniq\" WHERE \"group\"='net' AND $timeFilter GROUP BY time($__interval) fill(none)",
+          "rawQuery": true,
+          "refId": "C"
+        }
+      ],
+      "title": "Logger network use",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {
+        "type": "influxdb",
+        "uid": "P3C6603E967DC8568"
+      },
       "description": "Active diagnostic-trouble-code count over time (derived/dtc_count). Dense; 0 = healthy (a flat green line at 0 is the normal state). Any step above 0 also raises the Ioniq DTC alert; the stored/pending code tables below show which codes.",
       "fieldConfig": {
         "defaults": {
@@ -620,7 +949,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 13
+        "y": 25
       },
       "id": 8,
       "options": {
@@ -712,7 +1041,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 13
+        "y": 25
       },
       "id": 9,
       "options": {
@@ -797,7 +1126,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 21
+        "y": 33
       },
       "id": 10,
       "options": {
@@ -872,7 +1201,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 21
+        "y": 33
       },
       "id": 11,
       "options": {
@@ -954,7 +1283,7 @@
         "h": 8,
         "w": 12,
         "x": 0,
-        "y": 29
+        "y": 41
       },
       "id": 13,
       "options": {
@@ -1056,7 +1385,7 @@
         "h": 8,
         "w": 12,
         "x": 12,
-        "y": 29
+        "y": 41
       },
       "id": 12,
       "options": {

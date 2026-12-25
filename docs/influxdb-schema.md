@@ -87,6 +87,7 @@ All bridges below run in the one `mqtt-influx` container. Each name is a bridge'
 - **mqtt-influx-tetriary**: `/modbus/tetriary/+/+` → InfluxDB (bridges tetriary bus MQTT to InfluxDB)
 - **mqtt-influx-dry-switches**: `/modbus/dry-switches/+/reading` → InfluxDB (`dry_switch_input` / `dry_switch_relay` / `power_dip` measurements; decomposes packed input/output words into per-bit boolean fields for diagnostics)
 - **mqtt-influx-ioniq**: `ioniq/parsed/#` → InfluxDB (`ioniq` measurement; decoded Hyundai Ioniq OBD telemetry, tags `group`/`state`)
+- **mqtt-influx-ioniq-status**: `ioniq/status` → InfluxDB (`ioniq` measurement, `group=status`; the online state of the car's logger, retained copies skipped)
 - **mqtt-influx-ioniq-sessions**: `ioniq/derived/#` → InfluxDB (`ioniq_sessions` measurement; one record per closed trip/charge/park session from the `ioniq-sessions` bot, tag `kind`)
 - **mqtt-influx-oven**: `homeconnect/+/state/+`, `homeconnect/+/event/+`, `homeconnect/+/LWT` → InfluxDB (`oven` measurement; the kitchen oven via the Home Connect bridge, tag `device`)
 - **energy-report**: `ioniq_charges`, one point per Ioniq charge with home/away and the home cost (below)
@@ -318,7 +319,7 @@ because it is the sensor that fails — issue #1472)
 ### Vehicle Telemetry
 
 #### `ioniq` Measurement
-**Source**: `mqtt-influx-ioniq` → `ioniq/parsed/#` (converter `converters/ioniq.js`, `_type: "ioniq"`)
+**Source**: `mqtt-influx-ioniq` → `ioniq/parsed/#`, and `mqtt-influx-ioniq-status` → `ioniq/status` (converter `converters/ioniq.js`, `_type: "ioniq"`)
 **Tag Structure**:
 - `group`: decoded frame group (e.g. `bms/2101`, `tpms`), from `payload.group`
   - `derived/dtc_count` — a bot-produced `group` value (not from the logger): the `ioniq-dtc`
@@ -419,11 +420,22 @@ because it is the sensor that fails — issue #1472)
     `title`, `summary`, `severity`, `starts_at`, `value`, and `firing_at` (added by mqtt-influx:
     `ts` while firing, else 0; the rules fire only for the text with the newest one). Read by the thin rules in
     `config/grafana/provisioning/alerting/ioniq-app-alerts.yaml`.
+  - `status` — whether the logger in the car is connected to the broker (#1429): boolean field
+    `online`, one point for each change. `false` is the logger's last will: the broker sends it when
+    the connection is lost. `false` is normal while the car is parked, because the logger has power
+    only while the car is on. Dashboard: `Ioniq EV / Pipeline health`.
+  - `net` — the logger's network use: `transport` (text: `cellular`, `wifi` or `ethernet`; missing
+    without a network), `total_bytes`, `mobile_bytes`, `wifi_bytes` (the last two are missing on
+    phones that do not count them) and `since_ms` (the start of the logger service). All counters
+    start again from 0 with the service. **`mobile_bytes` + `wifi_bytes` is not `total_bytes`**: they
+    come from two different counters, so never add or stack them. Dashboard: `Ioniq EV / Pipeline health`.
 - `alert_summary`: only on `alerts/<uid>` points, a copy of the `summary` field without backslashes (#1914). The thin
   rules group by it so the Telegram text is the app's own text. Grafana can use tags as labels,
   but not string fields. One series per distinct text; the app sends few alerts.
 - `state`: vehicle state (`active` / `parked` / `charging` / …), from `payload.state` — low-cardinality, what dashboards filter/group by
-**Timestamp**: `payload.ts` (epoch ms), written at `ms` precision
+**Timestamp**: `payload.ts` (epoch ms), written at `ms` precision. Exception: `group=status` points have the
+time at which the message arrives. The logger writes the text of the `online: false` message when it
+connects, so its `ts` is the time of the connect, not of the loss.
 **Fields**: every payload key except `_type`, `group`, `state`, `ts`:
 - numbers → float (uniformly, even integers, to avoid InfluxDB int/float type conflicts)
 - booleans → boolean; strings → string
