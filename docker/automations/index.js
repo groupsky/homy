@@ -48,6 +48,16 @@ const { payloadPreview } = require('./lib/payload-preview')
 
 playground.gates.mqtt.setMaxListeners(1000)
 const mqttSubscriptions = {}
+const retainedState = new Map()
+
+function deliver(topic, subscription, payload) {
+  try {
+    subscription(payload)
+  } catch (err) {
+    console.error('Error in subscription handler for topic', topic, err)
+  }
+}
+
 playground.gates.mqtt.on('connect', () => {
     console.log('Connected to MQTT broker at', mqttUrl)
 })
@@ -66,7 +76,7 @@ playground.gates.mqtt.on('offline', () => {
 playground.gates.mqtt.on('error', (err) => {
     console.error('MQTT error', err)
 })
-playground.gates.mqtt.on('message', (msgTopic, payload) => {
+playground.gates.mqtt.on('message', (msgTopic, payload, packet) => {
   if (!mqttSubscriptions[msgTopic]) {
     console.warn('No handler for topic', msgTopic)
     return
@@ -88,12 +98,15 @@ playground.gates.mqtt.on('message', (msgTopic, payload) => {
     return
   }
 
-  for (const subscription of mqttSubscriptions[msgTopic]) {
-    try {
-      subscription(payloadJson)
-    } catch (err) {
-      console.error('Error in subscription handler for topic', msgTopic, err)
-    }
+  // Live updates normally arrive without retain. Only track topics where
+  // the broker has already sent retained state, so commands stay transient.
+  if (packet?.retain || retainedState.has(msgTopic)) {
+    retainedState.set(msgTopic, { payload: payloadJson })
+  }
+
+  // Copy the list: a bot that joins during this loop gets the replay, not both.
+  for (const subscription of [...mqttSubscriptions[msgTopic]]) {
+    deliver(msgTopic, subscription, payloadJson)
   }
 })
 
@@ -143,12 +156,39 @@ playground.bots.forEach(async bot => {
   if (!mqttSubscriptions[controlTopic]) {
     mqttSubscriptions[controlTopic] = []
   }
-  mqttSubscriptions[controlTopic].push((payload) => {
-    const enabled = payload.enabled
-    if (typeof enabled === 'boolean' && bot.enabled !== enabled) {
-      bot.enabled = enabled
-      controlState.enabled = enabled // Persist the change
-      console.log(`[${bot.config.type}] ${bot.name} ${enabled ? 'enabled' : 'disabled'}`)
+  // Keep the latest request while an asynchronous stop is in progress.
+  let requested = bot.enabled
+  let stopping = false
+  const subscriptions = []
+  let initialized = false
+  mqttSubscriptions[controlTopic].push(async payload => {
+    const enabled = payload?.enabled
+    if (typeof enabled !== 'boolean') return
+    requested = enabled
+    if (stopping) return
+    while (requested !== bot.enabled) {
+      const next = requested
+      if (!next && bot.hooks.onDisable) {
+        stopping = true
+        try {
+          await bot.hooks.onDisable(startParams)
+        } catch (err) {
+          console.error(`[${bot.name}] disable failed`, err)
+        } finally {
+          stopping = false
+        }
+      }
+      bot.enabled = controlState.enabled = next
+      if (bot.hooks.restartOnEnable && initialized) {
+        if (next) bot.hooks.start(startParams)
+        else {
+          for (const [topic, cb] of subscriptions) {
+            mqttSubscriptions[topic] = mqttSubscriptions[topic].filter(listener => listener !== cb)
+          }
+          subscriptions.length = 0
+        }
+      }
+      console.log(`[${bot.config.type}] ${bot.name} ${next ? 'enabled' : 'disabled'}`)
       publishBotStatus()
     }
   })
@@ -162,22 +202,21 @@ playground.bots.forEach(async bot => {
       // qos is set by the first bot that subscribes to the topic
       subscribe: async (topic, cb, { qos = 0 } = {}) => new Promise((resolve, reject) => {
         console.log(`[${bot.config.type}] subscribing to ${topic}`)
+        const wrappedCb = (payload) => {
+          if (bot.enabled && !stopping) cb(payload)
+        }
+        if (bot.hooks.restartOnEnable) subscriptions.push([topic, wrappedCb])
         if (mqttSubscriptions[topic]) {
-          // Wrap callback to check enabled state
-          const wrappedCb = (payload) => {
-            if (bot.enabled) {
-              cb(payload)
-            }
-          }
           mqttSubscriptions[topic].push(wrappedCb)
+          const state = retainedState.get(topic)
+          if (state) {
+            queueMicrotask(() => {
+              // A newer message already reached this subscriber through normal delivery.
+              if (retainedState.get(topic) === state) deliver(topic, wrappedCb, state.payload)
+            })
+          }
           resolve()
         } else {
-          // Wrap callback to check enabled state
-          const wrappedCb = (payload) => {
-            if (bot.enabled) {
-              cb(payload)
-            }
-          }
           mqttSubscriptions[topic] = [wrappedCb]
           playground.gates.mqtt.subscribe(topic, { qos }, (err) => {
             if (err) {
@@ -238,7 +277,8 @@ playground.bots.forEach(async bot => {
     })
   }
 
-  bot.hooks.start(startParams)
+  if (bot.enabled || !bot.hooks.restartOnEnable) bot.hooks.start(startParams)
+  initialized = true
 })
 
 process.on('SIGTERM', async () => {

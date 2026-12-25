@@ -17,6 +17,8 @@ load test_helper
 
 setup() {
     setup_test_env
+    # pulls fail in several tests below; do not wait between the retries
+    export PULL_RETRY_DELAY=0
 
     export GIT_CALLS="$TEST_DIR/git-calls.log"
     : > "$GIT_CALLS"
@@ -95,6 +97,10 @@ if [ "$1" = "compose" ]; then
             echo "Docker Compose version v2.24.0"
             exit 0
             ;;
+        config)
+            echo '{"name": "test", "services": {}}'
+            exit 0
+            ;;
         pull)
             echo "Error response from daemon: manifest unknown" >&2
             exit 1
@@ -117,6 +123,8 @@ EOF
 
     cp "${BATS_TEST_DIRNAME}/../docker-helper.sh" "$PROJECT_DIR/scripts/docker-helper.sh"
     cp "${BATS_TEST_DIRNAME}/../deploy.sh" "$PROJECT_DIR/scripts/deploy.sh"
+    cp "${BATS_TEST_DIRNAME}/../check-subnets.sh" "$PROJECT_DIR/scripts/check-subnets.sh"
+    cp -r "${BATS_TEST_DIRNAME}/../check-subnets" "${BATS_TEST_DIRNAME}/../lib" "$PROJECT_DIR/scripts/"
     chmod +x "$PROJECT_DIR/scripts/docker-helper.sh" "$PROJECT_DIR/scripts/deploy.sh"
 }
 

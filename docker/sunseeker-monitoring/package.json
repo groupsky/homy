@@ -20,8 +20,8 @@
   },
   "devDependencies": {
     "jest": "^30.5.2",
-    "msw": "^3.0.7",
-    "testcontainers": "^12.2.1"
+    "msw": "^3.0.8",
+    "testcontainers": "^12.2.2"
   },
   "engines": {
     "node": "24"

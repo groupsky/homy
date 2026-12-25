@@ -51,7 +51,15 @@ water_system:
           purpose: "pump controller stabilization"
           location: "Sonda_shahta_manhole"
           connection: "parallel (tee) before the filters, not in series"
-          size: "~8L (owner's memory), part of the pump kit; exact model open in #1005"
+          # Pump kit tank, plate read on 2026-11-15
+          model: "Grundfos GT-H-8 V"
+          volume: "8 L"
+          max_working_pressure: "10 bar"
+          max_temperature: "90 °C"
+          fitting: '0.75" BSPT'
+          factory_precharge: "1.9 bar"
+          current_precharge: "Not measured"
+          recommended_precharge: "CU301: 65 % of system pressure (about 1.3 bar at 2 bar)"
         - type: "mechanical_filter"
           mesh: "50 micron"
           location: "Sonda_shahta_manhole"
@@ -412,7 +420,7 @@ water_system:
 
 **Medium Priority:**
 3. Hot water circulation pump specifications → [Issue #1003](https://github.com/groupsky/homy/issues/1003)
-4. Pressure tank exact model (~8L, tee before the filters is known) → [Issue #1005](https://github.com/groupsky/homy/issues/1005)
+4. ~~Pressure tank exact model~~ ✅ *Resolved: Grundfos GT-H-8 V, 8 L* → [Issue #1005](https://github.com/groupsky/homy/issues/1005)
 5. Physical pipe routing maps
 6. Valve numbering/identification system → [Issue #1006](https://github.com/groupsky/homy/issues/1006)
 

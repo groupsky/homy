@@ -15,10 +15,12 @@
  * `aliveMaxAgeMs`, by its zigbee2mqtt `last_seen` (a state sent again after a
  * zigbee2mqtt restart carries the old `last_seen`, so it is no sign of life).
  *
- * Commands go to the z2m set topic as plain JSON (no `_bot`/`_tz`, #1713).
+ * lib/siren.js sends the commands, one key per message (#2100), as plain JSON
+ * (no `_bot`/`_tz`, #1713).
  * See docs/safety-siren.md.
  */
 const { watchInputAge } = require('../lib/input-age')
+const createSiren = require('../lib/siren')
 const telegramAlert = require('../lib/telegram-alert')
 
 const VOLUMES = ['low', 'medium', 'high']
@@ -67,7 +69,8 @@ module.exports = (name, config) => {
   return {
     persistedCache: {
       version: 1,
-      default: { muteUntil: null },
+      // soundUntil: when the sound that plays ends, for a restart during it
+      default: { muteUntil: null, soundUntil: null },
       migrate: ({ state }) => state
     },
 
@@ -77,8 +80,8 @@ module.exports = (name, config) => {
       // Per alert: since when the value is above (or at or below) the limit,
       // the last good reading, and the current episode (confirmed to cleared).
       const watch = alerts.map((alert) => ({ alert, aboveSince: null, belowSince: null, lastReadingAt: null, episode: null }))
-      let soundingUntil = 0
-      let testSoundingUntil = 0
+      // The alert or test that sounded last
+      let lastSound = null
 
       // A failed publish is logged and never thrown: the service runs with
       // --unhandled-rejections=strict, and one bot must not stop the others.
@@ -89,18 +92,46 @@ module.exports = (name, config) => {
           console.error(`[${name}] failed to publish to ${topic}:`, error.message)
         }
       }
-      const sound = async ({ melody, volume, durationSec }) => {
-        soundingUntil = Date.now() + durationSec * 1000
-        await publish(siren.commandTopic, { alarm: true, melody, volume, duration: durationSec })
+      // The front-door bot shares the siren; a safety sound goes first.
+      const output = createSiren({
+        name,
+        mqtt,
+        isEnabled,
+        ...siren,
+        priority: 1,
+        onSoundUntil: (endAt) => { persistedCache.soundUntil = endAt },
+        onError: (what, error) => console.error(`[${name}] failed to publish ${what}:`, error.message)
+      })
+
+      output.resume(persistedCache.soundUntil)
+
+      // Subscribed before the siren helper, so that a retained state is not missed
+      const alive = watchInputAge({
+        inputs: ['siren'],
+        maxAgeMs: aliveMaxAgeMs,
+        onChange: (stale) => sendTelegram(name, stale
+          ? `🔕 The hall siren has sent nothing for ${Math.round(aliveMaxAgeMs / 3600000)} h. Safety alerts may not sound. Check zigbee2mqtt and the siren.`
+          : '🔔 The hall siren is back and sends again.')
+      })
+      // zigbee2mqtt sends last_seen as ISO text or as epoch ms, by its setting.
+      await mqtt.subscribe(siren.stateTopic, (payload) => {
+        const raw = payload?.last_seen
+        const lastSeen = typeof raw === 'number' ? raw : Date.parse(raw)
+        alive.seen('siren', Number.isFinite(lastSeen) ? lastSeen : undefined)
+      })
+
+      output.listen()
+
+      const sound = (what, callbacks) => {
+        lastSound = what
+        output.play(what, callbacks)
       }
-      const isSounding = () => Date.now() < soundingUntil
-      // Only a sound of this bot is stopped, so a door-alarm sound is not cut.
-      const silenceIfSounding = async () => {
-        if (!isSounding()) return
-        soundingUntil = 0
-        testSoundingUntil = 0
-        await publish(siren.commandTopic, { alarm: false })
-      }
+      const isSounding = (what) => lastSound === what && output.isSounding()
+      // Its alert is not known any more, but a stop must still work
+      const soundFromBeforeRestartPlays = () => isSounding(null)
+
+      // The sound of another alert, or one from before a restart
+      const otherAlertPlays = (alert) => output.isPlaying() && !isSounding(test) && !isSounding(alert)
 
       const isMuted = () => persistedCache.muteUntil != null && Date.now() < persistedCache.muteUntil
       const publishMute = () => publish(mute.statusTopic, { state: isMuted() }, { retain: true })
@@ -109,7 +140,16 @@ module.exports = (name, config) => {
         if (!w.episode) return
         log(`${w.alert.label || w.alert.name} cleared (${why})`)
         w.episode = null
-        await silenceIfSounding()
+        // Not the sound of another alert
+        if (lastSound === w.alert) await output.silence()
+      }
+
+      // A sound that never reached the siren is not one of the alert's sounds
+      const takeBack = (e) => {
+        if (!e.starting) return
+        e.starting = false
+        e.times -= 1
+        e.nextAt = Date.now()
       }
 
       // Called on every reading and every CHECK_INTERVAL_MS. It starts no
@@ -127,31 +167,52 @@ module.exports = (name, config) => {
         if (!e || e.stopped || isMuted() || w.belowSince != null) return
         if (e.times >= (alert.times ?? 1) || now < e.nextAt) return
         if (alert.dayOnly && !isDay(now)) return
+        // One alert never replaces another: it could cut a sound and then not
+        // sound itself, or drop one that has not started. It waits until that
+        // sound is over. Only the test is replaced.
+        if (otherAlertPlays(alert)) return
         e.times += 1
-        e.nextAt = now + (alert.durationSec + (alert.pauseSec ?? 60)) * 1000
+        const waitMs = (alert.durationSec + (alert.pauseSec ?? 60)) * 1000
+        e.nextAt = now + waitMs
+        e.starting = true
         log(`${alert.label || alert.name}: sounding (${e.times}/${alert.times ?? 1})`)
-        await sound(alert)
+        sound(alert, {
+          // The day may end, or the value fall, while the settings are sent
+          isAllowed: () => (!alert.dayOnly || isDay(Date.now())) && w.belowSince == null &&
+            Date.now() - w.lastReadingAt <= alert.maxAgeMs,
+          onSounded: () => {
+            e.starting = false
+            e.nextAt = Date.now() + waitMs
+          },
+          onHeard: () => { e.heard = true },
+          onNotSounded: () => takeBack(e)
+        })
       }
 
       // An episode is "in its sound cycle" during a sound and the pause after
-      // it, until the next sound is due. Not while muted, and not while a
-      // repeat waits for the day: then a light press must not stop it.
+      // it, until the next sound is due, and while that sound waits for another
+      // alert's sound to end. Not before its first sound, not while
+      // muted, and not while a repeat waits for the day: then a light press must
+      // not stop it.
       const inCycle = (w) => {
         const e = w.episode
-        if (!e || e.stopped || e.times === 0 || isMuted()) return false
-        return isSounding() || Date.now() < e.nextAt
+        if (!e || e.stopped || !e.heard || isMuted()) return false
+        const now = Date.now()
+        if (isSounding(w.alert) || now < e.nextAt) return true
+        return otherAlertPlays(w.alert) && (!w.alert.dayOnly || isDay(now))
       }
 
       // A wall button stops only what is sounding or in its sound cycle, so a
       // light press never stops a quiet alert (night, mute). The Home
       // Assistant button is a deliberate stop and also stops quiet alerts.
       const stop = async (why, { onlySounding }) => {
-        const testActive = Date.now() < testSoundingUntil
+        const otherActive = isSounding(test) || soundFromBeforeRestartPlays()
         const active = watch.filter((w) => w.episode && !w.episode.stopped && (!onlySounding || inCycle(w)))
-        if (active.length === 0 && !testActive) return
+        if (active.length === 0 && !otherActive) return
         log(`stopped by ${why}`)
         active.forEach((w) => { w.episode.stopped = true })
-        await silenceIfSounding()
+        // Not an alert that nobody has heard yet
+        if (otherActive || active.some((w) => w.alert === lastSound)) await output.silence()
       }
 
       for (const w of watch) {
@@ -204,9 +265,10 @@ module.exports = (name, config) => {
       if (test) {
         await mqtt.subscribe(test.topic, async (payload) => {
           if (!payload) return
+          // The shorter test must not replace an alert that sounds
+          if (output.isSounding() && !isSounding(test)) return
           log('test sound')
-          await sound(test)
-          testSoundingUntil = soundingUntil
+          sound(test)
         })
       }
 
@@ -227,28 +289,20 @@ module.exports = (name, config) => {
           persistedCache.muteUntil = payload.state ? Date.now() + mute.maxMs : null
           log(payload.state ? 'muted' : 'mute off')
           armMuteEnd()
+          // First, so that it never waits for the status message
+          const silenced = payload.state ? output.silence() : null
+          if (payload.state) {
+            // A sound that the mute drops before it starts does not count
+            for (const { episode } of watch) if (episode) takeBack(episode)
+          }
           await publishMute()
-          if (payload.state) await silenceIfSounding()
+          await silenced
           if (!payload.state) await Promise.all(watch.map(evaluate))
         })
         if (persistedCache.muteUntil != null && !isMuted()) persistedCache.muteUntil = null
         armMuteEnd()
         await publishMute()
       }
-
-      const alive = watchInputAge({
-        inputs: ['siren'],
-        maxAgeMs: aliveMaxAgeMs,
-        onChange: (stale) => sendTelegram(name, stale
-          ? `🔕 The hall siren has sent nothing for ${Math.round(aliveMaxAgeMs / 3600000)} h. Safety alerts may not sound. Check zigbee2mqtt and the siren.`
-          : '🔔 The hall siren is back and sends again.')
-      })
-      // zigbee2mqtt sends last_seen as ISO text or as epoch ms, by its setting.
-      await mqtt.subscribe(siren.stateTopic, (payload) => {
-        const raw = payload?.last_seen
-        const lastSeen = typeof raw === 'number' ? raw : Date.parse(raw)
-        alive.seen('siren', Number.isFinite(lastSeen) ? lastSeen : undefined)
-      })
 
       setInterval(() => { watch.forEach(evaluate) }, CHECK_INTERVAL_MS).unref?.()
     }

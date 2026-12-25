@@ -19,8 +19,14 @@ setup() {
     mock_container automations c-auto img-a running | mock_containers
     echo '{"services": {"automations": {"image": "a:1", "restart": "unless-stopped"}}}' > "$MOCK_DIR/config.json"
     echo "2024_01_27_120000" > "$BACKUP_REF_FILE"
-    echo "1111111111111111111111111111111111111111" > "$PREVIOUS_VERSION_FILE"
+    cd "$PROJECT_DIR"
+    git init -q
+    git -c user.name=test -c user.email=test@example.org commit -qm previous --allow-empty
+    saved=$(git rev-parse HEAD)
+    echo "$saved" > "$PREVIOUS_VERSION_FILE"
+    git -c user.name=test -c user.email=test@example.org commit -qm current --allow-empty
     export QUIET=0
+    export HEALTH_STABLE_SECONDS=0 HEALTH_POLL_INTERVAL=0 HEALTH_GATE_MARGIN=0
 }
 
 teardown() {
@@ -44,6 +50,45 @@ teardown() {
     assert_failure
     assert_output --partial "Backup restoration failed"
     run grep -E "compose (start|up)" "$MOCK_DIR/calls.log"
+    assert_output --partial "compose start"
+    refute_output --partial "compose up"
+}
+
+@test "determine_previous_version returns only the saved or parent commit" {
+    bats_require_minimum_version 1.5.0
+    source scripts/docker-helper.sh
+    current=$(git rev-parse HEAD)
+    run --separate-stderr determine_previous_version "$current"
+    assert_output "$saved"
+
+    rm "$PREVIOUS_VERSION_FILE"
+    run --separate-stderr determine_previous_version "$current"
+    assert_output "$saved"
+}
+
+@test "rollback.sh checks out the saved commit and exports its exact tag to compose up" {
+    echo 'map(.State.Status = "running" | .State.Running = true)' > "$MOCK_DIR/up.1.jq"
+    run scripts/rollback.sh -y 2024_01_27_120000
+    assert_success
+    assert_equal "$(git rev-parse HEAD)" "$saved"
+    grep -F " IMAGE_TAG=$saved docker compose up " "$MOCK_DIR/calls.log"
+}
+
+@test "rollback.sh rejects an unknown commit before stop or restore" {
+    echo "1111111111111111111111111111111111111111" > "$PREVIOUS_VERSION_FILE"
+    run scripts/rollback.sh -y 2024_01_27_120000
+    assert_failure
+    assert_output --partial "Invalid git reference"
+    run grep -E "compose (stop|run)" "$MOCK_DIR/calls.log"
+    assert_failure
+}
+
+@test "rollback.sh: a failed checkout is reported and starts the existing containers again" {
+    touch .git/index.lock
+    run scripts/rollback.sh -y 2024_01_27_120000
+    assert_failure
+    assert_output --partial "the databases are already restored"
+    run cat "$MOCK_DIR/calls.log"
     assert_output --partial "compose start"
     refute_output --partial "compose up"
 }

@@ -15,12 +15,13 @@ on:
       - '.github/workflows/test-automations.yml'
   workflow_dispatch:
 
+permissions:
+  contents: read  # checkout
+
 jobs:
   test:
     name: Test automations
     runs-on: ubuntu-latest
-    permissions:
-      contents: read
 
     steps:
       - name: Checkout code

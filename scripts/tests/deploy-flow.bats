@@ -24,6 +24,8 @@ setup() {
 
     cp "${BATS_TEST_DIRNAME}/../docker-helper.sh" "$PROJECT_DIR/scripts/docker-helper.sh"
     cp "${BATS_TEST_DIRNAME}/../deploy.sh" "$PROJECT_DIR/scripts/deploy.sh"
+    cp "${BATS_TEST_DIRNAME}/../check-subnets.sh" "$PROJECT_DIR/scripts/check-subnets.sh"
+    cp -r "${BATS_TEST_DIRNAME}/../check-subnets" "${BATS_TEST_DIRNAME}/../lib" "$PROJECT_DIR/scripts/"
     cp "${BATS_TEST_DIRNAME}/../snapshot.sh" "$PROJECT_DIR/scripts/snapshot.sh"
     chmod +x "$PROJECT_DIR/scripts/"*.sh
 
@@ -177,23 +179,221 @@ up_count() { cat "$MOCK_DIR/up-count" 2>/dev/null || echo 0; }
 
 # --- snapshot first -----------------------------------------------------------
 
-@test "deploy.sh: a failed snapshot stops before pulling, updating code or recreating anything" {
+@test "deploy.sh: a failed snapshot restarts nothing and puts the code back" {
     touch "$MOCK_DIR/zfs/fail-snapshot"
 
     run deploy
     assert_failure
-    assert_output --partial "Snapshot failed; nothing was changed"
+    assert_output --partial "Snapshot failed; nothing was restarted"
+
+    run calls
+    refute_output --partial "compose up"
+    refute_output --partial "compose stop"
+    assert_equal "$(cat "$MOCK_DIR/head")" "$OLD"
+    run cat "$MOCK_DIR/notify.log"
+    assert_output --partial "the pre-deploy snapshot failed. Nothing was restarted."
+}
+
+@test "deploy.sh: a pinned subnet that overlaps a host network stops the deploy before the pull (#1559)" {
+    jq '.networks = {ingress: {name: "homy_ingress", ipam: {config: [{subnet: "10.28.29.0/24"}]}}}' \
+        "$MOCK_DIR/config.json" > "$MOCK_DIR/config.tmp" && mv "$MOCK_DIR/config.tmp" "$MOCK_DIR/config.json"
+    echo '[{"Id": "n1", "Name": "homy_dmz", "IPAM": {"Config": [{"Subnet": "10.28.0.0/16"}]}}]' > "$MOCK_DIR/networks.json"
+
+    run deploy
+    assert_failure
+    assert_output --partial "overlaps the existing Docker network homy_dmz"
+    assert_output --partial "The subnet check failed: a pinned subnet overlaps a Docker network or route on this host; nothing was restarted"
 
     run calls
     refute_output --partial "compose pull"
     refute_output --partial "compose up"
     refute_output --partial "compose stop"
-    run cat "$GIT_CALLS"
-    refute_output --partial "checkout"
-    refute_output --partial "pull origin"
-    assert_equal "$(cat "$VERSION_FILE")" "$OLD"
+    assert_equal "$(wc -l < "$MOCK_DIR/zfs/snapshots")" "0"
+    assert_equal "$(cat "$MOCK_DIR/head")" "$OLD"
     run cat "$MOCK_DIR/notify.log"
-    assert_output --partial "the pre-deploy snapshot failed. Nothing was changed."
+    assert_output --partial "a pinned subnet overlaps"
+}
+
+@test "deploy.sh: pinned subnets that fit the host's networks do not stop the deploy (#1559)" {
+    jq '.networks = {ingress: {name: "homy_ingress", ipam: {config: [{subnet: "10.28.29.0/24"}]}}}' \
+        "$MOCK_DIR/config.json" > "$MOCK_DIR/config.tmp" && mv "$MOCK_DIR/config.tmp" "$MOCK_DIR/config.json"
+    echo '[{"Id": "n1", "Name": "homy_ingress", "IPAM": {"Config": [{"Subnet": "10.28.29.0/24"}]}}]' > "$MOCK_DIR/networks.json"
+
+    run deploy
+    assert_success
+    assert_output --partial "Subnet check passed"
+}
+
+@test "deploy.sh: a version without check-subnets.sh (an older --tag) skips the check with one warning and deploys (#1559)" {
+    rm "$PROJECT_DIR/scripts/check-subnets.sh"
+
+    run deploy
+    assert_success
+    assert_output --partial "This version has no scripts/check-subnets.sh: the subnet check is skipped"
+    assert_equal "$(grep -c 'subnet check' <<<"$output")" "1"
+    run calls
+    assert_output --partial "compose pull"
+}
+
+@test "deploy.sh: a subnet check that cannot run (no Node 18+, no node image) warns and deploys, with no pull of the node image (#1559)" {
+    printf '#!/bin/bash\necho 16\n' > "$MOCK_BIN/node"
+    chmod +x "$MOCK_BIN/node"
+    echo '[{"Id": "n1", "Name": "homy_dmz", "IPAM": {"Config": [{"Subnet": "10.28.0.0/16"}]}}]' > "$MOCK_DIR/networks.json"
+
+    run deploy
+    assert_success
+    assert_output --partial "the subnet check is skipped"
+    assert_equal "$(grep -c 'subnet check' <<<"$output")" "1"
+    # Nothing pulled or run for the check: no docker pull or run before the
+    # deploy's own compose pull (ha-provision uses the node image later, as before)
+    run sed -n '1,/compose pull/p' "$MOCK_DIR/calls.log"
+    assert_output --partial "compose pull"
+    refute_output --regexp "docker (pull|run) "
+}
+
+@test "deploy.sh: a subnet check that says the compose config is broken (exit 2) stops the deploy and puts the code back (#1559)" {
+    printf '#!/bin/bash\necho "compose config failed" >&2\nexit 2\n' > "$PROJECT_DIR/scripts/check-subnets.sh"
+
+    run deploy
+    assert_failure
+    assert_output --partial "The subnet check failed: docker compose config failed with this host's .env; nothing was restarted"
+    run calls
+    refute_output --partial "compose pull"
+    refute_output --partial "compose up"
+    assert_equal "$(wc -l < "$MOCK_DIR/zfs/snapshots")" "0"
+    assert_equal "$(cat "$MOCK_DIR/head")" "$OLD"
+}
+
+@test "deploy.sh: any other status of the subnet check (here 126) warns and deploys (#1559)" {
+    printf '#!/bin/bash\nexit 126\n' > "$PROJECT_DIR/scripts/check-subnets.sh"
+
+    run deploy
+    assert_success
+    assert_output --partial "The subnet check could not run (exit 126); the deploy goes on without it"
+}
+
+@test "deploy.sh: a failed pull leaves no snapshot" {
+    touch "$MOCK_DIR/fail-pull"
+    export PULL_RETRY_DELAY=0
+
+    run deploy
+    assert_failure
+    assert_output --partial "Failed to pull images from GHCR"
+    assert_equal "$(wc -l < "$MOCK_DIR/zfs/snapshots")" "0"
+    run grep -sc "^zfs snapshot" "$MOCK_DIR/zfs/calls.log"
+    assert_output --regexp "^0?$"
+    assert_equal "$(up_count)" "0"
+}
+
+@test "deploy.sh: a pull that fails twice on a TLS timeout is tried again and the deploy goes on" {
+    echo 2 > "$MOCK_DIR/fail-pull-times"
+    export PULL_RETRY_DELAY=0
+    recreate_on_up 1 automations img-a2
+
+    run deploy
+    assert_success
+    run grep -c "compose pull" "$MOCK_DIR/calls.log"
+    assert_output "3"
+    assert_equal "$(wc -l < "$MOCK_DIR/zfs/snapshots")" "1"
+}
+
+@test "deploy.sh: a pull that keeps failing is tried PULL_ATTEMPTS times, then the deploy stops" {
+    echo 99 > "$MOCK_DIR/fail-pull-times"
+    export PULL_RETRY_DELAY=0 PULL_ATTEMPTS=3
+
+    run deploy
+    assert_failure
+    run grep -c "compose pull" "$MOCK_DIR/calls.log"
+    assert_output "3"
+    assert_equal "$(wc -l < "$MOCK_DIR/zfs/snapshots")" "0"
+    assert_equal "$(cat "$MOCK_DIR/head")" "$OLD"
+}
+
+@test "deploy.sh: pulls one image at a time unless COMPOSE_PARALLEL_LIMIT is set" {
+    unset COMPOSE_PARALLEL_LIMIT
+    run deploy
+    assert_success
+    run head -n 1 "$MOCK_DIR/pull-limit.log"
+    assert_output "1"
+}
+
+@test "deploy.sh: keeps a COMPOSE_PARALLEL_LIMIT the operator set" {
+    export COMPOSE_PARALLEL_LIMIT=2
+    run deploy
+    assert_success
+    run head -n 1 "$MOCK_DIR/pull-limit.log"
+    assert_output "2"
+}
+
+@test "deploy.sh: PULL_ATTEMPTS that is not a positive number stops before any pull" {
+    export PULL_ATTEMPTS=bad PULL_RETRY_DELAY=0
+
+    run deploy
+    assert_failure
+    assert_output --partial "PULL_ATTEMPTS must be a positive whole number"
+    run grep -c "compose pull" "$MOCK_DIR/calls.log"
+    assert_output "0"
+    assert_equal "$(wc -l < "$MOCK_DIR/zfs/snapshots")" "0"
+    assert_equal "$(up_count)" "0"
+}
+
+@test "deploy.sh: a PULL_RETRY_DELAY that is not a number stops before any pull" {
+    export PULL_RETRY_DELAY=soon
+
+    run deploy
+    assert_failure
+    assert_output --partial "PULL_RETRY_DELAY must be a whole number"
+    run grep -c "compose pull" "$MOCK_DIR/calls.log"
+    assert_output "0"
+}
+
+@test "deploy.sh: a pull that exits 0 but leaves a build image missing counts as failed, then is tried again" {
+    export PULL_RETRY_DELAY=0 PULL_ATTEMPTS=3
+    jq '.services.builder = {image: "ghcr.io/groupsky/homy/builder:tag", build: {context: "."}, restart: "unless-stopped"}' \
+        "$MOCK_DIR/config.json" > "$MOCK_DIR/config.tmp" && mv "$MOCK_DIR/config.tmp" "$MOCK_DIR/config.json"
+
+    run deploy
+    assert_failure
+    assert_output --partial "these images are not on the host: ghcr.io/groupsky/homy/builder:tag"
+    assert_output --partial "Failed to pull images from GHCR"
+    run grep -c "compose pull" "$MOCK_DIR/calls.log"
+    assert_output "3"
+    assert_equal "$(wc -l < "$MOCK_DIR/zfs/snapshots")" "0"
+    assert_equal "$(up_count)" "0"
+}
+
+@test "deploy.sh: a build image that is on the host lets the pull count" {
+    jq '.services.builder = {image: "ghcr.io/groupsky/homy/builder:tag", build: {context: "."}, restart: "unless-stopped"}' \
+        "$MOCK_DIR/config.json" > "$MOCK_DIR/config.tmp" && mv "$MOCK_DIR/config.tmp" "$MOCK_DIR/config.json"
+    jq '. + [{RepoTags: ["ghcr.io/groupsky/homy/builder:tag"], RepoDigests: ["ghcr.io/groupsky/homy/builder@sha256:bbbb"]}]' \
+        "$MOCK_DIR/images.json" > "$MOCK_DIR/images.tmp" && mv "$MOCK_DIR/images.tmp" "$MOCK_DIR/images.json"
+
+    run deploy
+    assert_success
+    run grep -c "compose pull" "$MOCK_DIR/calls.log"
+    assert_output "1"
+}
+
+@test "pull_images: a log that cannot be written fails the pull" {
+    cd "$PROJECT_DIR"
+    run bash -c 'source scripts/docker-helper.sh; pull_images "$1"' _ "$TEST_DIR/no-such-dir/pull.log"
+    assert_failure
+    assert_output --partial "Could not write the pull output"
+}
+
+@test "deploy.sh: the snapshot is refused when the new code keeps the data on another dataset" {
+    DATA2="$TEST_DIR/tank/other"
+    mkdir -p "$DATA2/home-assistant"
+    printf '%s\t%s\n' "$DATA" "tank/homy" "$DATA2" "tank/other" > "$MOCK_DIR/zfs/datasets"
+    jq --arg d "$DATA2" '.services.ha.volumes[0].source = ($d + "/home-assistant")' "$MOCK_DIR/config.json" > "$MOCK_DIR/config-after-pull.json"
+
+    run deploy
+    assert_failure
+    assert_output --partial "would not protect it"
+    assert_output --partial "tank/other now, but the running stack's data is on tank/homy"
+    assert_equal "$(wc -l < "$MOCK_DIR/zfs/snapshots")" "0"
+    assert_equal "$(up_count)" "0"
+    assert_equal "$(cat "$MOCK_DIR/head")" "$OLD"
 }
 
 # --- images CI has not pushed yet (#1748) --------------------------------------
@@ -1137,6 +1337,128 @@ lookups() { grep -E 'docker (manifest|image|pull)' "$MOCK_DIR/calls.log" || true
     assert_line "-c submodule.recurse=false checkout $NEW"
 }
 
+@test "deploy.sh --digests: a first pull that times out is tried again with the digest override each time" {
+    digests_release
+    mark_changed automations
+    echo 1 > "$MOCK_DIR/fail-pull-times"
+    export PULL_RETRY_DELAY=0
+
+    run deploy --digests
+    assert_success
+    run grep "compose pull" "$MOCK_DIR/calls.log"
+    assert_equal "${#lines[@]}" "2"
+    assert_line --index 0 --regexp "docker-compose.yml:[^ ]*/override.json IMAGE_TAG=$NEW docker compose pull"
+    assert_line --index 1 --regexp "docker-compose.yml:[^ ]*/override.json IMAGE_TAG=$NEW docker compose pull"
+    run head -n 1 "$MOCK_DIR/pull-limit.log"
+    assert_output "1"
+}
+
+@test "deploy.sh --digests: one failed digest lookup is tried again before the digest counts as missing" {
+    digests_release
+    mark_changed automations
+    export PULL_RETRY_DELAY=0
+    registry_misses "$D_AUTO" 2
+
+    run deploy --digests
+    assert_success
+    run grep -c "docker manifest inspect $D_AUTO" "$MOCK_DIR/calls.log"
+    assert_output "3"
+}
+
+@test "deploy.sh --digests: a digest that stays missing stops the deploy after PULL_ATTEMPTS lookups" {
+    digests_release
+    export PULL_RETRY_DELAY=0 PULL_ATTEMPTS=2
+    registry_misses "$D_AUTO" always
+
+    run deploy --digests
+    assert_failure
+    assert_output --partial "is not in the registry"
+    run grep -c "docker manifest inspect $D_AUTO" "$MOCK_DIR/calls.log"
+    assert_output "2"
+    run grep -c "compose pull" "$MOCK_DIR/calls.log"
+    assert_output "0"
+}
+
+@test "deploy.sh: a snapshot.sh of the target revision that does not know --expect-dataset still works (rollback by --tag)" {
+    # an older revision's snapshot.sh: unknown options are refused
+    mv "$PROJECT_DIR/scripts/snapshot.sh" "$PROJECT_DIR/scripts/snapshot-real.sh"
+    cat > "$PROJECT_DIR/scripts/snapshot.sh" <<'OLDSNAP'
+#!/bin/bash
+for a in "$@"; do
+    [ "$a" != "--expect-dataset" ] || { echo "Unknown option: --expect-dataset" >&2; exit 1; }
+done
+exec "$(dirname "$0")/snapshot-real.sh" "$@"
+OLDSNAP
+    chmod +x "$PROJECT_DIR/scripts/snapshot.sh"
+
+    run deploy
+    assert_success
+    assert_equal "$(wc -l < "$MOCK_DIR/zfs/snapshots")" "1"
+}
+
+# An older snapshot.sh: --check succeeds but prints no dataset. With
+# SILENT_AFTER=n, the first n checks still print it (the running revision is
+# new, the target revision is old).
+old_check_snapshot() {
+    mv "$PROJECT_DIR/scripts/snapshot.sh" "$PROJECT_DIR/scripts/snapshot-real.sh"
+    cat > "$PROJECT_DIR/scripts/snapshot.sh" <<'OLDSNAP'
+#!/bin/bash
+real="$(dirname "$0")/snapshot-real.sh"
+if [ "${1:-}" = "--check" ]; then
+    count_file="$MOCK_DIR/check-count"
+    n=$(( $(cat "$count_file" 2>/dev/null || echo 0) + 1 ))
+    echo "$n" > "$count_file"
+    if [ "$n" -le "${SILENT_AFTER:-0}" ]; then
+        exec "$real" "$@"
+    fi
+    "$real" "$@" > /dev/null
+    exit $?
+fi
+exec "$real" "$@"
+OLDSNAP
+    chmod +x "$PROJECT_DIR/scripts/snapshot.sh"
+}
+
+@test "deploy.sh: the first deploy works while the running snapshot.sh --check prints no dataset" {
+    old_check_snapshot
+    run deploy
+    assert_success
+    assert_output --partial "the snapshot's dataset was not compared"
+    assert_equal "$(wc -l < "$MOCK_DIR/zfs/snapshots")" "1"
+}
+
+@test "deploy.sh: a target snapshot.sh whose --check prints no dataset is still checked by the snapshot name" {
+    old_check_snapshot
+    export SILENT_AFTER=1
+    DATA2="$TEST_DIR/tank/other"
+    mkdir -p "$DATA2/home-assistant"
+    printf '%s\t%s\n' "$DATA" "tank/homy" "$DATA2" "tank/other" > "$MOCK_DIR/zfs/datasets"
+    jq --arg d "$DATA2" '.services.ha.volumes[0].source = ($d + "/home-assistant")' "$MOCK_DIR/config.json" > "$MOCK_DIR/config-after-pull.json"
+
+    run deploy
+    assert_failure
+    assert_output --partial "is not of the running stack's dataset tank/homy"
+    assert_equal "$(up_count)" "0"
+    assert_equal "$(cat "$MOCK_DIR/head")" "$OLD"
+}
+
+@test "deploy.sh: keeps a COMPOSE_PARALLEL_LIMIT from the project's .env" {
+    unset COMPOSE_PARALLEL_LIMIT
+    echo "COMPOSE_PARALLEL_LIMIT=3" >> "$PROJECT_DIR/.env"
+    run deploy
+    assert_success
+    run head -n 1 "$MOCK_DIR/pull-limit.log"
+    assert_output "3"
+}
+
+@test "deploy.sh: COMPOSE_PARALLEL_LIMIT=-1 (unlimited) is accepted" {
+    export COMPOSE_PARALLEL_LIMIT=-1
+    run deploy
+    assert_success
+    run head -n 1 "$MOCK_DIR/pull-limit.log"
+    assert_output "-1"
+}
+
 @test "deploy.sh --digests: no tag is looked up" {
     digests_release
     compose_at_commit automations homeassistant volman
@@ -1165,11 +1487,38 @@ lookups() { grep -E 'docker (manifest|image|pull)' "$MOCK_DIR/calls.log" || true
     assert_output --partial "--pull never"
 }
 
-@test "deploy.sh --digests: a digest read from the SHA tag is shown before the pull, not refused" {
-    digests_release "$NEW" "" '{"automations": "tag", "homeassistant": "base", "volman": "build"}'
+@test "deploy.sh --digests: a digest read from the SHA tag is refused without --allow-tag-sources, before the pull" {
+    digests_release "$NEW" "" '{"automations": "tag", "homeassistant": "tag", "volman": "base"}'
     mark_changed automations
 
     run deploy --digests
+    assert_failure
+    # names the services, says when it happens and how to go on
+    assert_output --partial "automations, ha"
+    refute_output --regexp "refused.*volman"
+    assert_output --partial "the first commit after signed image digests"
+    assert_output --partial "--allow-tag-sources"
+    assert_output --partial "Nothing was changed."
+
+    # refused before any registry lookup, pull, snapshot or checkout
+    run lookups
+    assert_output ""
+    run calls
+    refute_output --partial "compose pull"
+    refute_output --partial "compose up"
+    assert_equal "$(wc -l < "$MOCK_DIR/zfs/snapshots")" "0"
+    run cat "$GIT_CALLS"
+    refute_output --partial "checkout"
+    assert_equal "$(cat "$VERSION_FILE")" "$OLD"
+    run cat "$MOCK_DIR/notify.log"
+    assert_output --partial "--allow-tag-sources"
+}
+
+@test "deploy.sh --digests --allow-tag-sources: a digest read from the SHA tag is shown before the pull, and deployed" {
+    digests_release "$NEW" "" '{"automations": "tag", "homeassistant": "base", "volman": "build"}'
+    mark_changed automations
+
+    run deploy --digests --allow-tag-sources
     assert_success
     assert_output --partial "Deployment successful"
     # one line for the one service whose source is "tag", none for the others
@@ -1182,15 +1531,32 @@ lookups() { grep -E 'docker (manifest|image|pull)' "$MOCK_DIR/calls.log" || true
     assert_output --partial "its digest came from the SHA tag"
 }
 
-@test "deploy.sh --digests: each service whose digest was read from the SHA tag gets its own line" {
+@test "deploy.sh --digests --allow-tag-sources: each service whose digest was read from the SHA tag gets its own line" {
     digests_release "$NEW" "" '{"automations": "tag", "homeassistant": "tag", "volman": "base"}'
     mark_changed automations
 
-    run deploy --digests
+    run deploy --digests --allow-tag-sources
     assert_success
     assert_line --partial "WARNING: automations: its digest came from the SHA tag"
     assert_line --partial "WARNING: ha: its digest came from the SHA tag"
     refute_line --partial "WARNING: volman: its digest came from the SHA tag"
+}
+
+@test "deploy.sh --digests --allow-tag-sources: a file with no \"tag\" source deploys as without the flag" {
+    digests_release "$NEW" "" '{"automations": "build", "homeassistant": "base", "volman": "base"}'
+    mark_changed automations
+    run deploy --digests --allow-tag-sources
+    assert_success
+    refute_output --partial "its digest came from the SHA tag"
+}
+
+@test "deploy.sh: --allow-tag-sources without --digests is refused, nothing is changed" {
+    run deploy --allow-tag-sources
+    assert_failure
+    assert_output --partial "--allow-tag-sources is only for --digests"
+    run calls
+    refute_output --partial "compose pull"
+    assert_equal "$(cat "$VERSION_FILE")" "$OLD"
 }
 
 @test "deploy.sh --digests: sources without \"tag\" show no tag warning" {
@@ -1301,6 +1667,8 @@ lookups() { grep -E 'docker (manifest|image|pull)' "$MOCK_DIR/calls.log" || true
     assert_failure
     assert_output --partial "automations"
     assert_output --partial "not IMAGE@sha256"
+    # This text also goes to Telegram as HTML, which refuses a message with an unknown tag (#2096)
+    refute_output --regexp "<[a-z]+>"
     run lookups
     assert_output ""
 }
@@ -1448,6 +1816,15 @@ SLEEP
     assert_output --partial "scripts/deploy.sh --digests --tag $OLD --force"
     run cat "$PROJECT_DIR/.deploy-blocked"
     assert_output --partial "scripts/deploy.sh --digests --tag $OLD --force"
+}
+
+@test "deploy.sh --digests --allow-tag-sources: a stateful block prints the recovery command with the flag" {
+    digests_release "$NEW" "" '{"automations": "tag", "homeassistant": "base", "volman": "base"}'
+    recreate_on_up 1 ha img-h2 running unhealthy
+
+    run deploy --digests --allow-tag-sources
+    assert_failure
+    assert_output --partial "scripts/deploy.sh --digests --allow-tag-sources --tag $OLD --force"
 }
 
 @test "deploy.sh --digests: a build-only service (image: null, e.g. from a host override) is refused before the pull" {

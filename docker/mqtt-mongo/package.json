@@ -10,7 +10,7 @@
     "test": "jest"
   },
   "dependencies": {
-    "mongodb": "^7.9.0",
+    "mongodb": "^7.9.1",
     "mqtt": "^5.16.1"
   },
   "devDependencies": {

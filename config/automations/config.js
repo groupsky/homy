@@ -371,11 +371,29 @@ module.exports = {
       duration: 5*60000,
       valveControlTopic: `${featuresPrefix}/relay/irrigation_flower_ground/set`,
     },
+    timeoutStopIrrigationFlowerGround: {
+      type: 'timeout-emit',
+      listenTopic: `${featuresPrefix}/relay/irrigation_flower_ground/status`,
+      listenFilter: (payload) => payload.state,
+      repeat: true,
+      timeout: 10 * 60000,
+      emitTopic: `${featuresPrefix}/relay/irrigation_flower_ground/set`,
+      emitValue: { state: false }
+    },
     irrigationFlowerPotsSchedule: {
       type: 'irrigation',
       schedule: '0 25,55 9-20 * * *',
       duration: 2*60000,
       valveControlTopic: `${featuresPrefix}/relay/irrigation_flower_pots/set`,
+    },
+    timeoutStopIrrigationFlowerPots: {
+      type: 'timeout-emit',
+      listenTopic: `${featuresPrefix}/relay/irrigation_flower_pots/status`,
+      listenFilter: (payload) => payload.state,
+      repeat: true,
+      timeout: 5 * 60000,
+      emitTopic: `${featuresPrefix}/relay/irrigation_flower_pots/set`,
+      emitValue: { state: false }
     },
     irrigationGrassPergolaSchedule: {
       type: 'irrigation',
@@ -388,6 +406,7 @@ module.exports = {
       type: 'timeout-emit',
       listenTopic: `${featuresPrefix}/relay/irrigation_grass_pergola/status`,
       listenFilter: (payload) => payload.state,
+      repeat: true,
       timeout: 25 * 60000,
       emitTopic: `${featuresPrefix}/relay/irrigation_grass_pergola/set`,
       emitValue: { state: false }
@@ -402,6 +421,7 @@ module.exports = {
       type: 'timeout-emit',
       listenTopic: `${featuresPrefix}/relay/irrigation_grass_north_west/status`,
       listenFilter: (payload) => payload.state,
+      repeat: true,
       timeout: 25 * 60000,
       emitTopic: `${featuresPrefix}/relay/irrigation_grass_north_west/set`,
       emitValue: { state: false }
@@ -416,6 +436,7 @@ module.exports = {
       type: 'timeout-emit',
       listenTopic: `${featuresPrefix}/relay/irrigation_grass_west_center/status`,
       listenFilter: (payload) => payload.state,
+      repeat: true,
       timeout: 25 * 60000,
       emitTopic: `${featuresPrefix}/relay/irrigation_grass_west_center/set`,
       emitValue: { state: false }
@@ -427,6 +448,7 @@ module.exports = {
         statusTopic: `${featuresPrefix}/open/front_main_door_open/status`
       },
       alarmDevice: {
+        stateTopic: 'z2m/house1/floor1-alarm',
         commandTopic: 'z2m/house1/floor1-alarm/set'
       },
       escalationSteps: [

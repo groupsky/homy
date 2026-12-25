@@ -14,10 +14,19 @@ Buses on ya-modbus today:
 | `main` | `main-power` | `main-adapter` | `config/ya-modbus/main.json` | #1759 |
 | `secondary` | `secondary-power` | `secondary-adapter` | `config/ya-modbus/secondary.json` | #1803 |
 
+`solar` (the SR04 solar controller) moved on 2026-12-23 (#2111) and moved back
+the same day (#1903). All values were right, but the SR04 lost one to three
+requests of every poll. The likely cause: the driver sends them with no pause,
+and the old reader waits 25 ms before each. The median gap was 2.08 s, with
+1.28 s on the old reader. The bridge config, the mapping and the write function stay in the
+repo for the next try. In that move the port holder keeps the name `solar`, and
+`solar-adapter` keeps the topic `/modbus/monitoring/solar_heater/reading`, the
+stream and collection `monitoring`, and the InfluxDB measurement `xymd1`.
+
 ## How a moved bus works
 
 ```
-serial port ── bridge (<bus>-power) ── ya-modbus/<device>/data ── adapter (<bus>-adapter) ──┬─ MQTT /modbus/<bus>/<device>/reading
+serial port ── bridge (port holder) ── ya-modbus/<device>/data ── adapter (<bus>-adapter) ──┬─ MQTT /modbus/<bus>/<device>/reading
                                                                                             ├─ NDJSON day file
                                                                                             └─ MongoDB collection (until #1622)
 ```
@@ -36,10 +45,40 @@ serial port ── bridge (<bus>-power) ── ya-modbus/<device>/data ── ad
   `influxdb` integration. Only `secondary-adapter` has them (measurement
   `raw`, tag `bus=secondary`).
 
+### Commands
+
+The old reader took commands on `/modbus/<bus>/<device>/write`. The adapter
+can take them, so no sender changes. No bus on ya-modbus uses this yet:
+
+```
+/modbus/<bus>/<device>/write ── adapter ── ya-modbus/<device>/set ── bridge ── device
+```
+
+- A device takes commands only with `"allowWrites": true` in the bridge
+  config. The adapter then needs `SUBSCRIBE_TOPIC` (the old reader's value)
+  and `docker/ya-modbus-adapter/writes/<type>.js`, which checks the old
+  message and returns the data points to write. It does not start without
+  them.
+- The adapter subscribes to the full topic of each such device, never to a
+  wildcard: `solar` and `monitoring` share `/modbus/monitoring/`.
+- A retained command is ignored, as in the old reader (#1708).
+- A refused message is logged by the adapter; a write that fails on the device
+  is logged by the bridge (`Write to device ... failed`) and published on
+  `ya-modbus/<device>/set/result`.
+- After a write the bridge reads the device at once. The old reader did too.
+  But the bridge reads `static` data points (settings) only once, at its
+  start: a setting changed on the front panel of the SR04 shows after a
+  restart of the bridge. The old reader read the `configuration` fields again
+  after each write.
+
+| device | senders | what can be written |
+|---|---|---|
+| `solar_heater` (SR04) | the `sr04-sync-clock` automation | the clock only (`timer`) |
+
 The reading of the adapter is the old reading with two differences:
 
-- No `_ms` (the read time): the bridge does not publish it (ya-modbus#617).
-  Nothing that reads these buses uses it.
+- No `_ms` (the read time): the adapter does not pass it on. The bridge
+  publishes it as `readMs`. Nothing that reads these buses uses it.
 - `_tz` is the bridge's `timestamp`, the end of the read. The old `_tz` was
   the middle of the read, so the new one is about half a read later: about
   0.2 s on `tetriary`, about 0.4 s on `main`. The gaps between readings do
@@ -50,8 +89,8 @@ The NDJSON file name has the adapter's service name:
 Mongo collection stay the same.
 
 **Why the bridge keeps the old service name.** Two readers on one serial port
-corrupt each other's reads. The service that holds the port keeps the name
-`<bus>-power`, whether it runs the old reader or the bridge. So every change
+corrupt each other's reads. The service that holds the port keeps its
+name (`<bus>-power`, or `solar`), whether it runs the old reader or the bridge. So every change
 of it replaces the container, and only one of them can run:
 
 - a deploy that fails and rolls back puts the old reader back in the same
@@ -80,7 +119,13 @@ All in one PR:
 
 1. `config/ya-modbus/<bus>.json`: the devices of the bus, with the port,
    serial settings and addresses from `config/modbus-serial/<bus>.config.js`.
-   Use `"polling": {"interval": 1000, "mode": "continuous"}`.
+   Use `"polling": {"interval": 1000, "mode": "continuous"}` on a bus with
+   several devices. With one device, `continuous` reads it without a pause, so
+   use `interval`. `solar.json` has 900 ms: the old reader gave a reading every
+   1.28 s. Its `timeout` is 400 ms (a reply takes under 0.1 s), because the SR04
+   misses a request a few times a day, and each miss makes the gap longer by
+   the timeout. From `mqtt-bridge` 0.37.10 on, the bridge waits one more
+   timeout after a miss (ya-modbus#883).
    If that old config has an `influxdb` integration, the adapter does not
    write those points. Check first that nothing reads them. For `main`
    nothing did, so its `raw` points with `bus=primary` ended at the move
@@ -89,11 +134,14 @@ All in one PR:
    secrets and writes them (#1803).
 2. A mapping for each new driver in `docker/ya-modbus-adapter/mappings/<type>.js`
    (old field → ya-modbus data point id), and a test with a real old reading.
+   A device that takes commands also needs `writes/<type>.js`, with a test for
+   each sender (see "Commands").
    `<type>` is the driver package name without `@ya-modbus/driver-`.
 3. Add the driver package to `docker/ya-modbus-bridge/package.json`.
 4. In `docker-compose.yml`, change `<bus>-power` to the bridge, as
    `tetriary-power` is, and add `<bus>-adapter` with the old service's `TOPIC`,
-   `COLLECTION` and Mongo settings.
+   `COLLECTION` and Mongo settings, and `SUBSCRIBE_TOPIC` when a device takes
+   commands.
 5. In `scripts/compose-serial-ports.test.mjs`, expect the bridge on the
    bus's port.
 
@@ -143,7 +191,8 @@ docker compose exec tetriary-adapter sh -c 'tail -n 2 /data/raw/tetriary/$(date 
 
 Also check the new points in InfluxDB (`mqtt-influx` writes them from MQTT),
 the Home Assistant sensors of the bus, and new documents in the Mongo
-collection.
+collection. For a bus with commands, the adapter's first log line lists the
+`/write` topics.
 
 These checks matter: the deploy's health gate does not see a dead port. When
 the bridge cannot open its port, it keeps running and retries, so the gate

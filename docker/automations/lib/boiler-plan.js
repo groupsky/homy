@@ -81,7 +81,7 @@ const validBaths = (value, maxBaths) => Number.isFinite(value) && value >= 0 && 
 // `date`, within `maxDays` before it. Null when there are fewer than
 // `count` such evenings (the caller then uses the season table).
 // history: { 'YYYY-MM-DD': baths }. Bad dates and values are skipped.
-const learnedNeed = (history, date, { count, maxDays, maxBaths }) => {
+const learnedNeed = (history, date, { count, maxDays = Infinity, maxBaths }) => {
   const day = dayNumber(date)
   if (day === null || history === null || typeof history !== 'object') return null
   const same = Object.entries(history)

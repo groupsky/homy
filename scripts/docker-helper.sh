@@ -96,21 +96,24 @@ dc_run() {
 # Returns count of running services
 # Works with both v1.x (text parsing) and v2.x (JSON)
 get_running_services_count() {
-    if supports_json_format; then
-        # v2.x or v1.28+ with JSON support
-        require_jq
-        dc_run ps --format json 2>/dev/null | jq -rs '[.[] | select(.State == "running")] | length' || echo "0"
-    else
-        # v1.27.4 and earlier - parse text output
-        # Count lines with "Up" status, excluding header
-        # Use word boundary (\b) to match " Up" followed by non-word char:
-        # - "Up" (simple running, end of line)
-        # - "Up (health: starting)" (with health check)
-        # - "Up 5 seconds" (with uptime)
-        # - "Up       0.0.0.0:..." (with port mappings)
-        # Prevents false positives like "UpgradeDB" in command column
-        dc_run ps 2>/dev/null | grep -cE " Up\b" || echo "0"
+    local rows
+    # Only legacy standalone Compose may lack JSON. A failed ps is never a format probe.
+    if [ "$DOCKER_COMPOSE_CMD" = "docker-compose" ]; then
+        local help
+        help=$(dc_run ps --help) || return 1
+        if [[ "$help" != *--format* ]]; then
+            rows=$(dc_run ps) || return 1
+            # \b: match "Up", "Up 5 seconds" or "Up (healthy)", not a name like "UpgradeDB".
+            # grep prints zero and exits 1 when no service is Up.
+            grep -cE " Up\b" <<< "$rows" || [ "$?" -eq 1 ]
+            return
+        fi
     fi
+
+    require_jq
+    rows=$(dc_run ps --format json) || return 1
+    # Compose 2.18 emits an array, newer versions emit one object per line.
+    jq -rs 'flatten | map(select(.State == "running")) | length' <<< "$rows"
 }
 
 # Get unhealthy service names (version-aware)
@@ -120,7 +123,7 @@ get_unhealthy_services() {
         # v2.x or v1.28+ with JSON support
         require_jq
         dc_run ps --format json 2>/dev/null | \
-            jq -rs '[.[] | select(.Health == "unhealthy")] | .[].Name' 2>/dev/null | \
+            jq -rs 'flatten | [.[] | select(.Health == "unhealthy")] | .[].Name' 2>/dev/null | \
             head -5 || echo ""
     else
         # v1.27.4 and earlier - parse text output
@@ -137,7 +140,7 @@ get_starting_services() {
         # v2.x or v1.28+ with JSON support
         require_jq
         dc_run ps --format json 2>/dev/null | \
-            jq -rs '[.[] | select(.Health == "starting")] | .[].Name' 2>/dev/null | \
+            jq -rs 'flatten | [.[] | select(.Health == "starting")] | .[].Name' 2>/dev/null | \
             head -5 || echo ""
     else
         # v1.27.4 and earlier - parse text output
@@ -405,7 +408,7 @@ validate_image_tag() {
 # Works with both v1.x (text parsing) and v2.x (JSON)
 services_running() {
     local running_count
-    running_count=$(get_running_services_count)
+    running_count=$(get_running_services_count) || return 2
 
     if [ "$running_count" = "0" ]; then
         return 1  # No services running
@@ -480,6 +483,71 @@ compose_base_files() {
 # Usage: dc_base [docker compose args...]
 dc_base() {
     COMPOSE_FILE="$(compose_base_files)" dc_run "$@"
+}
+
+# Pull the images of the committed compose files, one at a time, and try again
+# when a pull fails. GHCR sometimes answers a burst of parallel requests with a
+# TLS handshake timeout; one pull of ~40 started together then fails the whole
+# deploy (#1698). COMPOSE_PARALLEL_LIMIT=1 worked on the host, 4 did not.
+# Set by the caller, the environment or .env: COMPOSE_PARALLEL_LIMIT (default 1, -1 = unlimited),
+# PULL_ATTEMPTS (default 4, at least 1), PULL_RETRY_DELAY seconds (default 10,
+# 0 or more). Invalid values stop the pull before anything is pulled.
+# An attempt only counts when compose exits 0, the log is written, and every
+# service that has a build section has its image on the host (compose can exit
+# 0 with such an image missing).
+# Usage: pull_images <log file> [extra compose file, e.g. the digest override]
+pull_images() {
+    local log_file="$1" extra="${2:-}"
+    local attempts="${PULL_ATTEMPTS:-4}" delay="${PULL_RETRY_DELAY:-10}" limit="${COMPOSE_PARALLEL_LIMIT:-}"
+    local n=1 rc tee_rc st files missing ref refs
+    if ! [[ "$attempts" =~ ^[1-9][0-9]*$ ]]; then
+        error "PULL_ATTEMPTS must be a positive whole number, got '$attempts'"
+        return 2
+    fi
+    if ! [[ "$delay" =~ ^[0-9]+$ ]]; then
+        error "PULL_RETRY_DELAY must be a whole number of seconds, got '$delay'"
+        return 2
+    fi
+    # the shell, then the project's .env (what compose itself reads), else 1
+    [ -n "$limit" ] || limit=$(dotenv_value COMPOSE_PARALLEL_LIMIT)
+    [ -n "$limit" ] || limit=1
+    if ! [[ "$limit" =~ ^([1-9][0-9]*|-1)$ ]]; then
+        error "COMPOSE_PARALLEL_LIMIT must be a positive whole number or -1 (unlimited), got '$limit'"
+        return 2
+    fi
+    files="$(compose_base_files)"
+    [ -n "$extra" ] && files="$files:$extra"
+    while :; do
+        # both branches read the pipeline's own statuses (set -e must not stop us)
+        COMPOSE_FILE="$files" COMPOSE_PARALLEL_LIMIT="$limit" dc_run pull 2>&1 | tee -a "$log_file" \
+            && st=("${PIPESTATUS[@]}") || st=("${PIPESTATUS[@]}")
+        rc=${st[0]} tee_rc=${st[1]}
+        if [ "$rc" -eq 0 ] && [ "$tee_rc" -ne 0 ]; then
+            error "Could not write the pull output to $log_file"
+            return 1
+        fi
+        if [ "$rc" -eq 0 ]; then
+            missing=""
+            if ! refs=$(COMPOSE_FILE="$files" dc_run config --format json | jq -r '[.services[] | select(.build != null) | .image // empty] | unique[]'); then
+                rc=1
+            else
+                for ref in $refs; do
+                    docker image inspect "$ref" > /dev/null 2>&1 || missing="$missing $ref"
+                done
+                if [ -n "$missing" ]; then
+                    warn "Compose pulled without an error, but these images are not on the host:$missing"
+                    rc=1
+                fi
+            fi
+        fi
+        [ "$rc" -eq 0 ] && return 0
+        if [ "$n" -ge "$attempts" ]; then
+            return "$rc"
+        fi
+        log "Pull failed (try $n of $attempts); trying again in ${delay} s..."
+        sleep "$delay"
+        n=$((n + 1))
+    done
 }
 
 # Compose with the generated digest/config-hash override on top
@@ -1345,7 +1413,10 @@ validate_backup_or_exit() {
 # Works with both docker-compose 1.x and 2.x
 require_services_stopped() {
     local running_count
-    running_count=$(get_running_services_count)
+    if ! running_count=$(get_running_services_count) || ! [[ "$running_count" =~ ^[0-9]+$ ]]; then
+        error "Cannot verify that services are stopped. Refusing to restore."
+        return 1
+    fi
 
     if [ "$running_count" -gt 0 ]; then
         error "Services are still running. Stop them first:"
@@ -1366,14 +1437,14 @@ determine_previous_version() {
     prev_version=$(get_previous_version)
 
     if [ -z "$prev_version" ]; then
-        log "No saved previous version, calculating from git history..."
+        log "No saved previous version, calculating from git history..." >&2
         if [ "$current_version" != "unknown" ] && [ ${#current_version} -ge 7 ]; then
-            prev_version=$(git rev-parse "$current_version^" 2>/dev/null || echo "latest")
+            prev_version=$(git rev-parse --verify --end-of-options "$current_version^" 2>/dev/null || echo "latest")
         else
             prev_version="latest"
         fi
     else
-        log "Using saved previous version"
+        log "Using saved previous version" >&2
     fi
 
     echo "$prev_version"
@@ -1395,13 +1466,12 @@ checkout_git_version() {
     log "Checking out version: $version"
     log "WARNING: This will put the repository in detached HEAD state"
 
-    # Non-recursive: submodule.recurse applies to checkout too, and a rollback
-    # that fails here degrades to "continuing with current code" - a rollback
-    # that silently does not roll the code back. See git_no_submodules(), #1406.
+    # Non-recursive: submodule.recurse applies to checkout too, and a broken
+    # submodule must not make a rollback fail. See git_no_submodules(), #1406.
     if ! git_no_submodules checkout "$version" 2>&1 | tee -a "$log_file"; then
         log "WARNING: git checkout failed. Trying with --force..."
         if ! git_no_submodules checkout --force "$version" 2>&1 | tee -a "$log_file"; then
-            log "WARNING: Could not checkout version. Continuing with current code."
+            log "WARNING: Could not checkout version."
             return 1
         fi
     fi

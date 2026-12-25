@@ -4,6 +4,8 @@
 const mqtt = require('mqtt')
 const {InfluxDB} = require('@influxdata/influxdb-client')
 const {processAutomationDecisionEvent} = require('./processor')
+const createShutdown = require('./shutdown')
+const createWriteApi = require('./tracked-write-api')
 
 // Utility function to read Docker secrets or environment variables
 function loadSecret(name) {
@@ -64,19 +66,30 @@ const client = mqtt.connect(mqttUrl, {
     reconnectOnConnackError: true
 })
 
-const writeApi = new InfluxDB({url: influxUrl, token: influxToken})
-    .getWriteApi(influxOrg, influxBucket, 'ms', {
-        defaultTags: tags
-    })
+const writeApi = createWriteApi({
+    influx: new InfluxDB({url: influxUrl, token: influxToken}),
+    org: influxOrg,
+    bucket: influxBucket,
+    tags,
+})
 
+
+// Set once the service stops (a stop signal or a lost MQTT connection), so
+// closing the MQTT connection is not taken for a connection failure and late
+// messages are not written.
+let stopping = false
 
 // MQTT connection handlers
 client.on('connect', function () {
     console.log('Connected to MQTT broker:', mqttUrl)
     client.subscribe(topic, function (err) {
+        // Closing MQTT during a pending subscribe also ends here: that is the
+        // stop in progress, which must not cut the flush.
         if (err) {
+            if (stopping) return
             console.error('Failed to subscribe to topic:', topic, err)
-            process.exit(1)
+            shutdown('MQTT subscribe failed', 1)
+            return
         }
         console.log('Subscribed to automation events:', topic)
     })
@@ -87,27 +100,32 @@ client.on('reconnect', function () {
 })
 
 client.on('close', function () {
+    if (stopping) return
     console.log('MQTT connection closed')
-    process.exit(1)
+    shutdown('MQTT connection lost', 1)
 })
 
 client.on('disconnect', function () {
+    if (stopping) return
     console.log('MQTT disconnected')
-    process.exit(1)
+    shutdown('MQTT connection lost', 1)
 })
 
 client.on('error', function (err) {
+    if (stopping) return
     console.error('MQTT error:', err)
-    process.exit(1)
+    shutdown('MQTT connection lost', 1)
 })
 
 client.on('offline', function () {
+    if (stopping) return
     console.log('MQTT offline')
-    process.exit(1)
+    shutdown('MQTT connection lost', 1)
 })
 
 // Process automation decision events
 client.on('message', function (topic, message) {
+    if (stopping) return
     try {
         const data = JSON.parse(message.toString())
 
@@ -126,13 +144,22 @@ client.on('message', function (topic, message) {
     }
 })
 
-// Graceful shutdown
-process.on('SIGINT', () => {
-    console.log('Shutting down automation events processor...')
-    writeApi.close()
-    client.end()
-    process.exit(0)
+// Graceful shutdown. docker stop sends SIGTERM. The write API is flushed and
+// awaited before exit so pending points are kept. The MQTT handlers above use
+// the same path with exit code 1.
+const shutdown = createShutdown({
+    writeApis: [writeApi],
+    stop: async () => {
+        stopping = true
+        // On a lost connection this runs inside an event of the MQTT client,
+        // which then still sets its reconnect timer. end() must come after
+        // that to clear it, or the client connects again during the flush.
+        await new Promise(setImmediate)
+        await new Promise((resolve) => client.end(true, {}, resolve))
+    },
 })
+process.on('SIGTERM', () => shutdown('SIGTERM'))
+process.on('SIGINT', () => shutdown('SIGINT'))
 
 console.log('Automation Events Processor starting...')
 console.log('MQTT Broker:', mqttUrl)

@@ -14,4 +14,6 @@ COPY . .
 # Run as non-root user
 USER node
 
-CMD ["npm", "start"]
+# node runs as the main process so it gets the SIGTERM of `docker stop`
+# itself (npm and its shell would stand between it and the signal)
+CMD ["node", "index.js"]

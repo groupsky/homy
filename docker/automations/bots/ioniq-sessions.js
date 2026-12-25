@@ -85,7 +85,11 @@ const DEFAULTS = {
   // How far a meter power-on/off edge may sit outside the rest window and still
   // bound it. The meter and car share the same server clock but the handshake /
   // end-taper misaligns edges by a few minutes (spec §0.1: aligned within ~5-9 min).
-  meterMatchToleranceMs: 900000
+  meterMatchToleranceMs: 900000,
+  // An unconfirmed meter endpoint (no OFF edge yet) is only trusted when its
+  // reading is at most this old at the rest close. Otherwise the meter may have
+  // stopped reporting long before, and the charge would look far too short.
+  meterEndpointMaxAgeMs: 900000
 }
 
 // Straight-line distance in metres between two {lat, lon} points.
@@ -560,8 +564,20 @@ module.exports = function createIoniqSessions (name, userConfig = {}) {
         const onEdge = edges.find((e) => e.type === 'on' && e.ts >= startTs - tol && e.ts <= endTs + tol)
         if (!onEdge) return null
         const offEdge = edges.find((e) => e.type === 'off' && e.ts > onEdge.ts && e.ts <= endTs + tol)
-        if (!offEdge) return null
-        return { onEdge, offEdge }
+        if (offEdge) return { onEdge, offEdge }
+        // No OFF edge yet, but the meter is still in its ON state from this edge.
+        // This happens when the car drives away soon after the charge ends: the
+        // OFF edge needs chargerMeterOffMinMs of low readings, and the logger,
+        // asleep during the charge, wakes only when the driver comes (#1915).
+        // Bound the charge by the first low reading (a pending OFF edge). A
+        // reading that still shows load is not an end, so it is never used.
+        const ms = persistedCache.meterState
+        const later = edges.some((e) => e.ts > onEdge.ts)
+        if (!ms || !ms.on || later || !isFiniteNum(ms.belowSince)) return null
+        const pending = { type: 'off', ts: ms.belowSince, act: ms.belowAct }
+        if (pending.ts <= onEdge.ts || pending.ts > endTs + tol) return null
+        if (pending.ts < endTs - config.meterEndpointMaxAgeMs) return null
+        return { onEdge, offEdge: pending }
       }
 
       const buildCharge = (rest, closedBy) => {
@@ -700,13 +716,17 @@ module.exports = function createIoniqSessions (name, userConfig = {}) {
           (isFiniteNum(dAh.value) && dAh.value >= config.chargeMinAh) ||
           (isFiniteNum(dSoc) && dSoc >= config.chargeMinSocPct)
 
+        // A charge uses up the meter interval it matched, so the next rest
+        // cannot claim the same ON edge again.
+        const used = isCharge ? findMeterInterval(rest.start_ts, rest.end_ts) : null
         if (isCharge) {
           emit('charge', buildCharge(rest, closedBy))
         } else {
           emit('park', buildPark(rest, closedBy))
         }
         // Consume the meter edges that belong to this closed rest.
-        persistedCache.meterEdges = persistedCache.meterEdges.filter((e) => e.ts > rest.end_ts)
+        persistedCache.meterEdges = persistedCache.meterEdges.filter((e) =>
+          e.ts > rest.end_ts && !(used && (e === used.onEdge || e === used.offEdge)))
       }
 
       const closeRestOpenTrip = (rest, ts, rxTs, closedBy, pre) => {

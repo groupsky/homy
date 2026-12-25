@@ -33,7 +33,6 @@
 # misses a service is worse than no file: deploy.sh refuses it.
 set -euo pipefail
 
-PREFIX='ghcr.io/groupsky/homy/'
 USAGE='usage: image-digests.sh <docker-compose.yml> <commit sha> [--built <file>] [--base <sha>]'
 compose="${1:?$USAGE}"
 sha="${2:?$USAGE}"
@@ -46,11 +45,10 @@ while [ $# -gt 0 ]; do
         *) echo "$USAGE" >&2; exit 1 ;;
     esac
 done
-# The same signer and release as scripts/deploy.sh --digests
-RELEASE_URL="${DIGESTS_RELEASE_URL:-https://github.com/groupsky/homy/releases/download}"
-REPO=groupsky/homy
-SIGNER="https://github.com/$REPO/.github/workflows/ci-unified.yml@refs/heads/master"
-ISSUER=https://token.actions.githubusercontent.com
+# The base list is fetched and checked as scripts/deploy.sh --digests does
+# shellcheck source=scripts/ci/base-list.sh
+. "$(dirname "${BASH_SOURCE[0]}")/base-list.sh"
+PREFIX="$BASE_LIST_PREFIX"
 DIGEST_RE='^sha256:[0-9a-f]{64}$'
 
 for c in "$sha" ${base:+"$base"}; do
@@ -76,36 +74,13 @@ base_digests='{}'
 if [ -n "$base" ]; then
     dir=$(mktemp -d)
     trap 'rm -rf "$dir"' EXIT
-    published=1
-    for name in image-digests.json image-digests.sigstore.json; do
-        if ! code=$(curl -sfL --retry 5 --max-time 60 -w '%{http_code}' -o "$dir/$name" \
-                "$RELEASE_URL/image-digests-$base/$name"); then
-            if [ "$code" = 404 ]; then
-                published=0
-                break
-            fi
-            echo "error: could not download $name of the base commit $base (HTTP ${code:-none})" >&2
-            exit 1
-        fi
-    done
-    if [ "$published" -eq 0 ]; then
+    rc=0
+    base_digests=$(base_list_digests "$base" "$dir") || rc=$?
+    if [ "$rc" -eq 2 ]; then
+        base_digests='{}'
         echo "warning: the base commit $base has no published image-digests.json; the images re-tagged from it are taken from their tag" >&2
-    else
-        if ! out=$(gh attestation verify "$dir/image-digests.json" --bundle "$dir/image-digests.sigstore.json" \
-                --repo "$REPO" --cert-identity "$SIGNER" --cert-oidc-issuer "$ISSUER" \
-                --source-ref refs/heads/master --source-digest "$base" --deny-self-hosted-runners 2>&1); then
-            printf '%s\n' "$out" >&2
-            echo "error: the signature of image-digests.json of the base commit $base does not check out" >&2
-            exit 1
-        fi
-        if [ "$(jq -r '.commit // empty' "$dir/image-digests.json")" != "$base" ]; then
-            echo "error: image-digests.json of the base commit $base is about another commit" >&2
-            exit 1
-        fi
-        # ghcr.io/groupsky/homy/<image>@sha256:... -> {"<image>": "sha256:..."}
-        base_digests=$(jq -c --arg p "$PREFIX" '[.services[] | strings
-            | select(startswith($p)) | ltrimstr($p) | split("@")
-            | select(length == 2) | {(.[0]): .[1]}] | add // {}' "$dir/image-digests.json")
+    elif [ "$rc" -ne 0 ]; then
+        exit 1
     fi
 fi
 

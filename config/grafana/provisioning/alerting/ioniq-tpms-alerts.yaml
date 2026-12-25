@@ -619,7 +619,7 @@ groups:
         labels: { severity: warning, device: ioniq, subsystem: tpms }
         annotations:
           summary: "🚗 No Ioniq tyre cold-start readings for two weeks"
-          description: "Fewer than 4 cold-start pressure points across all four wheels in the last 14 days. Either the car has not been driven in a fortnight, or the ioniq-tpms bot has stopped publishing derived/tire_<w>_bar_coldstart — in which case the eight under-inflation rules are reading Normal because they see nothing, not because the tyres are fine. Check the automations service and the ioniq/parsed/tpms feed."
+          description: "Fewer than 4 cold-start pressure points across all four wheels in the last 14 days. Either the car has not been driven in a fortnight, or the ioniq-tpms bot has stopped publishing derived/tire_fl_bar_coldstart (and fr, rl, rr) — in which case the eight under-inflation rules are reading Normal because they see nothing, not because the tyres are fine. Check the automations service and the ioniq/parsed/tpms feed."
 
       - uid: ioniq-tpms-spread-high
         title: "🚗 Ioniq Tyre Pressure Spread High"

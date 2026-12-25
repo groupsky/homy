@@ -21,6 +21,9 @@ const CONFIG_PATH = path.join(__dirname, '__fixtures__', 'malformed-payload-conf
 
 describe('index.js MQTT message handler', () => {
   let client
+  let second
+  let disable
+  let probe
   let errorSpy
   let originalConfig
 
@@ -39,6 +42,7 @@ describe('index.js MQTT message handler', () => {
 
   beforeEach(async () => {
     jest.resetModules()
+    disable = jest.fn()
 
     client = createClient()
     jest.doMock('mqtt', () => ({ connect: jest.fn(() => client) }))
@@ -50,6 +54,19 @@ describe('index.js MQTT message handler', () => {
     originalConfig = process.env.CONFIG
     process.env.CONFIG = CONFIG_PATH
 
+    // Capture the MQTT API of the second bot so the test controls when it joins.
+    jest.doMock('./bots/mqtt-transform', () => (name, config) => {
+      const bot = jest.requireActual('./bots/mqtt-transform')(name, config)
+      const hooks = { start(params) {
+        if (name === 'z2mProbe') second = params.mqtt
+        bot.start(params)
+      } }
+      if (name === 'z2mProbe') {
+        probe = hooks
+        hooks.onDisable = disable
+      }
+      return hooks
+    })
     require('./index')
     // Bot startup is async; the subscription only exists once it has settled.
     await new Promise((resolve) => setImmediate(resolve))
@@ -66,6 +83,96 @@ describe('index.js MQTT message handler', () => {
   })
 
   const publishedTo = (topic) => client.publish.mock.calls.filter(([t]) => t === topic)
+
+  test('a quick re-enable replaces old listeners and replays retained state once, as a start does', async () => {
+    const old = jest.fn()
+    const fresh = jest.fn()
+    probe.restartOnEnable = true
+    probe.start = ({ mqtt }) => mqtt.subscribe(INPUT_TOPIC, fresh)
+    await second.subscribe(INPUT_TOPIC, old)
+    client.emit('message', INPUT_TOPIC, Buffer.from('1'), { retain: true })
+    for (const enabled of [false, true]) {
+      client.emit('message', 'homy/automation/z2mProbe/control', Buffer.from(JSON.stringify({ enabled })))
+    }
+    await new Promise(resolve => setImmediate(resolve))
+    client.emit('message', INPUT_TOPIC, Buffer.from('2'))
+    expect(old.mock.calls).toEqual([[1]])
+    expect(fresh.mock.calls).toEqual([[1], [2]])
+  })
+  test.each([true, false])('disable runs once and blocks later publishes even if hook throws = %s', async fail => {
+    disable.mockImplementation(async ({ mqtt }) => {
+      await Promise.resolve()
+      await mqtt.publish(OUTPUT_TOPIC, { state: false })
+      if (fail) throw new Error('disable failed')
+    })
+    const stop = () => client.emit('message', 'homy/automation/z2mProbe/control', Buffer.from('{"enabled":false}'))
+    stop()
+    stop()
+    await new Promise(resolve => setImmediate(resolve))
+    stop()
+    await second.publish(OUTPUT_TOPIC, true)
+    expect(disable).toHaveBeenCalledTimes(1)
+    expect(publishedTo(OUTPUT_TOPIC).map(call => JSON.parse(call[1]).state)).toEqual([false])
+  })
+
+  describe('shared topic', () => {
+    const send = (value, retain = true) =>
+      client.emit('message', INPUT_TOPIC, Buffer.from(JSON.stringify(value)), { retain })
+
+    test.each([true, false])('delivers once per bot when the second joins late = %s', async late => {
+      const receive = jest.fn()
+      if (late) send(false)
+      const subscribed = second.subscribe(INPUT_TOPIC, receive)
+      expect(receive).not.toHaveBeenCalled()
+      await subscribed
+      if (!late) send(false)
+      expect(publishedTo(OUTPUT_TOPIC)).toHaveLength(1)
+      expect(receive.mock.calls).toEqual([[false]])
+      expect(client.subscribe.mock.calls.filter(([topic]) => topic === INPUT_TOPIC)).toHaveLength(1)
+    })
+
+    test('does not replay to a disabled bot', async () => {
+      send(1)
+      client.emit('message', 'homy/automation/z2mProbe/control', Buffer.from('{"enabled":false}'), { retain: false })
+      const receive = jest.fn()
+      await second.subscribe(INPUT_TOPIC, receive)
+      expect(receive).not.toHaveBeenCalled()
+    })
+
+    test('does not replay a command', async () => {
+      send('start', false)
+      const receive = jest.fn()
+      await second.subscribe(INPUT_TOPIC, receive)
+      expect(receive).not.toHaveBeenCalled()
+    })
+
+    test('replays the latest update to retained state', async () => {
+      send(1)
+      send(2, false)
+      const receive = jest.fn()
+      await second.subscribe(INPUT_TOPIC, receive)
+      expect(receive.mock.calls).toEqual([[2]])
+    })
+
+    test('skips pending replay when a fresh update arrives', async () => {
+      send(1)
+      const receive = jest.fn()
+      const subscribed = second.subscribe(INPUT_TOPIC, receive)
+      send(2, false)
+      await subscribed
+      expect(receive.mock.calls).toEqual([[2]])
+    })
+
+    test('keeps delivering after a replay throws', async () => {
+      send(1)
+      const error = new Error('failed replay')
+      const receive = jest.fn().mockImplementationOnce(() => { throw error })
+      await second.subscribe(INPUT_TOPIC, receive)
+      expect(errorSpy).toHaveBeenCalledWith('Error in subscription handler for topic', INPUT_TOPIC, error)
+      send(2, false)
+      expect(receive.mock.calls).toEqual([[1], [2]])
+    })
+  })
 
   test('dispatches a well-formed payload to the subscriber', () => {
     client.emit('message', INPUT_TOPIC, Buffer.from(JSON.stringify({ value: 1 })))

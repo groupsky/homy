@@ -2,6 +2,7 @@ const { watchInputAge, DEFAULT_MAX_INPUT_AGE_MS } = require('../lib/input-age')
 const telegramAlert = require('../lib/telegram-alert')
 const boilerTank = require('../lib/boiler-tank')
 const boilerUsage = require('../lib/boiler-usage')
+const boilerPlan = require('../lib/boiler-plan')
 
 // The longest vacation_until: 60 days (#1756)
 const MAX_VACATION_UNTIL_MS = 60 * 24 * 60 * 60 * 1000
@@ -49,12 +50,14 @@ const tariffPeriods = ({ holdBeforeMinutes, marginMinutes, ...table }, dayTopUpM
   const place = tariffClock(table)
   return (ms) => {
     const at = place(ms)
-    if (!at) return { hold: false, dayTopUp: false, nightBoost: false }
+    if (!at) return { hold: false, dayTopUp: false, nightBoost: false, minutesToNightBoost: null }
     const { sinceZoneStart, zoneLength } = at
     return {
       hold: minutesMod(sinceZoneStart + holdBeforeMinutes) < holdBeforeMinutes + marginMinutes,
       dayTopUp: minutesMod(sinceZoneStart + holdBeforeMinutes + dayTopUpMinutes) < dayTopUpMinutes,
-      nightBoost: sinceZoneStart >= marginMinutes && sinceZoneStart < zoneLength
+      nightBoost: sinceZoneStart >= marginMinutes && sinceZoneStart < zoneLength,
+      // Minutes until the next night boost period starts (0 inside it)
+      minutesToNightBoost: minutesMod(marginMinutes - sinceZoneStart)
     }
   }
 }
@@ -82,14 +85,17 @@ module.exports = (name, {
   // mixing valve (#1473). The automatic rules (top-up, night boost, draw)
   // never heat the top above this, whatever their own targets say.
   hotWaterLimit = 55,
-  // The `boost` and `manual_on` modes heat the whole tank (#1976): they heat
-  // while the bottom is under boostBottomTarget, and never let the top reach
-  // their top limit. `boost` runs at most 2 h and may heat the top to
-  // boostTopLimit. `manual_on` can run up to 24 h, so it keeps the old top
-  // limit manualOnTopLimit until a mixing valve is fitted (#1473). All in °C.
-  boostBottomTarget = 50,
-  boostTopLimit = 60,
-  manualOnTopLimit = 55,
+  // The `boost` and `manual_on` modes heat the whole tank (#1976, #2074):
+  // they heat while the bottom is under their bottom target (boost:
+  // boostBottomTarget, manual_on: manualOnBottomTarget), and stop when the
+  // top reaches modeTopGuard. The guard protects the taps (no mixing valve,
+  // #1473) if the bottom reading is wrong. All in °C.
+  boostBottomTarget = 60,
+  manualOnBottomTarget = 55,
+  modeTopGuard = 70,
+  // No automatic rule heats a top at or over this (°C), so a boost that
+  // ended with a hot top is not started again by them.
+  automaticTopStop = 60,
   // Night tariff extras (#1911), all off unless set; they need `nightTariff`.
   // nightBoostTarget: from the end of the hold to the end of the night zone,
   // heat the top to this (°C).
@@ -104,14 +110,13 @@ module.exports = (name, {
   drawWindowMinutes = 10,
   // A draw that has not started the element within this time is dropped.
   drawLatchMinutes = 30,
-  // Load stagger: the element does not start while the dishwasher runs or the
-  // main meter's recent mean power is high. Both gates are off without topics.
-  dishwasherTopic,
-  mainPowerTopic,
-  dishwasherOnW = 10,
-  dishwasherHoldMs = 10 * 60 * 1000,
-  mainPowerCapW = 6000,
-  mainPowerMeanMs = 5 * 60 * 1000,
+  // Load gate (#1987): the element does not start while phase A's recent mean
+  // current plus the element's own current is at or over the phase limit.
+  // The element is on phase A. The gate is off without the topic.
+  mainMeterTopic,
+  phaseLimitA = 32,
+  elementCurrentA = 12.5,
+  phaseMeanMs = 5 * 60 * 1000,
   maxLoadInputAgeMs = 10 * 60 * 1000,
   maxInputAgeMs = DEFAULT_MAX_INPUT_AGE_MS,
   // Contactor feedback (#1912): the contactor status topic gives the real
@@ -155,6 +160,11 @@ module.exports = (name, {
   timeZone = 'Europe/Sofia',
   // The name of the boost button in the sentence
   boostButtonName = 'Загрей целия бойлер',
+  // The evening plan (#1985), off unless set; it needs `nightTariff`. When
+  // on, it replaces dayTopUp and nightBoostTarget: the element heats only
+  // the hot water the coming evening is missing. Fields: see
+  // config/automations/boiler-controller-config.js and the docs.
+  eveningPlan,
   telegramWebhookUrl,
   httpPost,
   verbose
@@ -164,14 +174,39 @@ module.exports = (name, {
     default: {
       controlMode: 'automatic',
       manualOverrideExpires: null,
-      externalOnSince: null
+      externalOnSince: null,
+      // The evening plan (#1985): the baths used per evening
+      // ({ 'YYYY-MM-DD': baths }) and the "Бани довечера" value
+      // ({ date, baths } or null).
+      eveningBaths: {},
+      eveningOverride: null,
+      // The evening being measured, kept so a restart does not lose it
+      eveningRun: null
     },
     migrate: ({ version, defaultState, state }) => {
-      return state
+      return {
+        ...state,
+        eveningBaths: state.eveningBaths ?? defaultState.eveningBaths,
+        eveningOverride: state.eveningOverride ?? defaultState.eveningOverride,
+        eveningRun: state.eveningRun ?? defaultState.eveningRun
+      }
     }
   },
 
-  start: ({ mqtt, persistedCache, isEnabled }) => {
+  restartOnEnable: true,
+  start({ mqtt, persistedCache, isEnabled }) {
+    const timers = []
+    this.onDisable = () => {
+      temperatures.stop()
+      for (const timer of timers) clearInterval(timer)
+      persistedCache.externalOnSince = null
+      if (contactorState || heaterOn()) {
+        // The next start must know this OFF, and an ON still on its way, as
+        // the controller's own
+        this.unansweredCommands = [...recentCommands, { state: false, at: Date.now() }]
+        return mqtt.publish(boilerRelayTopic, { state: false })
+      }
+    }
     let currentState = {
       temperatureTop: null,
       temperatureBottom: null,
@@ -227,7 +262,7 @@ module.exports = (name, {
     // after a command shows its result.
     const COMMAND_SETTLE_MS = 10 * 1000
     // Commands of the last commandConfirmMs that no reading has answered yet.
-    let recentCommands = [] // { state, at }
+    let recentCommands = this.unansweredCommands ?? [] // { state, at }
     let externalOn = null // { since }: an outside ON being kept
     let externalOff = null // { since }: an outside OFF being respected
     const commandPending = (state) => commanded !== null && commanded.state === state &&
@@ -257,15 +292,27 @@ module.exports = (name, {
       Date.now() - startedAt < commandConfirmMs
 
     const capped = (target) => Number.isFinite(target) ? Math.min(target, hotWaterLimit) : null
-    const boostTarget = nightTariff ? capped(nightBoostTarget) : null
-    const topUpTarget = nightTariff && dayTopUp ? capped(dayTopUp.target) : null
+    // The evening plan (#1985). Its limits are capped like every other
+    // automatic target; without both limits it stays off.
+    const planNightLimit = nightTariff && eveningPlan ? capped(eveningPlan.nightLimit) : null
+    const planDayLimit = nightTariff && eveningPlan ? capped(eveningPlan.dayLimit) : null
+    const planOn = planNightLimit !== null && planDayLimit !== null
+    const boostTarget = nightTariff && !planOn ? capped(nightBoostTarget) : null
+    const topUpTarget = nightTariff && dayTopUp && !planOn ? capped(dayTopUp.target) : null
     const periodsAt = nightTariff
       ? tariffPeriods(nightTariff, topUpTarget === null ? 0 : dayTopUp.minutesBeforeHold)
       : () => ({ hold: false, dayTopUp: false, nightBoost: false })
 
-    // The top-up or boost in force at a moment, or null.
+    // The top-up or boost in force at a moment, or null. With the evening
+    // plan: the plan's night window (the night boost period) or its day
+    // window (from the planned start to the hold).
     const heatWindowAt = (ms) => {
       const periods = periodsAt(ms)
+      if (planOn) {
+        if (periods.nightBoost) return { reason: 'plan_night', target: planNightLimit }
+        if (planDayOpen(ms, periods)) return { reason: 'plan_day', target: planDayLimit }
+        return null
+      }
       if (periods.dayTopUp && topUpTarget !== null) return { reason: 'day_top_up', target: topUpTarget }
       if (periods.nightBoost && boostTarget !== null) return { reason: 'night_boost', target: boostTarget }
       return null
@@ -276,6 +323,121 @@ module.exports = (name, {
     // comes. After the target is reached once the usual hysteresis applies.
     let lastWindowReason = null
     let windowArmed = false
+
+    // The evening plan (#1985). The plan is for the evening of the local
+    // date: from midnight to midnight it plans that evening, so the night
+    // after midnight heats for the coming evening.
+    const {
+      marginBaths = 1,
+      eveningStart = '19:30',
+      startMarginMinutes = 15,
+      startBaths = 0.25,
+      measureFrom = '18:00',
+      standbyW = 40,
+      boilerMeterTopic,
+      sameWeekdays = 4,
+      historyDays = 56,
+      maxBaths = 15,
+      bathsBySeason,
+      overrideSetTopic,
+      overrideStatusTopic,
+      overrideMaxBaths = 10
+    } = eveningPlan || {}
+    const localAt = boilerPlan.localClock(timeZone)
+    const eveningStartMin = boilerPlan.minutesOfDay(eveningStart)
+    const measureFromMin = boilerPlan.minutesOfDay(measureFrom)
+    const startLitres = startBaths * bathLitres
+    // The stored history is kept for historyDays + this many days, and more
+    // for a weekday with few evenings; the last sameWeekdays evenings are
+    // taken from all of it
+    const HISTORY_EXTRA_DAYS = 14
+    const round1 = (x) => Math.round(x * 10) / 10
+    const round2 = (x) => Math.round(x * 100) / 100
+
+    // The stored history, or nothing when it is broken
+    const history = () => {
+      const h = persistedCache.eveningBaths
+      return h !== null && typeof h === 'object' && !Array.isArray(h) ? h : {}
+    }
+    const overrideFor = (date) => {
+      const o = persistedCache.eveningOverride
+      return o && o.date === date && boilerPlan.validBaths(o.baths, overrideMaxBaths) ? o.baths : null
+    }
+    // The need of the evening of `clock`: the "Бани довечера" value, the
+    // learned mean, or the season table. Never "no need": a broken history
+    // falls back to the table.
+    const needFor = (clock) => {
+      const override = overrideFor(clock.date)
+      if (override !== null) return { need: override, source: 'override' }
+      const learned = boilerPlan.learnedNeed(history(), clock.date, { count: sameWeekdays, maxBaths })
+      if (learned !== null) return { need: learned, source: 'history' }
+      const season = boilerPlan.seasonNeed(bathsBySeason, clock.month, clock.weekday)
+      if (season !== null) return { need: season, source: 'season' }
+      return { need: null, source: 'none' }
+    }
+
+    // The plan now: the target, the litres ready, the shortfall and the
+    // planned start of the day-price heating. Null while the boiler
+    // readings are old or missing. The model is slow, so its result is kept
+    // while its inputs stay the same.
+    let planMemo = { key: null, value: null }
+    const planAt = (ms) => {
+      if (!planOn) return null
+      const clock = localAt(ms)
+      const top = currentState.temperatureTop
+      const bottom = currentState.temperatureBottom
+      if (temperatures.isStale() || !Number.isFinite(top) || !Number.isFinite(bottom)) return null
+      const { need, source } = needFor(clock)
+      const usedBaths = eveningUsedBaths(ms, clock)
+      const key = [clock.date, top, bottom, need, source, usedBaths].join('|')
+      if (planMemo.key !== key) {
+        const cold = boilerTank.coldWaterAt(coldWaterByMonth, ms, timeZone)
+        const profile = boilerTank.gradualProfile(bottom, top, cold, tankModel)
+        const usable = boilerTank.usableLitres(profile, cold, bathTempC, tankModel)
+        // What the tank holds when the top is at the day limit all the way down
+        const capacity = boilerTank.usableLitres(boilerTank.gradualProfile(planDayLimit, planDayLimit, cold, tankModel), cold, bathTempC, tankModel)
+        // Without any need (a broken table) the plan fills the tank
+        // The baths already taken this evening are not planned again
+        const targetLitres = need === null ? capacity : Math.max(0, need + marginBaths - usedBaths) * bathLitres
+        const shortfallLitres = Math.max(0, targetLitres - usable)
+        // The day-price heating stores at most what the tank can hold; the
+        // rest is heated during the baths.
+        const dayLitres = Math.max(0, Math.min(targetLitres, capacity) - usable)
+        const heatMinutes = dayLitres > 0
+          ? boilerPlan.minutesToStore({ profile, cold, bathTempC, litres: usable + dayLitres, powerTable: elementPowerByTempKw, topLimit: planDayLimit, model: tankModel })
+          : 0
+        planMemo = {
+          key,
+          value: {
+            date: clock.date,
+            need,
+            needSource: source,
+            usable,
+            capacity,
+            targetLitres,
+            shortfallLitres,
+            heatMinutes,
+            // Local minutes of the day-price start, or null when no start is planned
+            plannedStartMin: shortfallLitres >= startLitres
+              ? (dayLitres > 0 ? eveningStartMin - heatMinutes - startMarginMinutes : eveningStartMin)
+              : null
+          }
+        }
+      }
+      return planMemo.value
+    }
+
+    // The day window opens at the planned start and then stays open until
+    // the hold, so a plan that moves a little later does not stop and start
+    // the element.
+    let dayOpenDate = null
+    const planDayOpen = (ms, periods) => {
+      if (periods.hold || periods.nightBoost) return false
+      const clock = localAt(ms)
+      if (dayOpenDate === clock.date) return true
+      const plan = planAt(ms)
+      return plan !== null && plan.plannedStartMin !== null && clock.minutes >= plan.plannedStartMin
+    }
 
     // Draw detection: the bottom readings of the last `drawWindowMinutes`.
     // The bottom sensor sits inside the lower serpentine, low in the tank,
@@ -309,63 +471,46 @@ module.exports = (name, {
     // Load inputs. Times are the message's own `_tz` (the time of the reading),
     // or now when it has none. A time in the future counts as now. A reading without a numeric field is ignored.
     const readingTime = (payload) => typeof payload?._tz === 'number' ? Math.min(payload._tz, Date.now()) : Date.now()
-    let mainReadings = [] // { at, watts } within the mean window
-    let newestMainAt = null
-    let lastDishwasherLoadAt = null
-    let newestDishwasherAt = null
+    let phaseReadings = [] // { at, amps } of phase A within the mean window
+    let newestPhaseAt = null
 
     const loadInputs = () => {
       const now = Date.now()
       // The window ends at the newest reading, so a short silence keeps the mean.
-      if (newestMainAt !== null) mainReadings = mainReadings.filter(({ at }) => at >= newestMainAt - mainPowerMeanMs)
+      if (newestPhaseAt !== null) phaseReadings = phaseReadings.filter(({ at }) => at >= newestPhaseAt - phaseMeanMs)
       // Ignored when there is no reading or the newest is too old: a dead meter must not block.
-      const capIgnored = !mainPowerTopic || newestMainAt === null ||
-        now - newestMainAt > maxLoadInputAgeMs
-      const mean = mainReadings.length
-        ? mainReadings.reduce((sum, { watts }) => sum + watts, 0) / mainReadings.length
+      const capIgnored = !mainMeterTopic || newestPhaseAt === null ||
+        now - newestPhaseAt > maxLoadInputAgeMs
+      const mean = phaseReadings.length
+        ? phaseReadings.reduce((sum, { amps }) => sum + amps, 0) / phaseReadings.length
         : null
-      const dishwasherRunning = Boolean(dishwasherTopic) && newestDishwasherAt !== null &&
-        now - newestDishwasherAt <= maxLoadInputAgeMs &&
-        lastDishwasherLoadAt !== null && now - lastDishwasherLoadAt <= dishwasherHoldMs
       return {
-        mainPowerMeanW: mean === null ? null : Math.round(mean),
-        dishwasherRunning,
+        phaseAMeanA: mean === null ? null : Math.round(mean * 10) / 10,
         capIgnored,
-        capExceeded: !capIgnored && mean >= mainPowerCapW
+        capExceeded: !capIgnored && mean !== null && mean + elementCurrentA >= phaseLimitA
       }
     }
     const loadStatus = () => {
-      const { mainPowerMeanW, dishwasherRunning, capIgnored } = loadInputs()
-      return { mainPowerMeanW, dishwasherRunning, capIgnored }
+      const { phaseAMeanA, capIgnored } = loadInputs()
+      return { phaseAMeanA, capIgnored }
     }
 
     // Reasons that must start the element whatever the load. Only the real
     // low-top emergency; the overheat shut-off and the manual and vacation
     // modes never reach the gate (they are not starts by an automatic rule).
     const LOAD_EXEMPT_REASONS = ['emergency_heating_top_cold']
-    // Reasons that skip only the dishwasher gate; the cap still applies. A draw
-    // empties the tank now, and the element and the dishwasher are on
-    // different phases (#1986).
-    const DISHWASHER_EXEMPT_REASONS = ['draw_heating']
 
-    // The one place the gates apply: an automatic rule that would switch the
+    // The one place the gate applies: an automatic rule that would switch the
     // element on while it is off. A running element is never stopped here.
     const gateStart = (result) => {
       if (!result.decision || heaterOn() || LOAD_EXEMPT_REASONS.includes(result.reason)) return result
-      const { dishwasherRunning, capExceeded } = loadInputs()
-      if (dishwasherRunning && !DISHWASHER_EXEMPT_REASONS.includes(result.reason)) {
-        return { decision: false, reason: 'load_wait_dishwasher' }
-      }
-      if (capExceeded) return { decision: false, reason: 'load_wait_main_power' }
+      if (loadInputs().capExceeded) return { decision: false, reason: 'load_wait_phase_a' }
       return result
     }
 
-    // Decide again only when a load reading changes which gate blocks.
+    // Decide again only when a load reading opens or closes the gate.
     let lastGateKey = null
-    const gateKey = () => {
-      const { dishwasherRunning, capExceeded } = loadInputs()
-      return `${dishwasherRunning}/${capExceeded}`
-    }
+    const gateKey = () => String(loadInputs().capExceeded)
     const loadChanged = () => {
       const key = gateKey()
       if (key === lastGateKey) return
@@ -384,14 +529,19 @@ module.exports = (name, {
     // Keeps the result of a mode command for the mode status (#1975), so
     // any client that sends a command can see what became of it and why.
     // result: 'applied' or 'refused'. reason: 'ok', 'top_at_limit' (the top
-    // is at or above the top limit of the mode: boostTopLimit for boost,
-    // manualOnTopLimit for manual_on, hotWaterLimit for the other modes),
-    // 'bottom_at_target' (the bottom is at or
-    // above boostBottomTarget), 'invalid_until' or 'unknown_mode'.
+    // is at or above the top limit of the mode: modeTopGuard for boost and
+    // manual_on, hotWaterLimit for the other modes), 'bottom_at_target' (the
+    // bottom is at or above the bottom target of the mode), 'invalid_until'
+    // or 'unknown_mode'.
     const topLimitOf = (mode) => {
-      if (mode === 'boost') return boostTopLimit
-      if (mode === 'manual_on') return manualOnTopLimit
+      if (mode === 'boost' || mode === 'manual_on') return modeTopGuard
       return hotWaterLimit
+    }
+    // The bottom the mode heats to (#2074); null for the modes without one.
+    const bottomTargetOf = (mode) => {
+      if (mode === 'boost') return boostBottomTarget
+      if (mode === 'manual_on') return manualOnBottomTarget
+      return null
     }
     const commandResult = (mode, result, reason) => {
       currentState.lastCommand = {
@@ -402,7 +552,7 @@ module.exports = (name, {
         top: currentState.temperatureTop,
         bottom: currentState.temperatureBottom,
         limit: topLimitOf(mode),
-        bottomTarget: boostBottomTarget,
+        bottomTarget: bottomTargetOf(mode),
         at: Date.now()
       }
     }
@@ -425,11 +575,13 @@ module.exports = (name, {
       if (verbose) console.log(`[${name}] outside ON ends: ${why}`)
     }
 
-    // Why boost or manual_on cannot heat now (#1976), or null: the top at the
-    // limit of the mode wins over the bottom at boostBottomTarget.
-    const boostLimitReason = (mode, top, bottom) => {
-      if (top !== null && top >= topLimitOf(mode)) return 'top_at_limit'
-      if (bottom !== null && bottom >= boostBottomTarget) return 'bottom_at_target'
+    // Why boost or manual_on cannot heat now (#1976, #2074), or null: the top
+    // at modeTopGuard wins over the bottom at the bottom target of the mode.
+    // `band` lowers both, for the restart of manual_on.
+    const boostLimitReason = (mode, top, bottom, band = 0) => {
+      if (top !== null && top >= topLimitOf(mode) - band) return 'top_at_limit'
+      const bottomTarget = bottomTargetOf(mode)
+      if (bottom !== null && bottomTarget !== null && bottom >= bottomTarget - band) return 'bottom_at_target'
       return null
     }
 
@@ -455,7 +607,7 @@ module.exports = (name, {
       if (externalOff) return { decision: false, reason: 'external_off' }
 
       // An outside ON is kept until the top reaches the stop target in force,
-      // for at most externalOnMaxMs. The night hold, the load gates and the
+      // for at most externalOnMaxMs. The night hold, the load gate and the
       // modes do not stop it; only maxSafe, hotWaterLimit and old inputs do.
       if (externalOn) {
         const target = heatWindowAt(now)?.target ?? comfortMin + hysteresis
@@ -479,9 +631,9 @@ module.exports = (name, {
       }
 
       // boost: heat the whole tank now, whatever the night hold and the load
-      // gates say (#1976): until the bottom reaches boostBottomTarget, but
-      // never the top to boostTopLimit; then go back to automatic. Old
-      // readings and maxSafe stop it first. It heats only on a recent reading
+      // gate says (#1976, #2074): until the bottom reaches boostBottomTarget
+      // (60 °C) or the top modeTopGuard (70 °C); then go back to automatic.
+      // Old readings and maxSafe stop it first. It heats only on a recent reading
       // of both the top and the bottom: before the first reading the limits
       // cannot be checked.
       if (mode === 'boost') {
@@ -490,19 +642,19 @@ module.exports = (name, {
         const done = overheated ? 'top_at_max_safe' : boostLimitReason('boost', top, bottom)
         if (!done) return { decision: true, reason: 'manual_boost' }
         backToAutomatic(`boost done (${done}): top ${top}°C, bottom ${bottom}°C`)
-        // boostTopLimit is a hard stop: the automatic rules do not run on.
+        // modeTopGuard is a hard stop: the automatic rules do not run on.
         if (done === 'top_at_limit') return { decision: false, reason: 'top_at_limit' }
       }
 
       if (mode === 'manual_on') {
-        // Like boost (#1976): on while the bottom is under boostBottomTarget,
-        // but never with the top at manualOnTopLimit (55 °C: it can run 24 h
-        // and there is no mixing valve yet, #1473) or maxSafe.
-        // Once off it starts again when both are hysteresis under them. Old
-        // readings do not stop it (#1743): the limits use the last reading.
+        // Like boost (#1976, #2074): on while the bottom is under
+        // manualOnBottomTarget (55 °C), but never with the top at
+        // modeTopGuard (70 °C) or maxSafe. Once off it starts again when both
+        // are hysteresis under them. Old readings do not stop it (#1743): the
+        // limits use the last reading.
         if (overheated) return { decision: false, reason: 'safety_shutoff_overheated' }
         const band = heaterOn() ? 0 : hysteresis
-        if ((top !== null && top >= manualOnTopLimit - band) || (bottom !== null && bottom >= boostBottomTarget - band)) {
+        if (boostLimitReason('manual_on', top, bottom, band)) {
           return { decision: false, reason: `manual_on_limit_reached${expires}` }
         }
         return { decision: true, reason: `manual_on${expires}` }
@@ -516,11 +668,19 @@ module.exports = (name, {
         return { decision: false, reason: `unknown_mode${expires}` }
       }
 
-      return gateStart(decideAutomatic())
+      const result = gateStart(decideAutomatic())
+      // A plan start that passed the load gate opens the day window for the
+      // rest of the day: a plan that moves a little later on the next reading
+      // must not stop the element it just started.
+      if (result.decision && result.reason === 'plan_day') dayOpenDate = localAt(Date.now()).date
+      return result
     }
 
+    // True while the running element was started by the evening plan
+    let planRun = false
     const decideAutomatic = () => {
       const now = Date.now()
+      if (!heaterOn()) planRun = false
 
       const heatWindow = heatWindowAt(now)
       if ((heatWindow?.reason ?? null) !== lastWindowReason) {
@@ -546,18 +706,23 @@ module.exports = (name, {
         return { decision: false, reason: 'safety_shutoff_overheated' }
       }
 
-      // No rule heats the top to boostTopLimit, also not the cold-bottom and
-      // draw rules below, so a boost that ended there is not started again.
-      if (temperatureTop !== null && temperatureTop >= boostTopLimit) {
+      // No rule heats the top to automaticTopStop (60 °C), also not the
+      // cold-bottom and draw rules below, so a boost that ended with a hot
+      // top is not started again.
+      if (temperatureTop !== null && temperatureTop >= automaticTopStop) {
         return { decision: false, reason: 'top_at_limit' }
       }
 
       // Emergency heating - temperature too low
       if (temperatureTop !== null && temperatureTop < emergencyMin) {
+        planRun = false
         return { decision: true, reason: 'emergency_heating_top_cold' }
       }
 
-      if (temperatureBottom !== null && temperatureBottom < emergencyMin) {
+      // A plan run near the limit must still stop at its own target.
+      const bottomRun = currentState.lastDecisionReason === 'emergency_heating_bottom_cold' && heaterOn()
+      if (temperatureBottom !== null && temperatureBottom < emergencyMin + (bottomRun ? hysteresis : 0)) {
+        planRun = false
         return { decision: true, reason: 'emergency_heating_bottom_cold' }
       }
 
@@ -566,7 +731,7 @@ module.exports = (name, {
       // A draw ends when the element has heated the top to the target. A draw
       // seen while the top is still at the target waits for the top to fall
       // under it (the top is the last to cool), but at most drawLatchMinutes
-      // while the element is off: a start the load gates held back that long
+      // while the element is off: a start the load gate held back that long
       // is not a draw start any more.
       if (drawSeenAt !== null && temperatureTop !== null) {
         if (heaterOn() && temperatureTop >= target) drawSeenAt = null
@@ -578,7 +743,7 @@ module.exports = (name, {
       // element tops the tank up in the cheaper night zone instead. A top
       // under the floor still heats, up to the floor plus the hysteresis.
       // A draw in the hold still starts the element (#1976): large draws
-      // can come in the hold. The cap applies to it, the dishwasher gate does not (#1986).
+      // can come in the hold. The phase A gate applies to it (#1987).
       const holdFrom = nightTariff && nightTariff.floor + (heaterOn() ? hysteresis : 0)
       if (temperatureTop !== null && periodsAt(now).hold && temperatureTop >= holdFrom) {
         if (drawStart) return { decision: true, reason: 'draw_heating' }
@@ -587,6 +752,7 @@ module.exports = (name, {
 
       // Comfort heating
       if (temperatureTop !== null && temperatureTop < comfortMin) {
+        planRun = false
         return { decision: true, reason: 'comfort_heating_insufficient' }
       }
 
@@ -594,30 +760,62 @@ module.exports = (name, {
       if (temperatureTop !== null && solarTemperature !== null) {
         const solarAdvantage = solarTemperature - temperatureTop
 
-        // Solar heating is very effective
-        if (solarAdvantage >= solarAdvantageMin && solarCirculation) {
+        // Only extend solar priority if solar was the reason for stopping.
+        const solarHold = currentState.lastDecisionReason === 'solar_priority_available'
+        if (solarCirculation && solarAdvantage >= solarAdvantageMin - (solarHold ? hysteresis : 0)) {
           return { decision: false, reason: 'solar_priority_available' }
         }
 
         // Solar heating is insufficient
         if (solarAdvantage <= solarDisadvantageMax) {
+          planRun = false
           return { decision: true, reason: 'solar_insufficient_boost_needed' }
         }
       }
 
       // Start on a draw, before the top cools: the element is then already
-      // running while the tank empties (#1911). The cap applies, the dishwasher gate does not (#1986).
+      // running while the tank empties (#1911). The phase A gate applies (#1987).
       if (drawStart) {
         return { decision: true, reason: 'draw_heating' }
       }
 
       // Day-zone top-up before the hold and night-zone boost after it: heat
       // the top to the window's target, with the hysteresis below it.
-      if (heatWindow && temperatureTop !== null) {
+      // The day window stays open once the element really runs in it (not
+      // when a start is only decided: a load gate may hold it back, and the
+      // plan is checked again every tick until then).
+      if (heatWindow && heatWindow.reason === 'plan_day' && heaterOn()) dayOpenDate = localAt(now).date
+      // A plan run ends with its window (the night window at the tariff
+      // change): the rules above are the ones that may still want heat.
+      if (planOn && planRun && heaterOn() && !heatWindow) {
+        planRun = false
+        return { decision: false, reason: 'plan_window_closed' }
+      }
+      // The evening plan heats only while hot water is missing: a stopped
+      // element starts when startBaths or more are missing, a running one
+      // runs until nothing is. With no plan (no fresh readings) the window
+      // heats to its limit as before. When nothing is missing, the comfort
+      // band below decides under comfortMin + hysteresis, so a run started
+      // by the comfort rule still goes on to 50 °C.
+      // Without the readings the plan needs there is no plan run at all.
+      // A plan run ends when its target is met; the comfort hysteresis keeps
+      // only a run that the comfort rule started.
+      let planMet = false
+      if (planOn && heatWindow && temperatureTop !== null && temperatureTop < heatWindow.target) {
+        const plan = planAt(now)
+        planMet = plan === null || !(plan.shortfallLitres > 0) || (!heaterOn() && plan.shortfallLitres < startLitres)
+        if (planMet && (temperatureTop >= comfortMin + hysteresis || (heaterOn() && planRun))) {
+          planRun = false
+          return { decision: false, reason: `${heatWindow.reason}_met` }
+        }
+      }
+      if (heatWindow && temperatureTop !== null && !planMet) {
         if (temperatureTop >= heatWindow.target) {
           return { decision: false, reason: `${heatWindow.reason}_reached` }
         }
         if (heaterOn() || windowArmed || temperatureTop < heatWindow.target - hysteresis) {
+          // Only a run the plan starts is a plan run; a comfort run stays one
+          if (planOn && !heaterOn()) planRun = true
           return { decision: true, reason: heatWindow.reason }
         }
         return { decision: false, reason: `${heatWindow.reason}_reached` }
@@ -663,10 +861,221 @@ module.exports = (name, {
       }
     }
 
+    // The plan for the status (#1985): baths need, margin, target, ready,
+    // shortfall, the planned start and the last measured evening. nextStart:
+    // the time the plan lets the element heat next (now inside a plan
+    // window), or null when nothing is missing or there is no plan.
+    const planStatus = () => {
+      const now = Date.now()
+      const plan = planAt(now)
+      const clock = localAt(now)
+      const base = {
+        date: clock.date,
+        override: overrideFor(clock.date),
+        lastEvening
+      }
+      if (!plan) return { ...base, need: null, needSource: null, nextStart: null }
+      let nextStart = null
+      if (plan.shortfallLitres >= startLitres) {
+        const periods = periodsAt(now)
+        const window = heatWindowAt(now)
+        // At the window's limit the tank cannot take heat now: no start
+        if (window) {
+          // The window's rule starts the element now only below the target,
+          // and (stopped, not armed) below the target less the hysteresis
+          const top = currentState.temperatureTop
+          const startsNow = top === null || (top < window.target &&
+            (heaterOn() || windowArmed || top < window.target - hysteresis))
+          nextStart = startsNow ? now : null
+        }
+        else if (periods.hold && Number.isFinite(periods.minutesToNightBoost)) nextStart = now + periods.minutesToNightBoost * 60 * 1000
+        else if (plan.plannedStartMin !== null) nextStart = now + Math.max(0, plan.plannedStartMin - clock.minutes) * 60 * 1000
+      }
+      return {
+        ...base,
+        need: plan.need === null ? null : round1(plan.need),
+        needSource: plan.needSource,
+        marginBaths,
+        targetBaths: round1(plan.targetLitres / bathLitres),
+        bathsReady: round1(plan.usable / bathLitres),
+        capacityBaths: round1(plan.capacity / bathLitres),
+        shortfallBaths: round1(plan.shortfallLitres / bathLitres),
+        heatMinutes: plan.heatMinutes,
+        nextStart
+      }
+    }
+
+    // The evening use (#1985): from measureFrom to midnight, an energy
+    // balance on the tank model. The element energy is the boiler meter's
+    // counter, or the model's element power while the element runs. An
+    // evening with a gap (a restart, a stop of over 5 min), no fresh
+    // readings at either end, or a result out of range is not stored. The
+    // evening under measurement is kept in the cache, so a restart does not
+    // lose it; a gap in the element energy matters only without the meter.
+    const MAX_TICK_GAP_MS = 5 * 60 * 1000
+    let evening = null // { date, startAt, start, cold, meterStart, estKwh, lastAt, broken, unmeasured }
+    let lastEvening = null // { date, baths, elementKwh, energySource } of the last stored evening
+    let meter = null // { tot, at }: the last boiler meter reading
+    const meterFresh = () => meter !== null && Date.now() - meter.at <= maxLoadInputAgeMs
+    const freshTemps = () => !temperatures.isStale() &&
+      Number.isFinite(currentState.temperatureTop) && Number.isFinite(currentState.temperatureBottom)
+    // The element's mean power now, from the model's water at the element
+    const elementKwNow = (cold) => {
+      const profile = boilerTank.gradualProfile(currentState.temperatureBottom, currentState.temperatureTop, cold, tankModel)
+      return boilerTank.elementPowerKw(elementPowerByTempKw, profile[tankModel.elementLayer])
+    }
+
+    const startEvening = (now, clock) => {
+      const cold = boilerTank.coldWaterAt(coldWaterByMonth, now, timeZone)
+      evening = {
+        date: clock.date,
+        startAt: now,
+        start: { top: currentState.temperatureTop, bottom: currentState.temperatureBottom },
+        cold,
+        meterStart: meterFresh() ? meter.tot : null,
+        estKwh: 0,
+        lastAt: now,
+        broken: freshTemps() ? null : 'no fresh temperature at the start',
+        // Why the model's element energy is not complete, or null
+        unmeasured: null
+      }
+      saveEvening()
+    }
+
+    // A copy, so the cache sees one whole new value
+    const saveEvening = () => { persistedCache.eveningRun = evening ? { ...evening, start: { ...evening.start } } : null }
+    const restoreEvening = () => {
+      const r = persistedCache.eveningRun
+      const valid = r && typeof r === 'object' && typeof r.date === 'string' &&
+        [r.startAt, r.cold, r.estKwh, r.lastAt].every(Number.isFinite) &&
+        Number.isFinite(r.start?.top) && Number.isFinite(r.start?.bottom)
+      evening = valid ? { ...r, start: { ...r.start }, meterStart: Number.isFinite(r.meterStart) ? r.meterStart : null } : null
+      if (!valid) persistedCache.eveningRun = null
+    }
+
+    // The element energy of an evening so far: the meter counter, or the
+    // model's estimate
+    const eveningEnergy = (rec) => {
+      const metered = Number.isFinite(rec.meterStart) && meterFresh() &&
+        meter.tot >= rec.meterStart && meter.tot - rec.meterStart < 24
+      return { metered, kwh: metered ? meter.tot - rec.meterStart : rec.estKwh }
+    }
+
+    // The baths taken so far this evening, for the plan: 0 without a
+    // measurement or fresh readings
+    const eveningUsedBaths = (now, clock) => {
+      if (!evening || evening.date !== clock.date || evening.broken || !freshTemps()) return 0
+      const baths = boilerPlan.eveningBaths({
+        start: evening.start,
+        end: { top: currentState.temperatureTop, bottom: currentState.temperatureBottom },
+        elementKwh: eveningEnergy(evening).kwh,
+        hours: (now - evening.startAt) / 3600000,
+        standbyW,
+        cold: evening.cold,
+        bathLitres,
+        bathTempC,
+        model: tankModel
+      })
+      return Number.isFinite(baths) ? round1(Math.max(0, baths)) : 0
+    }
+
+    const finishEvening = (rec, now, clock) => {
+      const skip = (why) => { if (verbose) console.log(`[${name}] evening ${rec.date} not stored: ${why}`) }
+      if (rec.broken) return skip(rec.broken)
+      // A gap is in rec.unmeasured; it matters only without the meter
+      if (clock.minutes > 10) return skip('no reading at midnight')
+      if (!freshTemps()) return skip('no fresh temperature at the end')
+      const { metered, kwh: elementKwh } = eveningEnergy(rec)
+      // Without the meter, an element that ran with no energy data would
+      // give a too small use
+      if (rec.unmeasured && !metered) return skip(rec.unmeasured)
+      const baths = boilerPlan.eveningBaths({
+        start: rec.start,
+        end: { top: currentState.temperatureTop, bottom: currentState.temperatureBottom },
+        elementKwh,
+        hours: (now - rec.startAt) / 3600000,
+        standbyW,
+        cold: rec.cold,
+        bathLitres,
+        bathTempC,
+        model: tankModel
+      })
+      // A small negative result is a quiet evening within the model error
+      if (!Number.isFinite(baths) || baths < -0.5 || baths > maxBaths) return skip(`result out of range (${baths})`)
+      const value = round2(Math.max(0, baths))
+      // Keep the evenings the need can still use, and a little more
+      const keepFrom = boilerPlan.dayNumber(rec.date) - historyDays - HISTORY_EXTRA_DAYS
+      const all = Object.keys(history()).map((date) => ({ date, day: boilerPlan.dayNumber(date) }))
+        .filter(({ day }) => day !== null).sort((x, y) => y.day - x.day)
+      // The newest sameWeekdays + 2 evenings of each weekday are always
+      // kept, however old, so the need can be learned after a long pause
+      const seen = {}
+      const keepDates = new Set(all.filter(({ day }) => {
+        const k = ((day % 7) + 7) % 7
+        seen[k] = (seen[k] || 0) + 1
+        return day >= keepFrom || seen[k] <= sameWeekdays + 2
+      }).map(({ date }) => date))
+      const kept = Object.fromEntries(Object.entries(history()).filter(([date]) => keepDates.has(date)))
+      persistedCache.eveningBaths = { ...kept, [rec.date]: value }
+      lastEvening = { date: rec.date, baths: value, elementKwh: round2(elementKwh), energySource: metered ? 'meter' : 'model' }
+      if (verbose) console.log(`[${name}] evening ${rec.date}: ${value} baths (element ${round2(elementKwh)} kWh, ${metered ? 'meter' : 'model'})`)
+    }
+
+    // "Бани довечера": the value and its date, retained for Home Assistant
+    // A publish that a disabled bot cannot make is sent again once enabled
+    let overrideUnsent = false
+    const publishOverride = () => {
+      if (!overrideStatusTopic) return
+      if (isEnabled && !isEnabled()) {
+        overrideUnsent = true
+        return
+      }
+      overrideUnsent = false
+      const o = persistedCache.eveningOverride
+      mqtt.publish(overrideStatusTopic, { value: o ? o.baths : null, date: o ? o.date : null }, { retain: true })
+    }
+    // The value clears itself when its evening is over (at midnight)
+    const clearOldOverride = (clock) => {
+      const o = persistedCache.eveningOverride
+      if (o && o.date !== clock.date) {
+        persistedCache.eveningOverride = null
+        if (verbose) console.log(`[${name}] evening baths override for ${o.date} cleared`)
+        publishOverride()
+      }
+    }
+
+    // Once a minute: the evening measurement and the override clearing
+    const eveningTick = () => {
+      if (!planOn) return
+      const now = Date.now()
+      const clock = localAt(now)
+      // The energy since the last tick is added first, then a finished
+      // evening is closed
+      if (evening) {
+        const dt = now - evening.lastAt
+        if (dt > MAX_TICK_GAP_MS) evening.unmeasured = evening.unmeasured || 'a gap in the measurement'
+        else if (heaterOn() && freshTemps()) evening.estKwh += elementKwNow(evening.cold) * dt / 3600000
+        else if (heaterOn()) evening.unmeasured = evening.unmeasured || 'the element ran without fresh readings'
+        evening.lastAt = now
+      }
+      if (evening && evening.date !== clock.date) {
+        finishEvening(evening, now, clock)
+        evening = null
+      }
+      if (!evening && clock.minutes >= measureFromMin && clock.minutes < measureFromMin + 5) {
+        // Only at the start of the evening: one started later would miss use
+        startEvening(now, clock)
+      }
+      saveEvening()
+      clearOldOverride(clock)
+      if (overrideUnsent) publishOverride()
+    }
+
     // Hot water used today (#2034): one step of the energy balance a minute.
-    // It only reads the inputs and feeds the status; it sends no command.
+    // It only reads the inputs and feeds the status; it sends no command. The
+    // meter reading and freshTemps are shared with the evening plan above.
     const {
-      boilerMeterTopic,
+      boilerMeterTopic: usageMeterTopic,
       maxMeterAgeMs = 5 * 60 * 1000,
       solarSettleMinutes = 10,
       stepMs = 60 * 1000,
@@ -679,23 +1088,20 @@ module.exports = (name, {
       bathTempC,
       model: tankModel
     })
-    let meter = null // the last meter reading: { tot, at }
     let meterAtLastStep = null // the meter reading at the last step, null when old
     let lastStepAt = null
     let solarSeenAt = null // the last time the solar pump ran
     const readAt = { top: null, bottom: null } // when the last readings were made
-    const tempsFresh = () => !temperatures.isStale() &&
-      Number.isFinite(currentState.temperatureTop) && Number.isFinite(currentState.temperatureBottom)
     // The element energy (kWh) since the last step: the meter's counter when
     // it is fresh at both steps, else the model's element power while the
     // element is on.
     const elementKwh = (now, top, bottom, cold) => {
-      const meterFresh = meter !== null && now - meter.at <= maxMeterAgeMs
+      const isFresh = meter !== null && now - meter.at <= maxMeterAgeMs
       const before = meterAtLastStep
-      meterAtLastStep = meterFresh ? meter : null
+      meterAtLastStep = isFresh ? meter : null
       if (lastStepAt === null) return 0
       const hours = (now - lastStepAt) / 3600000
-      if (meterFresh && before !== null) {
+      if (isFresh && before !== null) {
         const kwh = meter.tot - before.tot
         // A counter that went back or jumped (a meter swap, a bad read) is no
         // energy: at most 5 kW over the time between the two meter readings,
@@ -718,13 +1124,13 @@ module.exports = (name, {
       // A reading made before the settle time ended is no baseline either.
       const settledAt = solarSeenAt === null ? -Infinity : solarSeenAt + solarSettleMinutes * 60 * 1000
       const solar = now < settledAt || Math.min(readAt.top, readAt.bottom) < settledAt
-      const fresh = tempsFresh() && !solar
+      const fresh = freshTemps() && !solar
       const kwh = fresh ? elementKwh(now, top, bottom, cold) : null
       if (!fresh) meterAtLastStep = null
       usage.step({ at: now, readAt: [readAt.top, readAt.bottom], top: fresh ? top : null, bottom: fresh ? bottom : null, cold, elementKwh: kwh })
       lastStepAt = fresh ? now : null
     }
-    const usageStatus = () => usage.status(Date.now(), tempsFresh())
+    const usageStatus = () => usage.status(Date.now(), freshTemps())
 
     // The status for monitoring: heaterState is the real state of the element
     // (see heaterOn), contactorState the last contactor status (null: none
@@ -745,7 +1151,8 @@ module.exports = (name, {
       solarCirculation: currentState.solarCirculation,
       load: loadStatus(),
       ...bathStatus(),
-      ...usageStatus()
+      ...usageStatus(),
+      ...(planOn && { plan: planStatus() })
     })
 
     const updateHeaterState = () => {
@@ -887,40 +1294,21 @@ module.exports = (name, {
       }
     })
 
-    if (mainPowerTopic) {
-      mqtt.subscribe(mainPowerTopic, (payload) => {
-        const watts = payload?.total_p
-        if (typeof watts !== 'number' || isNaN(watts)) return
+    if (mainMeterTopic) {
+      mqtt.subscribe(mainMeterTopic, (payload) => {
+        const amps = payload?.ac
+        if (typeof amps !== 'number' || !Number.isFinite(amps)) return
         const at = readingTime(payload)
-        mainReadings.push({ at, watts })
-        newestMainAt = Math.max(newestMainAt ?? at, at)
+        phaseReadings.push({ at, amps })
+        newestPhaseAt = Math.max(newestPhaseAt ?? at, at)
         loadChanged()
       })
+      // A reading that gets too old opens the gate with no new reading; look every 30 s.
+      timers.push(setInterval(loadChanged, 30 * 1000))
     }
 
-    if (dishwasherTopic) {
-      mqtt.subscribe(dishwasherTopic, (payload) => {
-        const watts = payload?.p
-        if (typeof watts !== 'number' || isNaN(watts)) return
-        const at = readingTime(payload)
-        newestDishwasherAt = Math.max(newestDishwasherAt ?? at, at)
-        if (watts > dishwasherOnW) lastDishwasherLoadAt = Math.max(lastDishwasherLoadAt ?? at, at)
-        loadChanged()
-      })
-    }
-
-    // A hold or a window that runs out needs no new reading; look every 30 s.
-    if (mainPowerTopic || dishwasherTopic) setInterval(loadChanged, 30 * 1000).unref?.()
-
-    if (boilerMeterTopic) {
-      mqtt.subscribe(boilerMeterTopic, (payload) => {
-        const tot = payload?.tot
-        if (typeof tot !== 'number' || !Number.isFinite(tot)) return
-        meter = { tot, at: readingTime(payload) }
-      })
-    }
     usageStep()
-    setInterval(usageStep, stepMs).unref?.()
+    timers.push(setInterval(usageStep, stepMs))
 
     if (contactorStatusTopic) {
       mqtt.subscribe(contactorStatusTopic, (payload) => {
@@ -970,7 +1358,43 @@ module.exports = (name, {
         updateHeaterState()
       })
       // Decide without the contactor state if it does not come.
-      setTimeout(updateHeaterState, commandConfirmMs).unref?.()
+      timers.push(setTimeout(updateHeaterState, commandConfirmMs))
+    }
+
+    // One reader of the boiler meter for the evening plan and the hot water
+    // count: with a handler each, the second could replace the first.
+    const meterTopic = (planOn && boilerMeterTopic) || usageMeterTopic
+    if (meterTopic) {
+      mqtt.subscribe(meterTopic, (payload) => {
+        const tot = payload?.tot
+        if (typeof tot !== 'number' || !Number.isFinite(tot)) return
+        meter = { tot, at: readingTime(payload) }
+      })
+    }
+
+    // "Бани довечера" (#1985): a number of baths for this evening, from 0 to
+    // overrideMaxBaths, as a number, a text or { value }. An empty value
+    // clears it. It only changes the need, never the limits.
+    if (planOn && overrideSetTopic) {
+      mqtt.subscribe(overrideSetTopic, (payload) => {
+        const raw = payload !== null && typeof payload === 'object' ? payload.value : payload
+        const now = Date.now()
+        if (raw === null || raw === undefined || (typeof raw === 'string' && ['', 'None'].includes(raw.trim()))) {
+          persistedCache.eveningOverride = null
+        } else {
+          const baths = typeof raw === 'string' ? Number(raw) : raw
+          if (!boilerPlan.validBaths(baths, overrideMaxBaths)) {
+            console.log(`[${name}] evening baths refused: a number from 0 to ${overrideMaxBaths} (got ${JSON.stringify(raw)?.slice(0, 64)})`)
+            publishOverride()
+            return
+          }
+          persistedCache.eveningOverride = { date: localAt(now).date, baths: round1(baths) }
+        }
+        if (verbose) console.log(`[${name}] evening baths override: ${JSON.stringify(persistedCache.eveningOverride)}`)
+        publishOverride()
+        updateHeaterState()
+        mqtt.publish(finalAutomationStatusTopic, automationStatus())
+      })
     }
 
     // Control mode topic
@@ -1026,11 +1450,11 @@ module.exports = (name, {
           const bottom = currentState.temperatureBottom
           const limitReason = boostLimitReason(newMode, top, bottom)
           // A boost ends when the bottom reaches boostBottomTarget or the top
-          // boostTopLimit. Already there, it would end at once, so it is
+          // modeTopGuard. Already there, it would end at once, so it is
           // refused and the mode and its end time stay as they were (#1975,
-          // #1976).
+          // #1976, #2074).
           if (newMode === 'boost' && limitReason) {
-            console.log(`[${name}] boost refused (${limitReason}): top ${top}°C (limit ${topLimitOf(newMode)}°C), bottom ${bottom}°C (target ${boostBottomTarget}°C)`)
+            console.log(`[${name}] boost refused (${limitReason}): bottom ${bottom}°C (target ${boostBottomTarget}°C), top ${top}°C (guard ${modeTopGuard}°C)`)
             refuseCommand(newMode, limitReason)
             return
           }
@@ -1084,6 +1508,16 @@ module.exports = (name, {
 
     // Initial decision and status
     lastGateKey = gateKey()
+    if (planOn) {
+      restoreEvening()
+      clearOldOverride(localAt(Date.now()))
+      publishOverride()
+      // A plan window opens on time without a new reading
+      timers.push(setInterval(() => {
+        eveningTick()
+        updateHeaterState()
+      }, 60 * 1000))
+    }
     updateHeaterState()
     publishControlModeStatus()
 
@@ -1101,12 +1535,12 @@ module.exports = (name, {
     // One status soon after start (#1696): the heartbeat comes only after 15
     // minutes, so a restart left a hole in automation_status. The short wait
     // lets the retained inputs arrive first.
-    setTimeout(() => {
+    timers.push(setTimeout(() => {
       updateHeaterState()
       publishStatus('startup', { startup: true })
-    }, startupStatusDelayMs).unref?.()
+    }, startupStatusDelayMs))
 
-    const heartbeatInterval = setInterval(() => {
+    timers.push(setInterval(() => {
       // No input arrives during an outage, so decide here too: a manual mode
       // must still expire on time.
       updateHeaterState()
@@ -1115,7 +1549,8 @@ module.exports = (name, {
       if (verbose) {
         console.log(`[${name}] heartbeat: ${currentState.controlMode}, heater=${heaterOn()}, temps: top=${currentState.temperatureTop}°C`)
       }
-    }, 15 * 60 * 1000) // 15 minutes
+    }, 15 * 60 * 1000)) // 15 minutes
+    for (const timer of timers) timer.unref?.()
 
     if (verbose) {
       console.log(`[${name}] boiler controller started with config:`, {
@@ -1128,15 +1563,18 @@ module.exports = (name, {
         nightTariff,
         hotWaterLimit,
         boostBottomTarget,
-        boostTopLimit,
-        manualOnTopLimit,
+        manualOnBottomTarget,
+        modeTopGuard,
+        automaticTopStop,
         nightBoostTarget: boostTarget,
+        eveningPlan: planOn ? eveningPlan : null,
         dayTopUp: topUpTarget === null ? null : { minutesBeforeHold: dayTopUp.minutesBeforeHold, target: topUpTarget },
         drawDropK,
         drawWindowMinutes,
         drawLatchMinutes,
-        dishwasherTopic,
-        mainPowerTopic,
+        mainMeterTopic,
+        phaseLimitA,
+        elementCurrentA,
         contactorStatusTopic,
         externalOnMaxMs: externalOnMaxMs / 60000 + ' minutes',
         externalOffHoldMs: externalOffHoldMs / 60000 + ' minutes',

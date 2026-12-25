@@ -12,7 +12,8 @@
 #   4. a read-only mounted config file of `broker` changes: only `broker` is
 #      recreated, not `client`, which depends on it. Compose 2.18 recreates the
 #      dependents of a recreated service when they are passed to `up` (even
-#      with --no-deps), so deploy_up passes only the predicted services.
+#      with --no-deps), so deploy_up passes only the predicted services;
+#   5. one of the two services is stopped: get_running_services_count says 1.
 #
 # Needs docker and network access (compose binary from GitHub, image from GHCR).
 # Usage: scripts/tests/compose-real.sh
@@ -139,5 +140,9 @@ if [ "$(started client)" != "$c1" ]; then
 else
     echo "note: this compose did not recreate the dependent even with every service passed"
 fi
+
+dc_run stop -t 1 client
+[ "$(get_running_services_count)" = 1 ] || fail "expected only broker to be running"
+pass "running service count is one after stopping client"
 
 echo "all checks passed"

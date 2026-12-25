@@ -34,8 +34,8 @@ The deployment system uses prebuilt Docker images stored in GitHub Container Reg
 │                      Production Server                           │
 ├─────────────────────────────────────────────────────────────────┤
 │  ./scripts/deploy.sh          (the stack keeps running)          │
-│    1. ZFS snapshot of all data (about a second)                  │
-│    2. Update code, pull new images                               │
+│    1. Update code, pull new images (one at a time, with retries) │
+│    2. ZFS snapshot of all data (about a second)                  │
 │    3. Pin images by digest, hash mounted config files            │
 │    4. docker compose up: only changed services are recreated    │
 │    5. Health gate on the recreated services                      │
@@ -64,6 +64,8 @@ Options:
   --allow-red-ci      Deploy even when the commit's ci-unified run is not green
   --digests           Deploy exactly the signed image digests CI recorded for
                       the commit; never look an image tag up (needs gh)
+  --allow-tag-sources With --digests: also deploy a file in which CI read some
+                      digests from the SHA tag (source "tag"); refused without it
 ```
 
 **Examples:**
@@ -75,6 +77,7 @@ Options:
 ./scripts/deploy.sh -t abc1234 -y        # Deploy without confirmation
 ./scripts/deploy.sh --skip-snapshot      # Deploy without a snapshot (requires confirmation)
 ./scripts/deploy.sh --digests -t abc1234 # Deploy the signed digests of a commit
+./scripts/deploy.sh --digests --allow-tag-sources -t abc1234 # ...also with "tag" sources
 ```
 
 **Deploying without a snapshot (`--skip-snapshot`):**
@@ -129,7 +132,7 @@ The backup name is **required**. `.pre-upgrade-backup` can be weeks older than t
 ./scripts/rollback.sh -y 2026_01_17_14_30_00 # ...without confirmation
 ```
 
-If the restore fails, it `start`s the existing (stopped) containers again rather than recreating them; the previous version is started with `up -d --no-build --pull never`, and the deploy override (whose pins point at the version being rolled back from) is deleted.
+The target version must be `latest` or a commit that exists in the local repository; otherwise it stops with an error before it stops any service. If the restore or the code checkout fails, it `start`s the existing (stopped) containers again rather than recreating them (after a failed checkout the databases are already the restored ones); the previous version is started with `up -d --no-build --pull never`, and the deploy override (whose pins point at the version being rolled back from) is deleted.
 
 ### backup.sh
 
@@ -209,8 +212,10 @@ The script:
 2. Shows the deployment plan and asks for confirmation. Then **waits for the images**: CI pushes the images of a commit some minutes after the merge. Every homy image that the new commit's `docker-compose.yml` names with `${IMAGE_TAG}` is checked in the registry (`docker manifest inspect`, in parallel, each with a 60 s timeout); while one is missing, the missing ones are checked again every `IMAGE_WAIT_INTERVAL` (30 s), for up to `IMAGE_WAIT_SECONDS` (1800 s). If one is still missing then, it stops with the image and tag in the message, before the snapshot: nothing was changed (#1748).
 
    Then it **waits for a green CI run**: the images exist as soon as CI has built them, before its tests run, so they say nothing about the tests. It reads the commit's `ci-unified` runs from the public GitHub API (no token needed) every `CI_WAIT_INTERVAL` (120 s). It goes on when one run succeeded (a green re-run or `force_rebuild` counts); it stops when the runs failed, or when no run is green after `CI_WAIT_SECONDS` (3600 s, also when GitHub does not answer). Both stops are before the snapshot: nothing was changed. `--allow-red-ci` skips this check; `--tag latest` skips it too, because CI moves `latest` only after all tests passed. A tag that is not a known commit is refused without `--allow-red-ci` (#1550).
-3. **Takes the snapshot** (`snapshot.sh`) before anything else. If it fails, the deploy stops here: the code, the images and every container are untouched.
-4. Updates the code to `origin/master` and pulls the images for that commit. If the pull fails, the code is put back and nothing is restarted.
+3. **Checks that a snapshot can be taken** (`snapshot.sh --check`). If it cannot, the deploy stops here: nothing was changed. (The check runs with the old code; the real snapshot, step 4b, runs with the new code, so a commit that changes the mounts can still fail there. The check also records which dataset holds the running stack's data, and the real snapshot is refused when the new code keeps the data on a different dataset, so a restart never happens without the running data covered.)
+4. Updates the code to `origin/master` and pulls the images for that commit, **one image at a time** (`COMPOSE_PARALLEL_LIMIT` defaults to 1) and **tried again** when a pull fails (`PULL_ATTEMPTS`, default 4, with `PULL_RETRY_DELAY` seconds between tries, default 10). GHCR sometimes answers many parallel requests with a TLS handshake timeout (#1698). The pull counts only when compose exits 0 and every image of a service with a `build` section is on the host; `PULL_ATTEMPTS` and `PULL_RETRY_DELAY` must be numbers or the deploy stops before pulling. `--digests` pulls the same way, with the signed digest override on every try. If the pull still fails, the code is put back and nothing is restarted. No snapshot exists yet, so a failed pull leaves none.
+4a. Between the code update and the pull of step 4, runs [`check-subnets.sh`](#network-topology-changes-need-a-manual-network-recreate) on the updated code and this host's `.env`. Only two results stop the deploy there, before the pull, the snapshot or any restart, with the code put back: a pinned subnet that overlaps a Docker network, a route in the main routing table or another pinned subnet (exit 1), and a `docker compose config` that fails (exit 2). A check that cannot run (exit 3: no `jq`, no Node 18+ and no node image already on the host, and so on) is a warning and the deploy goes on; nothing is pulled for it. A version without the script (a `--tag` rollback to an older commit) skips it with a warning (#1559).
+4b. **Takes the snapshot** (`snapshot.sh`), after the pull. If it fails, the code is put back and nothing is restarted.
 5. Writes `docker-compose.deploy.yml` (not in git): every service pinned to its image **digest** and labelled with a hash of the host files it mounts (see [Recreating only what changed](#recreating-only-what-changed)).
 6. Refuses (before restarting anything) when a service has more than one container, for example a leftover `<id>_<name>` container from an interrupted recreate: neither the change detection nor the gate could tell which one counts. Remove the leftover by hand.
 7. Works out which services to recreate: those whose config hash (`docker compose config --hash`) differs from the `com.docker.compose.config-hash` label of their container, those with no container, and those whose container is stopped. It logs them and runs `docker compose up -d --no-build --pull never --no-deps` for **only those services**, under a time limit (`COMPOSE_TIMEOUT`, 600 s; a timeout is a failed `up`). If nothing changed, `up` is not run at all. Nothing is stopped first.
@@ -412,8 +417,8 @@ the exact images CI recorded for the commit, and never looks a tag up.
      first master commit after this feature, a base whose list was not
      published, or a base CI compared against the empty tree. Every such
      image is named in a warning and in the file's `sources`, and
-     `deploy.sh --digests` prints a warning line for each service of such an
-     image before the pull (it does not refuse it).
+     `deploy.sh --digests` refuses the file unless `--allow-tag-sources` is
+     given (below).
 
    The SHA tag is still looked up for every image; when it points somewhere
    else than the build or the base list, a warning says so (plain `deploy.sh`
@@ -447,13 +452,28 @@ accepts the commit. The workflow summary then shows the digests as
 "failure (not blocking)" with a warning; re-run the failed jobs to publish the
 list. `deploy.sh --digests` refuses a commit without a valid list by itself.
 
+**Stage 5B and the signed base list (#2035).** Stage 5B gives each image
+this commit did not rebuild its SHA tag by copying a manifest of the base
+commit. `scripts/ci/retag-source.sh` chooses it: the digest in the base
+commit's signed `image-digests.json`, checked exactly as `deploy.sh --digests`
+checks it. A digest cannot be re-pointed, so a base tag that someone
+re-pointed before 5B runs does not end up under the new commit's tag, and
+plain `deploy.sh` (by tag) gets the same image as `--digests`. Only when the
+base has no usable list does 5B copy the base commit's SHA tag, with a
+warning in the run: the list was never published (404), it cannot be
+downloaded, its signature or commit does not check out, it has no sha256
+digest for the image, or the registry does not have that digest. 5B never
+fails for these reasons, so they do not make a master run red. On a pull
+request, stage 5D asks the script, for every image of the dry-run commit,
+what 5B would copy, and checks that it is the digest of the signed list.
+
 **What is still trusted:** GitHub-hosted runners and the `GITHUB_TOKEN` of
 the run (they push the images and sign the file); GHCR to store a pushed
 manifest under its digest (a digest is a hash of the content, so it cannot
 be re-pointed); the Sigstore signature and GitHub's OIDC identity; and, for
-images with source `tag`, the SHA tag between stage 3/5B and 5D. Every later
-commit that re-tags such an image inherits that digest through the signed
-chain of base lists.
+images with source `tag` (only deployed with `--allow-tag-sources`), the SHA
+tag between stage 3/5B and 5D. Every later commit that re-tags such an image
+inherits that digest through the signed chain of base lists.
 
 On a pull request from this repository, stages 5D and 5E are a dry run: they
 record the digests of the newest master commit with a green push run (with
@@ -475,15 +495,20 @@ Nothing is published.
 3. Checks the signature with `gh attestation verify` (below). It refuses when
    the check fails, when the file is for another commit, or when a value is not
    `ghcr.io/groupsky/homy/IMAGE@sha256:<digest>`.
-4. Checks that every digest is in the registry (`docker manifest inspect`).
-5. Steps 1-4 happen before the snapshot; a refusal there changes nothing.
-6. After the code checkout it pins each compose service to its digest. A
+4. Refuses a file in which a service's image has the source `tag` (CI read
+   its digest from the SHA tag, not from the build or a signed base list),
+   unless `--allow-tag-sources` is given. The refusal names the services.
+   With the flag, it prints one warning line for each of them before the
+   pull. See "When `--allow-tag-sources` is needed" below.
+5. Checks that every digest is in the registry (`docker manifest inspect`).
+6. Steps 1-5 happen before the snapshot; a refusal there changes nothing.
+7. After the code checkout it pins each compose service to its digest. A
    service with no digest in the file, a digest of another image, or a
    service with no image at all (a build-only service, for example from a
    host override), is refused before anything is pulled (the code goes back).
-7. Pulls with that override on top, so compose pulls digests, not tags, and
+8. Pulls with that override on top, so compose pulls digests, not tags, and
    checks that every digest is on the host after the pull.
-8. A failed deploy rolls back to the digests that were running (the deploy
+9. A failed deploy rolls back to the digests that were running (the deploy
    override `docker-compose.deploy.yml` from before), without a pull. If that
    file is missing (for example the first deploy after a manual `up`), the
    rollback stops and further deploys are blocked, as for any failed rollback.
@@ -499,7 +524,39 @@ is used only if it is already on the host; it is not pulled by tag.
 The host needs the GitHub CLI (`gh`). The check reads only the bundle file
 and Sigstore's public trust root, so `gh` does not need a login.
 
-The tag mode (no `--digests`) is unchanged.
+The tag mode (no `--digests`) is unchanged; `--allow-tag-sources` without
+`--digests` is refused.
+
+**When `--allow-tag-sources` is needed:** only for a commit whose
+`image-digests.json` has a `"tag"` source. That happens when CI had no other
+digest for an image it re-tagged:
+
+- the first master commit after signed image digests (#2031): its base had no
+  list yet (commit `ebf8fe7`, where all images have the source `tag`);
+- a commit whose base commit's list was not published (stages 5D-5F of the
+  base failed or were not re-run), or whose base list did not check out;
+- a commit CI compared against the empty tree while some image was re-tagged.
+
+Use the flag only after you checked the named images some other way, for
+example that each digest is the one the build of that image pushed (the
+stage 3 "Build App Images" log of the run that built it shows the digest of
+its push; a "Retag" log only shows the tag it copied). The flag trusts
+the SHA tag as it was when CI read it.
+
+**The refusal covers only that commit.** The next master commit that does
+not rebuild such an image copies its digest from the signed list of its base
+(stage 5B) and records it with the source `base`, not `tag`. So a later
+commit is deployed without the flag, and it runs the same digest. A deploy of
+a later commit is therefore no check of these images: check them as above,
+or rebuild them (`force_rebuild=true`, see `.github/workflows/CLAUDE.md`).
+Marking such digests `tag` again in each later list would make every deploy
+need the flag until a full rebuild; that is not done.
+
+Check the sources of a commit with:
+
+```bash
+curl -sfL https://github.com/groupsky/homy/releases/download/image-digests-<SHA>/image-digests.json | jq .sources
+```
 
 **Check a file by hand:**
 
@@ -581,8 +638,15 @@ user specified IP address is supported only when connecting to networks with use
 change cannot be applied that way. Deploy such a change by hand instead:
 
 ```bash
-# 1. Add any new variables to .env FIRST, and confirm nothing is unset.
-docker compose config >/dev/null   # aborts on a missing required variable
+# 1. Add any new variables to .env FIRST, then check THIS host. It reads the
+#    host's own .env (not example.env), runs `docker compose config` (aborts on
+#    a missing required variable), and fails if a pinned subnet overlaps an
+#    existing Docker network, a host route or another pinned subnet.
+#    It stops, pulls and changes nothing. Exit 0 ok (read the warnings),
+#    1 overlap, 2 compose config failed, 3 the check could not run.
+#    Run this step alone, not pasted with the rest: go on only when it ends
+#    with "Subnet check passed".
+./scripts/check-subnets.sh
 
 # 2. Stop only the services attached to the network being changed.
 docker compose stop ingress ha grafana z2m-home1 mongo-express
@@ -590,15 +654,34 @@ docker compose stop ingress ha grafana z2m-home1 mongo-express
 # 3. Remove it. This succeeds once its containers are stopped.
 docker network rm homy_ingress
 
-# 4. Bring them back; compose recreates the network from the compose file.
-docker compose -f docker-compose.yml -f docker-compose.deploy.yml up -d
+# 4. Bring them back, with --force-recreate; compose recreates the network
+#    from the compose file. Use the same compose files the check read (the
+#    host's COMPOSE_FILE, or docker-compose.override.yml when there is one),
+#    each with -f, before the deploy file.
+docker compose -f docker-compose.yml -f docker-compose.deploy.yml up -d --force-recreate ingress ha grafana z2m-home1 mongo-express
 ```
+
+Step 1 matters because the CI guards read `example.env`, and a host's `.env`
+does not have to match it. A subnet that is fine in `example.env` can sit inside
+a bigger network on the host, and then `docker network create` fails in step 4,
+when the services are already stopped (#1559). `deploy.sh` runs the same check
+after the code update and before the pull, the snapshot or any restart, and
+stops the deploy when it fails. The overlap logic is `scripts/lib/cidr.mjs`,
+shared with the CI test.
 
 Required variables use the `${VAR:?message}` form, so step 1 fails loudly and
 touches nothing if `.env` is incomplete. Do not skip it: with the network still
 present from a previous deploy, an empty value would otherwise be accepted
 silently, leaving the network unpinned and the stack green but broken — this is
 exactly how issue #1555 happened.
+
+**Why `--force-recreate` in step 4.** Right after `docker network rm`, a plain
+`up -d --no-deps` can start some containers and fail the others with
+`Error response from daemon: network <old-network-id> not found`: those
+containers still exist, created against the removed network's ID, and compose
+does not see a reason to recreate them. If you see this, run the same `up -d`
+again with `--force-recreate` and the names of the failed services. Passing it
+from the start avoids the failed run.
 
 HA trusts the proxy at `PROXY_BACKEND_ADDRESS`. HA keeps this in its
 `.storage`, not in YAML; `scripts/ha-provision` sets it after a deploy that

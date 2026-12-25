@@ -37,9 +37,11 @@ const identity = (bots) => Object.fromEntries(Object.entries(bots).map(([key, bo
 // added. Without it the identity still hashed to b0fde0e1…7ed9.
 // Changed on purpose again (#1984): the boiler baths ready sensor was added.
 // Without it the identity still hashed to 3f3d847b…f8b3.
+// Changed on purpose again (#1985): the boiler evening baths number was
+// added. Without it the identity still hashed to 9de271aa…0b50.
 // Changed on purpose again (#2034): the boiler hot water used today sensor
-// was added. Without it the identity still hashed to 9de271aa…0b50.
-const BASELINE_SHA256 = '8af8e65889fee38b8a7fd05981c955aafb8d47165c0b346172a680eb0fecf7cd'
+// was added. Without it the identity still hashed to 8d28fd5b…8157.
+const BASELINE_SHA256 = '8e8c308e796dfbae3ae199e829fb680dd07964ad43dca14f43a012a11acd12d7'
 const canonical = (ids) => JSON.stringify(Object.keys(ids).sort().map((k) => [k, ids[k]]))
 const sha256 = (text) => require('crypto').createHash('sha256').update(text).digest('hex')
 

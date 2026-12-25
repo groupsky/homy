@@ -5,8 +5,10 @@
 # Deploys the homy stack from prebuilt GHCR images while it keeps running:
 #   0. wait until CI has pushed the images of the new version and its
 #      ci-unified run is green (--allow-red-ci skips the second part)
-#   1. one ZFS snapshot of all the stack's data (about a second, nothing stops)
-#   2. update the code and pull the images
+#   1. update the code and pull the images (one at a time, tried again when a
+#      pull fails)
+#   2. one ZFS snapshot of all the stack's data (about a second, nothing
+#      stops), taken after the pull so a failed pull leaves no snapshot
 #   3. pin every service to its image digest and a hash of the config files it
 #      mounts, so compose recreates only the services that really changed
 #   4. health-gate the recreated services
@@ -52,6 +54,8 @@ CI_RUNS_URL="${CI_RUNS_URL:-https://api.github.com/repos/groupsky/homy/actions/w
 IMAGE_WAIT_SECONDS="${IMAGE_WAIT_SECONDS:-1800}"
 IMAGE_WAIT_INTERVAL="${IMAGE_WAIT_INTERVAL:-30}"
 FROM_DIGESTS=0
+# --digests refuses a file with a "tag" source unless this is set (#2035)
+ALLOW_TAG_SOURCES=0
 # Where CI publishes image-digests.json and its signature: the assets of the
 # release image-digests-<commit SHA>. Public, so no token is needed.
 DIGESTS_RELEASE_URL="${DIGESTS_RELEASE_URL:-https://github.com/groupsky/homy/releases/download}"
@@ -88,6 +92,11 @@ Options:
                       commit (origin/master, or --tag SHA): get its signed
                       image-digests.json, check the signature with gh, and
                       never look an image tag up. Needs gh on the host.
+  --allow-tag-sources With --digests: also deploy a file in which CI read some
+                      digests from the SHA tag (source "tag"). Without it such
+                      a file is refused. This happens on the first commit
+                      after signed image digests, or when the base commit's
+                      image-digests.json was not published.
 
 Examples:
   $(basename "$0")                    # Deploy latest from master
@@ -145,6 +154,10 @@ while [[ $# -gt 0 ]]; do
             FROM_DIGESTS=1
             shift
             ;;
+        --allow-tag-sources)
+            ALLOW_TAG_SOURCES=1
+            shift
+            ;;
         *)
             echo "Unknown option: $1"
             echo "Use --help for usage information"
@@ -152,6 +165,11 @@ while [[ $# -gt 0 ]]; do
             ;;
     esac
 done
+
+if [ "$ALLOW_TAG_SOURCES" -eq 1 ] && [ "$FROM_DIGESTS" -eq 0 ]; then
+    echo "--allow-tag-sources is only for --digests: a deploy by tag uses no image-digests.json. Nothing was changed." >&2
+    exit 1
+fi
 
 # Ensure log directory exists
 mkdir -p "$DEPLOY_LOG_DIR"
@@ -285,12 +303,12 @@ if [ "$ALLOW_RED_CI" -eq 0 ]; then
 else
     echo "       NOT checking that its ci-unified run is green (--allow-red-ci)"
 fi
+echo "    1. Update the code and pull the new images from GHCR"
 if [ "$SKIP_SNAPSHOT" -eq 0 ]; then
-    echo "    1. Snapshot the stack's data (ZFS; nothing is stopped)"
+    echo "    2. Snapshot the stack's data (ZFS; nothing is stopped)"
 else
-    echo "    1. NOT snapshot the data (--skip-snapshot)"
+    echo "    2. NOT snapshot the data (--skip-snapshot)"
 fi
-echo "    2. Update the code and pull the new images from GHCR"
 echo "    3. Recreate only the services whose image or configuration changed"
 echo "    4. Health-check the recreated services; on failure roll code and"
 echo "       images back (data is never rolled back automatically)"
@@ -335,10 +353,25 @@ fi
 # Prints the images of $1 (one per line) that are not in the registry. A check
 # takes about 2.5 s from routy, so they run in parallel; the timeout keeps a
 # registry that stops answering (#1698) from holding the deploy forever.
+# With a second argument (a number of attempts) a failed lookup is tried again
+# that many times in all, PULL_RETRY_DELAY seconds apart, before the image
+# counts as missing: one TLS timeout is not a missing digest.
 missing_images() {
-    local img
+    local img tries="${2:-1}" delay="${PULL_RETRY_DELAY:-10}"
+    [[ "$tries" =~ ^[1-9][0-9]*$ ]] || tries=1
+    [[ "$delay" =~ ^[0-9]+$ ]] || delay=10
     for img in $1; do
-        timeout -k 5 60 docker manifest inspect "$img" > /dev/null 2>&1 || echo "$img" &
+        (
+            n=1
+            while ! timeout -k 5 60 docker manifest inspect "$img" > /dev/null 2>&1; do
+                if [ "$n" -ge "$tries" ]; then
+                    echo "$img"
+                    break
+                fi
+                n=$((n + 1))
+                sleep "$delay"
+            done
+        ) &
     done
     wait
 }
@@ -434,29 +467,35 @@ if [ "$FROM_DIGESTS" -eq 1 ]; then
     fi
     while IFS=$'\t' read -r svc ref; do
         if ! [[ "$ref" =~ ^ghcr\.io/groupsky/homy/[a-z0-9._/-]+@sha256:[0-9a-f]{64}$ ]]; then
-            refuse_digests "image-digests.json gives $svc '$ref', not IMAGE@sha256:<digest> of a homy image."
+            refuse_digests "image-digests.json gives $svc '$ref', not IMAGE@sha256:DIGEST of a homy image."
         fi
     done < <(jq -r '.services | to_entries[] | [.key, (.value | tostring)] | @tsv' "$DIGESTS_FILE")
     jq '.services' "$DIGESTS_FILE" > "$DIGESTS_PINS"
 
+    # CI read these digests from the SHA tag (no build output and no base list
+    # had them): signed, but only as trusted as the tag was when CI read it.
+    # Someone who could re-point the tag then could have put their image in
+    # the list, so such a file is refused unless --allow-tag-sources (#2035)
+    TAG_SOURCED=$(jq -r '(.sources | if type == "object" then . else {} end) as $s
+        | .services | to_entries[]
+        | select($s[.value | split("@")[0] | ltrimstr("ghcr.io/groupsky/homy/")] == "tag")
+        | .key' "$DIGESTS_FILE")
+    if [ -n "$TAG_SOURCED" ]; then
+        if [ "$ALLOW_TAG_SOURCES" -eq 0 ]; then
+            refuse_digests "In image-digests.json, CI read the digest of $(wc -l <<<"$TAG_SOURCED") service(s) from the SHA tag, not from the build or a signed base list: $(paste -sd, <<<"$TAG_SOURCED" | sed 's/,/, /g'). This happens on the first commit after signed image digests (#2031), or when the image-digests.json of the base commit was not published. Check those images (see docs/DEPLOYMENT.md), then deploy again with --allow-tag-sources."
+        fi
+        while IFS= read -r svc; do
+            warn "$svc: its digest came from the SHA tag, not from the build or the base list (source \"tag\" in image-digests.json; --allow-tag-sources)"
+        done <<<"$TAG_SOURCED"
+    fi
+
     # A digest is never re-pointed, so one that is missing will not appear later
     log "Checking that every digest is in the registry..."
-    MISSING=$(missing_images "$(jq -r '[.services[]] | unique[]' "$DIGESTS_FILE")" | LC_ALL=C sort)
+    MISSING=$(missing_images "$(jq -r '[.services[]] | unique[]' "$DIGESTS_FILE")" "${PULL_ATTEMPTS:-4}" | LC_ALL=C sort)
     if [ -n "$MISSING" ]; then
         refuse_digests "$(head -n 1 <<<"$MISSING") is not in the registry (or the registry did not answer); $(wc -l <<<"$MISSING") digest(s) missing."
     fi
     log "All $(jq '.services | length' "$DIGESTS_FILE") services have a signed digest that is in the registry"
-    # CI read these digests from the SHA tag (no build output and no base list
-    # had them): signed, but only as trusted as the tag was then. Shown, not
-    # refused
-    while IFS= read -r svc; do
-        if [ -n "$svc" ]; then
-            warn "$svc: its digest came from the SHA tag, not from the build or the base list (source \"tag\" in image-digests.json)"
-        fi
-    done < <(jq -r '(.sources | if type == "object" then . else {} end) as $s
-        | .services | to_entries[]
-        | select($s[.value | split("@")[0] | ltrimstr("ghcr.io/groupsky/homy/")] == "tag")
-        | .key' "$DIGESTS_FILE")
 else
     # The images CI pushes with that tag: every homy image named with ${IMAGE_TAG}
     # in the new commit's docker-compose.yml (the file on disk when the tag is not
@@ -541,18 +580,19 @@ else
     done
 fi
 
-# 1. Snapshot, before anything is touched
-SNAPSHOT_NAME=""
+# 1. Check that a snapshot can be taken, before anything is touched. The
+#    snapshot itself comes after the pull (2b).
+#    This runs on the code of the running stack, so it also tells which dataset
+#    holds the data that is running now; the snapshot (2b) must be of that one.
+#    A snapshot.sh from before this check printed the dataset prints nothing
+#    on success; then the running dataset is not known and 2b cannot compare.
+RUNNING_DATASET=""
 if [ "$SKIP_SNAPSHOT" -eq 0 ]; then
-    log "Taking the pre-deploy snapshot..."
-    if ! SNAPSHOT_NAME=$("$SCRIPT_DIR/snapshot.sh" --sha "$(deploy_short_sha "$NEW_VERSION")"); then
-        error "Snapshot failed; nothing was changed. Fix it, or deploy with --skip-snapshot."
-        notify "Deployment of $(format_version_short "$NEW_VERSION") stopped: the pre-deploy snapshot failed. Nothing was changed."
+    if ! RUNNING_DATASET=$("$SCRIPT_DIR/snapshot.sh" --check); then
+        error "A snapshot cannot be taken; nothing was changed. Fix it, or deploy with --skip-snapshot."
+        notify "Deployment of $(format_version_short "$NEW_VERSION") stopped: a pre-deploy snapshot cannot be taken. Nothing was changed."
         exit 1
     fi
-    log "Snapshot: $SNAPSHOT_NAME"
-else
-    log "Skipping the snapshot (as requested)..."
 fi
 
 # 2. Code and images
@@ -603,6 +643,38 @@ fi
 export IMAGE_TAG="$NEW_VERSION"
 log "Using IMAGE_TAG: $IMAGE_TAG"
 
+# The subnets this code pins must not collide with what this host already has
+# (Docker networks, routes). example.env is not the host's .env, so only the
+# host can tell; fail now, before the pull, the snapshot or any restart (#1559).
+# Only a sure overlap (exit 1) and a broken compose config (exit 2) stop the
+# deploy. A check that cannot run (3, or any other status) is one warning, and an
+# older commit without the script (a --tag rollback) skips it: the check must
+# never stop a deploy or a rollback that works without it.
+SUBNET_CHECK="$SCRIPT_DIR/check-subnets.sh"
+if [ ! -f "$SUBNET_CHECK" ]; then
+    warn "This version has no scripts/check-subnets.sh: the subnet check is skipped"
+else
+    log "Checking the pinned subnets against this host..."
+    subnet_status=0
+    bash "$SUBNET_CHECK" || subnet_status=$?
+    case "$subnet_status" in
+        0) ;;
+        1|2)
+            if [ "$subnet_status" -eq 1 ]; then
+                reason="a pinned subnet overlaps a Docker network or route on this host"
+            else
+                reason="docker compose config failed with this host's .env"
+            fi
+            error "The subnet check failed: $reason; nothing was restarted."
+            restore_previous_code || true
+            notify "Deployment of $(format_version_short "$NEW_VERSION") stopped: $reason. Nothing was restarted."
+            exit 1
+            ;;
+        3) ;; # it could not run, and has said why in one warning line
+        *) warn "The subnet check could not run (exit $subnet_status); the deploy goes on without it" ;;
+    esac
+fi
+
 CONFIG_JSON="$WORK_DIR/config.json"
 if [ "$FROM_DIGESTS" -eq 1 ]; then
     # 2 and 3 with --digests: the override pins every service to its digest
@@ -616,7 +688,7 @@ if [ "$FROM_DIGESTS" -eq 1 ]; then
         exit 1
     fi
     log "Pulling the images by digest..."
-    if ! COMPOSE_FILE="$(compose_base_files):$WORK_DIR/override.json" dc_run pull 2>&1 | tee -a "$LOG_FILE"; then
+    if ! pull_images "$LOG_FILE" "$WORK_DIR/override.json"; then
         error "Failed to pull the images by digest from GHCR"
         restore_previous_code || true
         notify "Deployment failed: Could not pull the images of $(format_version_short "$NEW_VERSION") by digest. Nothing was restarted."
@@ -637,7 +709,7 @@ if [ "$FROM_DIGESTS" -eq 1 ]; then
 else
     # Pull prebuilt images from GHCR (while services are still running)
     log "Pulling prebuilt images from GHCR..."
-    if ! dc_base pull 2>&1 | tee -a "$LOG_FILE"; then
+    if ! pull_images "$LOG_FILE"; then
         error "Failed to pull images from GHCR"
         log "This usually means:"
         log "  - Images for tag '$IMAGE_TAG' don't exist in GHCR"
@@ -663,6 +735,44 @@ else
         exit 1
     fi
 fi
+
+# 2b. Snapshot, after the pull: a pull that fails (registry trouble) must not
+#    leave a snapshot behind, and the deploy user cannot destroy snapshots
+#    (#1698). The pull changes no data, so the snapshot still holds the data
+#    as it was before anything is restarted.
+SNAPSHOT_NAME=""
+if [ "$SKIP_SNAPSHOT" -eq 0 ]; then
+    # The new revision's snapshot.sh may be older (a rollback by --tag) and not
+    # know newer options, so the dataset is compared here: first from its
+    # --check output, and again from the name of the snapshot it took
+    # (DATASET@NAME), because an old --check prints no dataset.
+    log "Taking the pre-deploy snapshot..."
+    NEW_DATASET=$("$SCRIPT_DIR/snapshot.sh" --check) || NEW_DATASET=""
+    SNAP_RC=0
+    if [ -n "$NEW_DATASET" ] && [ -n "$RUNNING_DATASET" ] && [ "$NEW_DATASET" != "$RUNNING_DATASET" ]; then
+        error "The data mounts are on dataset $NEW_DATASET now, but the running stack's data is on $RUNNING_DATASET; a snapshot of $NEW_DATASET would not protect it"
+        SNAP_RC=1
+    elif SNAPSHOT_NAME=$("$SCRIPT_DIR/snapshot.sh" --sha "$(deploy_short_sha "$NEW_VERSION")"); then
+        if [ -n "$RUNNING_DATASET" ] && [ "${SNAPSHOT_NAME%%@*}" != "$RUNNING_DATASET" ]; then
+            error "The snapshot $SNAPSHOT_NAME is not of the running stack's dataset $RUNNING_DATASET, so it would not protect it"
+            SNAP_RC=1
+        elif [ -z "$RUNNING_DATASET" ]; then
+            warn "The running snapshot.sh did not say which dataset holds the data, so the snapshot's dataset was not compared"
+        fi
+    else
+        SNAP_RC=1
+    fi
+    if [ "$SNAP_RC" -ne 0 ]; then
+        error "Snapshot failed; nothing was restarted (the new code may keep the data on another dataset than the running stack). Fix it, or deploy with --skip-snapshot."
+        restore_previous_code || true
+        notify "Deployment of $(format_version_short "$NEW_VERSION") stopped: the pre-deploy snapshot failed. Nothing was restarted."
+        exit 1
+    fi
+    log "Snapshot: $SNAPSHOT_NAME"
+else
+    log "Skipping the snapshot (as requested)..."
+fi
+
 mapfile -t SERVICES < <(long_running_services "$CONFIG_JSON")
 
 # 4. Recreate what changed, then gate it
@@ -932,6 +1042,8 @@ if [ "${#BLOCKERS[@]}" -gt 0 ]; then
     # old version, not its tags
     REDEPLOY="scripts/deploy.sh --tag $CURRENT_VERSION --force"
     [ "$FROM_DIGESTS" -eq 1 ] && REDEPLOY="scripts/deploy.sh --digests --tag $CURRENT_VERSION --force"
+    # the previous version may have "tag" sources too (if refused, the refusal says so)
+    [ "$ALLOW_TAG_SOURCES" -eq 1 ] && REDEPLOY="scripts/deploy.sh --digests --allow-tag-sources --tag $CURRENT_VERSION --force"
     if [ -n "$SNAPSHOT_NAME" ]; then
         RECOVERY="Either fix forward, or go back to $CURRENT_VERSION with its data from before this deploy:
   1. sudo scripts/restore-snapshot.sh --no-start --snapshot $SNAPSHOT_NAME ${BLOCKERS[*]}
@@ -999,7 +1111,7 @@ export IMAGE_TAG="$CURRENT_VERSION"
 log "Using IMAGE_TAG: $IMAGE_TAG"
 if [ -n "$ROLLBACK_PINS" ]; then
     log "Not pulling: rolling back to the digests that were running (--digests)"
-elif ! dc_base pull 2>&1 | tee -a "$LOG_FILE"; then
+elif ! pull_images "$LOG_FILE"; then
     warn "Pulling the previous images failed; using the images already on this host"
 fi
 

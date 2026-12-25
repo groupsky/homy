@@ -147,6 +147,12 @@ log "Current version: $CURRENT_VERSION"
 
 # Determine previous version
 PREV_VERSION=$(determine_previous_version "$CURRENT_VERSION")
+# Reject bad targets before stopping services or overwriting data.
+if [[ "$PREV_VERSION" != latest ]] &&
+    ! git rev-parse --verify --end-of-options "${PREV_VERSION}^{commit}" >/dev/null 2>&1; then
+    error "Invalid git reference: $PREV_VERSION"
+    exit 1
+fi
 log "Previous version: $PREV_VERSION"
 
 # Show rollback plan and ask for confirmation
@@ -199,7 +205,12 @@ log "Database restoration complete"
 # Reset code to previous commit if we know the version
 if [ "$PREV_VERSION" != "latest" ]; then
     log "Resetting code to previous version..."
-    checkout_git_version "$PREV_VERSION" "$ROLLBACK_LOG" || true
+    if ! checkout_git_version "$PREV_VERSION" "$ROLLBACK_LOG"; then
+        error "Could not check out $PREV_VERSION; the databases are already restored"
+        notify "CRITICAL: Rollback to $BACKUP_NAME FAILED - databases restored, but the code checkout failed. Starting the existing containers again."
+        # The EXIT trap starts the existing containers
+        exit 1
+    fi
 fi
 
 # Pull previous version images

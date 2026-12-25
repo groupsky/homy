@@ -441,6 +441,138 @@ describe('ioniq-sessions bot', () => {
       expect(c.connector_confirmed).toBe(true)
     })
 
+    // #1915: a slow overnight charge while the car logger sleeps. The car sends a
+    // few samples after it parks, then nothing for ~9.6 h, and drives away about a
+    // minute after the meter load stops. The meter OFF edge needs 120 s of low
+    // readings, so it is not there yet when the rest closes. The charge must still
+    // be bounded by the meter.
+    describe('sparse car samples, car leaves right after the charge (#1915)', () => {
+      const H = 3600000
+      const ON = 180000 // meter load starts
+      const END = ON + 9.6 * H // meter load stops
+      const parkAndSleep = () => {
+        bms(0, { ignition: 1, speed_kph: 40, soc: 40, cum_out_kwh: 100, cum_in_kwh: 20, cum_chg_ah: 100 })
+        bms(60000, { ignition: 1, speed_kph: 40, soc: 40, cum_out_kwh: 102, cum_in_kwh: 20, cum_chg_ah: 100 })
+        bms(120000, { ignition: 1, speed_kph: 40, soc: 40, cum_out_kwh: 104, cum_in_kwh: 20, cum_chg_ah: 100 })
+        vmcu(122000, { gear: 'P', speed_kph: 0 })
+        off(122000)
+        conn(123000, 1)
+        bms(150000, { ignition: 0, speed_kph: 0, soc: 40, cum_out_kwh: 104, cum_in_kwh: 20, cum_chg_ah: 100 })
+        // meter: 1.23 kW from ON, one reading every 10 min, 11.75 kWh in total
+        for (let t = ON; t < END; t += 600000) meter(t, 1230, 1000 + 11.75 * (t - ON) / (END - ON))
+        // the car wakes after a ~9.6 h gap, still standing
+        bms(END - 60000, { ignition: 1, speed_kph: 0, soc: 80, cum_out_kwh: 104, cum_in_kwh: 30.6, cum_chg_ah: 128 })
+      }
+
+      it('links the charge to the meter when the OFF edge is still pending', () => {
+        parkAndSleep()
+        meter(END, 0, 1011.75) // load stops; OFF edge needs 120 s more
+        bms(END + 60000, { ignition: 1, speed_kph: 10, soc: 80, cum_out_kwh: 104, cum_in_kwh: 30.6, cum_chg_ah: 128 })
+        meter(END + 130000, 0, 1011.75) // OFF edge confirmed only now, after the rest closed
+
+        const charges = published(CHARGE)
+        expect(charges).toHaveLength(1)
+        const c = charges[0]
+        expect(c.max_gap_sec).toBeGreaterThan(9 * 3600) // the logger slept
+        expect(c.bounds).toBe('meter')
+        expect(c.duration_is_charge).toBe(true)
+        expect(c.duration_sec).toBe((END - ON) / 1000)
+        expect(c.ac_energy_kwh).toBeCloseTo(11.75, 5)
+        expect(c.power_avg_kw).toBeCloseTo(10.6 / 9.6, 5)
+      })
+
+      it('does not end the charge at a reading that still shows load', () => {
+        parkAndSleep()
+        meter(END - 30000, 1230, 1000 + 11.75 * (END - 30000 - ON) / (END - ON)) // last reading with load
+        bms(END + 60000, { ignition: 1, speed_kph: 10, soc: 80, cum_out_kwh: 104, cum_in_kwh: 30.6, cum_chg_ah: 128 })
+
+        const c = published(CHARGE)[0]
+        expect(c.bounds).not.toBe('meter')
+        expect(c.ac_energy_kwh).toBeNull()
+        expect(c.charge_efficiency).toBeNull()
+      })
+
+      it('does not write the meter state on idle polls while parked', () => {
+        parkAndSleep()
+        meter(END, 0, 1011.75)
+        meter(END + 130000, 0, 1011.75) // OFF edge, meter is off now
+        const before = JSON.stringify(persistedCache.meterState)
+        meter(END + 200000, 0, 1011.75)
+        meter(END + 260000, 0, 1011.75)
+        expect(JSON.stringify(persistedCache.meterState)).toBe(before)
+      })
+
+      it('lets two charges split by a short drive use different meter intervals', () => {
+        // the meter clock runs 14 minutes ahead of the car clock
+        const skew = 14 * 60000
+        const sk = (offset, ap, act) => { at(offset); return mqtt._emit(METER, { ts: BASE + offset + skew, ap, act }) }
+        bms(0, { ignition: 1, speed_kph: 40, soc: 40, cum_out_kwh: 100, cum_in_kwh: 20, cum_chg_ah: 100 })
+        bms(60000, { ignition: 1, speed_kph: 40, soc: 40, cum_out_kwh: 102, cum_in_kwh: 20, cum_chg_ah: 100 })
+        vmcu(122000, { gear: 'P', speed_kph: 0 })
+        off(122000)
+        conn(123000, 1)
+        bms(150000, { ignition: 0, speed_kph: 0, soc: 40, cum_out_kwh: 102, cum_in_kwh: 20, cum_chg_ah: 100 })
+        // first charge, the car wakes up and leaves at 3 h
+        const E1 = 3 * H
+        sk(E1 - 600000, 1200, 2000)
+        sk(E1 - 540000, 1200, 2000.1)
+        sk(E1 - 300000, 0, 2000.35)
+        sk(E1 - 150000, 0, 2000.35)
+        bms(E1, { ignition: 1, speed_kph: 10, soc: 50, cum_out_kwh: 102, cum_in_kwh: 23, cum_chg_ah: 110 })
+        // short drive, park, second charge with its own meter run
+        bms(E1 + 300000, { ignition: 1, speed_kph: 30, soc: 49, cum_out_kwh: 103, cum_in_kwh: 23, cum_chg_ah: 110 })
+        vmcu(E1 + 360000, { gear: 'P', speed_kph: 0 })
+        off(E1 + 360000)
+        sk(E1 + 400000, 1200, 2001)
+        sk(E1 + 470000, 1200, 2001.1)
+        sk(E1 + 700000, 0, 2001.6)
+        sk(E1 + 830000, 0, 2001.6)
+        bms(E1 + 3 * H, { ignition: 1, speed_kph: 10, soc: 55, cum_out_kwh: 103, cum_in_kwh: 25, cum_chg_ah: 120 })
+
+        const charges = published(CHARGE)
+        expect(charges).toHaveLength(2)
+        expect(charges[0].ac_energy_kwh).toBeCloseTo(0.35, 5)
+        expect(charges[1].ac_energy_kwh).toBeCloseTo(0.6, 5)
+      })
+
+      it('stays unbounded when the meter stopped reporting long before the rest close', () => {
+        bms(0, { ignition: 1, speed_kph: 40, soc: 40, cum_out_kwh: 100, cum_in_kwh: 20, cum_chg_ah: 100 })
+        bms(60000, { ignition: 1, speed_kph: 40, soc: 40, cum_out_kwh: 102, cum_in_kwh: 20, cum_chg_ah: 100 })
+        bms(120000, { ignition: 1, speed_kph: 40, soc: 40, cum_out_kwh: 104, cum_in_kwh: 20, cum_chg_ah: 100 })
+        vmcu(122000, { gear: 'P', speed_kph: 0 })
+        off(122000)
+        conn(123000, 1)
+        bms(150000, { ignition: 0, speed_kph: 0, soc: 40, cum_out_kwh: 104, cum_in_kwh: 20, cum_chg_ah: 100 })
+        // meter reports for one minute, then goes silent (outage)
+        meter(ON, 1230, 1000)
+        meter(ON + 60000, 1230, 1000.02)
+        bms(END - 60000, { ignition: 1, speed_kph: 0, soc: 80, cum_out_kwh: 104, cum_in_kwh: 30.6, cum_chg_ah: 128 })
+        bms(END + 60000, { ignition: 1, speed_kph: 10, soc: 80, cum_out_kwh: 104, cum_in_kwh: 30.6, cum_chg_ah: 128 })
+
+        const c = published(CHARGE)[0]
+        expect(c.bounds).toBe('unbounded')
+        expect(c.duration_is_charge).toBe(false)
+        expect(c.power_avg_kw).toBeNull()
+      })
+
+      it('does not reuse the meter charge for the next rest', () => {
+        parkAndSleep()
+        meter(END, 0, 1011.75)
+        bms(END + 60000, { ignition: 1, speed_kph: 10, soc: 80, cum_out_kwh: 104, cum_in_kwh: 30.6, cum_chg_ah: 128 })
+        meter(END + 130000, 0, 1011.75)
+        // a short drive, then a park-only rest with no meter load
+        bms(END + 120000, { ignition: 1, speed_kph: 30, soc: 79, cum_out_kwh: 105, cum_in_kwh: 30.6, cum_chg_ah: 128 })
+        vmcu(END + 180000, { gear: 'P', speed_kph: 0 })
+        off(END + 180000)
+        meter(END + 400000, 0, 1011.75)
+        bms(END + 2 * H, { ignition: 1, speed_kph: 10, soc: 79, cum_out_kwh: 105, cum_in_kwh: 30.6, cum_chg_ah: 128 })
+
+        expect(published(CHARGE)).toHaveLength(1)
+        expect(published(PARK)).toHaveLength(1)
+        expect(persistedCache.meterEdges).toEqual([])
+      })
+    })
+
     it('does not fabricate a rate on a realistic overnight charge (stationary wake before motion)', () => {
       // The logger boots ~1-2 min AFTER ignition, so the first post-sleep sample
       // is STATIONARY (driver has not pulled away yet). That trailing wake sample

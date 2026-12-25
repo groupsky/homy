@@ -87,6 +87,16 @@ module.exports = (name, config) => ({
 })
 ```
 
+Two optional hooks for the control topic `homy/automation/{name}/control` (the "Автоматизация" switch):
+
+- `onDisable({ mqtt, persistedCache })`: runs once when the bot is switched off. `index.js` waits for it before it
+  blocks the bot's publishes, so the bot can stop what it started. An error in it does not stop the disable.
+- `restartOnEnable: true`: switching the bot off removes its subscriptions, and switching it on calls `start` again
+  with the retained values. `onDisable` must clear the timers of the old start. A bot that is off when the process
+  starts is started only when it is switched on.
+
+`boiler-controller` uses both.
+
 ### Architecture Integration
 
 The core automation logic is built around:
@@ -124,7 +134,9 @@ Key patterns:
   each timer runs again for its remaining time; timers whose deadline passed during the
   downtime turn the light off once. A pending toggled timer still has priority. The
   door, lock and toggle states and the command-verification retry state are in memory
-  only (#1557)
+  only (#1557). The first door, lock and toggle report after a start only sets the
+  state: it sends no command and starts no timer. If the door is locked, it also drops
+  the saved deadlines (#2089)
 - **Configuration**:
   ```javascript
   {
@@ -151,7 +163,7 @@ Key patterns:
   {
     type: 'door-alarm',
     doorSensor: {statusTopic: 'homy/features/open/front_main_door_open/status'},
-    alarmDevice: {commandTopic: 'z2m/house1/floor1-alarm/set'},
+    alarmDevice: {stateTopic: 'z2m/house1/floor1-alarm', commandTopic: 'z2m/house1/floor1-alarm/set'},
     escalationSteps: [
       { delayMs: 60000, durationSec: 10, volume: 'low' },
       { delayMs: 120000, durationSec: 20, volume: 'medium' },
@@ -161,7 +173,7 @@ Key patterns:
     verbose: false
   }
   ```
-- **Shared siren**: on a door close it stops the siren only while its own last sound still plays, so it does not silence a `safety-siren` alert (#1770)
+- **Shared siren**: on a door close it stops the siren only while its own last sound still plays, so it does not silence a `safety-siren` alert (#1770). Both bots sound the siren through `lib/siren.js`: one key per message, `alarm` last and alone, and a safety sound goes first (#2100)
 
 #### `safety-siren` - Life-safety alerts on the hall siren
 - **Purpose**: Sounds the hall siren when a safety value stays above its limit for the confirm time with fresh readings; never for missing, stale or bad data. Rows can be day-only
@@ -310,6 +322,8 @@ const subscribe = (topic, callback) => {
 - The framework automatically parses incoming JSON payloads with `contentProcessors.json.read()`
 - **Correct**: `mqtt.subscribe(topic, (payload) => { const value = payload.state })`
 - **Incorrect**: `mqtt.subscribe(topic, (payload) => { const data = JSON.parse(payload) })`
+- Several bots can share a topic; only the first one subscribes at the broker. When the broker has sent a retained message on the topic, a bot that joins later gets the latest value once, just after `subscribe` is called. So set up the state that the callback uses before you subscribe
+- A topic with no retained message is never replayed, so a later bot does not get an old command
 
 ### Malformed Payload Handling
 

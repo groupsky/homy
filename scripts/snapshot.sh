@@ -184,6 +184,7 @@ log "Pool $POOL has $((avail / 1024 / 1024 / 1024)) GiB free (limit ${MIN_FREE_G
 
 if [ "$CHECK_ONLY" -eq 1 ]; then
     log "Check passed: a snapshot of $DATASET can be taken"
+    echo "$DATASET" >&3
     exit 0
 fi
 
