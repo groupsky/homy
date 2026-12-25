@@ -153,11 +153,14 @@ get_starting_services() {
 # Logging function with timestamp
 # Usage: log "message"
 # If LOG_FILE is set, logs to both stdout and file
+# A log file that cannot be written (a full disk) never ends the caller: under
+# set -e that would skip the recovery and the notice after a failure. The same
+# holds for error and warn.
 log() {
     if [ "${QUIET:-0}" -eq 0 ]; then
         local message="[$(date '+%Y-%m-%d %H:%M:%S')] $*"
         if [ -n "${LOG_FILE:-}" ]; then
-            echo "$message" | tee -a "$LOG_FILE"
+            echo "$message" | tee -a "$LOG_FILE" || true
         else
             echo "$message"
         fi
@@ -169,10 +172,17 @@ log() {
 # Always outputs to stderr and log file (if set)
 error() {
     local message="[$(date '+%Y-%m-%d %H:%M:%S')] ERROR: $*"
-    echo "$message" >&2
+    echo "$message" >&2 || true
     if [ -n "${LOG_FILE:-}" ]; then
-        echo "$message" >> "$LOG_FILE"
+        { echo "$message" >> "$LOG_FILE"; } 2>/dev/null || true
     fi
+}
+
+# tee into a log file for a pipeline whose status matters: with pipefail, a log
+# that cannot be written (a full disk) must not make a good command look failed
+# Usage: command 2>&1 | tee_log <log file>
+tee_log() {
+    tee -a "$1" || true
 }
 
 # Confirmation prompt with y/N response
@@ -424,9 +434,9 @@ services_running() {
 warn() {
     local message
     message="[$(date '+%Y-%m-%d %H:%M:%S')] WARNING: $*"
-    echo "$message" >&2
+    echo "$message" >&2 || true
     if [ -n "${LOG_FILE:-}" ]; then
-        echo "$message" >> "$LOG_FILE"
+        { echo "$message" >> "$LOG_FILE"; } 2>/dev/null || true
     fi
 }
 
@@ -495,11 +505,16 @@ dc_base() {
 # An attempt only counts when compose exits 0, the log is written, and every
 # service that has a build section has its image on the host (compose can exit
 # 0 with such an image missing).
+# A commit's tag never moves, so its image on the host is the right one. Any
+# other IMAGE_TAG (latest, a branch) moves, and an older image that is already
+# on the host would pass for the new one (#2067). Such a tag is pulled from a
+# generated file with only the image of each service: with no build section to
+# fall back on, compose cannot turn a refused pull into a warning.
 # Usage: pull_images <log file> [extra compose file, e.g. the digest override]
 pull_images() {
     local log_file="$1" extra="${2:-}"
     local attempts="${PULL_ATTEMPTS:-4}" delay="${PULL_RETRY_DELAY:-10}" limit="${COMPOSE_PARALLEL_LIMIT:-}"
-    local n=1 rc tee_rc st files missing ref refs
+    local n=1 rc=0 tee_rc st files work missing ref refs
     if ! [[ "$attempts" =~ ^[1-9][0-9]*$ ]]; then
         error "PULL_ATTEMPTS must be a positive whole number, got '$attempts'"
         return 2
@@ -517,6 +532,24 @@ pull_images() {
     fi
     files="$(compose_base_files)"
     [ -n "$extra" ] && files="$files:$extra"
+    work=$(mktemp -d) || return 1
+    # Read once: it depends only on files of this host, so trying again would
+    # not help
+    if ! COMPOSE_FILE="$files" dc_run config --format json > "$work/config.json" 2> "$work/config.err"; then
+        error "Nothing was pulled: docker compose config failed: $(cat "$work/config.err")"
+        rm -rf "$work"
+        return 1
+    fi
+    if ! refs=$(jq -r '[.services[] | select(.build != null) | .image // empty] | unique[]' "$work/config.json") || \
+       ! jq '(if .name then {name} else {} end)
+             + {services: (.services | with_entries(select(.value.image)
+                 | .value |= ({image, platform, pull_policy} | with_entries(select(.value != null)))))}' \
+            "$work/config.json" > "$work/pull.json"; then
+        error "Nothing was pulled: could not read the images from docker compose config"
+        rm -rf "$work"
+        return 1
+    fi
+    [[ "${IMAGE_TAG:-}" =~ ^[0-9a-f]{40}$ ]] || files="$work/pull.json"
     while :; do
         # both branches read the pipeline's own statuses (set -e must not stop us)
         COMPOSE_FILE="$files" COMPOSE_PARALLEL_LIMIT="$limit" dc_run pull 2>&1 | tee -a "$log_file" \
@@ -524,30 +557,25 @@ pull_images() {
         rc=${st[0]} tee_rc=${st[1]}
         if [ "$rc" -eq 0 ] && [ "$tee_rc" -ne 0 ]; then
             error "Could not write the pull output to $log_file"
-            return 1
+            rc=1
+            break
         fi
         if [ "$rc" -eq 0 ]; then
             missing=""
-            if ! refs=$(COMPOSE_FILE="$files" dc_run config --format json | jq -r '[.services[] | select(.build != null) | .image // empty] | unique[]'); then
-                rc=1
-            else
-                for ref in $refs; do
-                    docker image inspect "$ref" > /dev/null 2>&1 || missing="$missing $ref"
-                done
-                if [ -n "$missing" ]; then
-                    warn "Compose pulled without an error, but these images are not on the host:$missing"
-                    rc=1
-                fi
-            fi
+            for ref in $refs; do
+                docker image inspect "$ref" > /dev/null 2>&1 || missing="$missing $ref"
+            done
+            [ -n "$missing" ] || break
+            warn "Compose pulled without an error, but these images are not on the host:$missing"
+            rc=1
         fi
-        [ "$rc" -eq 0 ] && return 0
-        if [ "$n" -ge "$attempts" ]; then
-            return "$rc"
-        fi
+        [ "$n" -lt "$attempts" ] || break
         log "Pull failed (try $n of $attempts); trying again in ${delay} s..."
         sleep "$delay"
         n=$((n + 1))
     done
+    rm -rf "$work"
+    return "$rc"
 }
 
 # Compose with the generated digest/config-hash override on top
@@ -918,7 +946,7 @@ deploy_up() {
 
     log "Running up for: ${DEPLOY_UP_LIST[*]}"
     if COMPOSE_FILE="$(compose_base_files):$DEPLOY_OVERRIDE_FILE" dc_timeout up -d --no-build --pull never --no-deps "${DEPLOY_UP_LIST[@]}" 2>&1 \
-            | tee -a "${LOG_FILE:-/dev/null}"; then
+            | tee_log "${LOG_FILE:-/dev/null}"; then
         return 0
     else
         rc=$?
@@ -1218,7 +1246,12 @@ list_backups() {
 # Call this early in scripts that stop services
 setup_emergency_restart() {
     cleanup() {
-        local exit_code=$?
+        local exit_code="$1"
+        # Once only: the exit below must not come back here. A second signal
+        # (Ctrl-C pressed twice) is ignored: its default action would end the
+        # script in the middle of the start. dc_timeout limits the wait.
+        trap - EXIT
+        trap '' INT TERM
         if [ "${SERVICES_STOPPED:-0}" -eq 1 ]; then
             log "Script interrupted! Attempting to restart services..."
             # start, not up: up would recreate containers from other images
@@ -1228,7 +1261,10 @@ setup_emergency_restart() {
         exit $exit_code
     }
 
-    trap cleanup EXIT INT TERM
+    trap 'cleanup $?' EXIT
+    # $? is the status of the last command, not of the signal
+    trap 'cleanup 130' INT
+    trap 'cleanup 143' TERM
 }
 
 # Mark services as stopped (for emergency restart)
@@ -1339,7 +1375,7 @@ update_submodules() {
     local log_file="${1:-${LOG_FILE:-/dev/null}}"
 
     log "Updating submodules..."
-    if ! git submodule update --init --recursive 2>&1 | tee -a "$log_file"; then
+    if ! git submodule update --init --recursive 2>&1 | tee_log "$log_file"; then
         log "WARNING: submodule update failed. Continuing with the submodules already checked out."
     fi
     return 0
@@ -1468,9 +1504,9 @@ checkout_git_version() {
 
     # Non-recursive: submodule.recurse applies to checkout too, and a broken
     # submodule must not make a rollback fail. See git_no_submodules(), #1406.
-    if ! git_no_submodules checkout "$version" 2>&1 | tee -a "$log_file"; then
+    if ! git_no_submodules checkout "$version" 2>&1 | tee_log "$log_file"; then
         log "WARNING: git checkout failed. Trying with --force..."
-        if ! git_no_submodules checkout --force "$version" 2>&1 | tee -a "$log_file"; then
+        if ! git_no_submodules checkout --force "$version" 2>&1 | tee_log "$log_file"; then
             log "WARNING: Could not checkout version."
             return 1
         fi
@@ -1487,6 +1523,7 @@ export -f get_unhealthy_services
 export -f get_starting_services
 export -f log
 export -f error
+export -f tee_log
 export -f confirm
 export -f notify
 export -f dotenv_value

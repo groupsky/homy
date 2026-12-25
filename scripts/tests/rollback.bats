@@ -29,6 +29,14 @@ setup() {
     export HEALTH_STABLE_SECONDS=0 HEALTH_POLL_INTERVAL=0 HEALTH_GATE_MARGIN=0
 }
 
+# Notices go to $MOCK_DIR/notify.log
+record_notices() {
+    printf '#!/bin/bash\nfor a in "$@"; do case "$a" in text=*) echo "$a" >> "$MOCK_DIR/notify.log" ;; esac; done\n' > "$MOCK_BIN/curl"
+    chmod +x "$MOCK_BIN/curl"
+    echo token > secrets/telegram_bot_token
+    echo chat > secrets/telegram_chat_id
+}
+
 teardown() {
     teardown_test_env
 }
@@ -91,4 +99,112 @@ teardown() {
     run cat "$MOCK_DIR/calls.log"
     assert_output --partial "compose start"
     refute_output --partial "compose up"
+}
+
+@test "rollback.sh: a failed up starts the existing containers again and still fails (#2099)" {
+    touch "$MOCK_DIR/up.1.fail"
+    record_notices
+    run scripts/rollback.sh -y 2024_01_27_120000
+    assert_failure
+    assert_output --partial "Starting the previous version failed"
+    refute_output --partial "Rollback complete"
+    run cat "$MOCK_DIR/notify.log"
+    assert_output --partial "only the newer version has stay stopped"
+    # after the failed up, once, and not again from the EXIT trap
+    run grep -oE "compose (up|start)" "$MOCK_DIR/calls.log"
+    assert_output "compose up
+compose start"
+    assert_equal "$(jq -r '.[0].State.Status' "$MOCK_DIR/containers.json")" "running"
+    [ ! -e "$VERSION_FILE" ]
+}
+
+@test "rollback.sh: a failed up and a failed start are both reported (#2099)" {
+    touch "$MOCK_DIR/up.1.fail" "$MOCK_DIR/fail-start"
+    record_notices
+    run scripts/rollback.sh -y 2024_01_27_120000
+    assert_failure
+    assert_output --partial "Not every existing container could be started"
+    run cat "$MOCK_DIR/notify.log"
+    assert_output --partial "CRITICAL"
+    assert_output --partial "services may be DOWN"
+}
+
+@test "rollback.sh: updates the submodules after the checkout and before up (#2099)" {
+    real_git=$(command -v git)
+    cat > "$MOCK_BIN/git" <<EOF
+#!/bin/bash
+[ "\$1" = submodule ] && echo "git \$* at \$($real_git rev-parse HEAD)" >> "\$MOCK_DIR/calls.log"
+exec $real_git "\$@"
+EOF
+    chmod +x "$MOCK_BIN/git"
+    echo 'map(.State.Status = "running" | .State.Running = true)' > "$MOCK_DIR/up.1.jq"
+    run scripts/rollback.sh -y 2024_01_27_120000
+    assert_success
+    run grep -oE "git submodule.*|compose up" "$MOCK_DIR/calls.log"
+    assert_output "git submodule update --init --recursive at $saved
+compose up"
+}
+
+@test "log, warn and error: a log file that cannot be written does not end the script (#2099)" {
+    run bash -c 'source scripts/docker-helper.sh; LOG_FILE=/dev/full; log one; warn two; error three; echo "still here"'
+    assert_success
+    assert_output --partial "one"
+    assert_output --partial "two"
+    assert_output --partial "three"
+    assert_output --partial "still here"
+}
+
+@test "emergency restart: a signal starts the containers once and keeps a failure status (#2099)" {
+    run bash -c 'source scripts/docker-helper.sh; setup_emergency_restart; mark_services_stopped; kill -TERM $$; sleep 5'
+    assert_equal "$status" 143
+    run grep -c "compose start" "$MOCK_DIR/calls.log"
+    assert_output "1"
+}
+
+@test "emergency restart: a second signal during the start does not cut it off (#2099)" {
+    # TERM and INT reach the script while compose start still runs
+    echo 'kill -TERM "$SCRIPT_PID"; kill -INT "$SCRIPT_PID"; sleep 1' > "$MOCK_DIR/start.sh"
+    jq 'map(.State.Status = "exited" | .State.Running = false)' "$MOCK_DIR/containers.json" > "$MOCK_DIR/c.tmp"
+    mv "$MOCK_DIR/c.tmp" "$MOCK_DIR/containers.json"
+    run bash -c 'export SCRIPT_PID=$$; source scripts/docker-helper.sh; setup_emergency_restart; mark_services_stopped; kill -TERM $$; sleep 5'
+    assert_equal "$status" 143
+    assert_output --partial "Emergency restart attempted"
+    assert_equal "$(jq -r '.[0].State.Status' "$MOCK_DIR/containers.json")" "running"
+    run grep -c "compose start" "$MOCK_DIR/calls.log"
+    assert_output "1"
+}
+
+@test "a log that cannot be written does not turn a good checkout or up into a failure (#2099)" {
+    run bash -c 'source scripts/docker-helper.sh; checkout_git_version "$1" /dev/full' _ "$saved"
+    assert_success
+    assert_equal "$(git rev-parse HEAD)" "$saved"
+
+    # nothing has the hash compose expects, so automations goes to up
+    echo "automations other-hash" > "$MOCK_DIR/hashes"
+    run bash -c 'source scripts/docker-helper.sh; LOG_FILE=/dev/full; deploy_up automations'
+    assert_success
+    # and a failed up is still a failure
+    touch "$MOCK_DIR/up.2.fail"
+    run bash -c 'source scripts/docker-helper.sh; LOG_FILE=/dev/full; deploy_up automations'
+    assert_failure
+}
+
+@test "rollback.sh: docker that stops answering after up still sends the CRITICAL notice (#2099)" {
+    record_notices
+    echo 'touch "$MOCK_DIR/fail-ps"' > "$MOCK_DIR/up.1.sh"
+    run scripts/rollback.sh -y 2024_01_27_120000
+    assert_failure
+    run cat "$MOCK_DIR/notify.log"
+    assert_output --partial "CRITICAL"
+}
+
+@test "rollback.sh: a version that cannot be recorded is reported (#2099)" {
+    record_notices
+    echo 'map(.State.Status = "running" | .State.Running = true)' > "$MOCK_DIR/up.1.jq"
+    export VERSION_FILE="$TEST_DIR/no-such-dir/.deployed-version"
+    run scripts/rollback.sh -y 2024_01_27_120000
+    assert_failure
+    run cat "$MOCK_DIR/notify.log"
+    assert_output --partial "could not be recorded"
+    assert_output --partial "$saved"
 }

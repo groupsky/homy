@@ -11,9 +11,14 @@
 #   up.N.jq             jq program applied to containers.json by the N-th `compose up`
 #   up.N.sh             script run by the N-th `compose up` (after up.N.jq)
 #   up.N.fail           the N-th `compose up` exits 1 (after applying up.N.jq)
+#   start.sh            script run by every `compose start`, before it starts
 #   inspect-budget      `docker inspect` succeeds this many more times, then fails
 #   inspect.jq          jq filter applied to what `docker inspect` returns,
 #                       with $now = the fake clock (file clock)
+#   refuse-pull         image references (one per line) the registry refuses: a
+#                       pull of one is an error, or only a warning with exit
+#                       0 when the compose file has a build section for it.
+#                       A JSON COMPOSE_FILE is read; any other means config.json
 #   fail-<subcommand>   `docker compose <subcommand>` exits 1
 #   fail-inspect        `docker inspect` exits 1
 #   fail-config-hash    `docker compose config --hash` exits 1
@@ -61,6 +66,17 @@ if [ "$1" = "compose" ]; then
             echo $(($(cat "$MOCK_DIR/fail-pull-times") - 1)) > "$MOCK_DIR/fail-pull-times"
             echo "mock: net/http: TLS handshake timeout" >&2
             exit 1
+        fi
+        if [ -f "$MOCK_DIR/refuse-pull" ]; then
+            cfg="$MOCK_DIR/config.json"
+            jq -e .services "$COMPOSE_FILE" > /dev/null 2>&1 && cfg="$COMPOSE_FILE"
+            while read -r ref; do
+                echo "mock: $ref: manifest unknown" >&2
+                if jq -e --arg r "$ref" 'any(.services[]; .image == $r and .build == null)' "$cfg" > /dev/null; then
+                    exit 1
+                fi
+            done < "$MOCK_DIR/refuse-pull"
+            echo "mock: WARNING: Some service image(s) must be built from source" >&2
         fi
     fi
     if [ -e "$MOCK_DIR/fail-$sub" ]; then
@@ -112,6 +128,9 @@ if [ "$1" = "compose" ]; then
             fi
             ;;
         stop|start)
+            if [ "$sub" = start ] && [ -f "$MOCK_DIR/start.sh" ]; then
+                bash "$MOCK_DIR/start.sh"
+            fi
             [ "$sub" = stop ] && [ -e "$MOCK_DIR/stop-noop" ] && exit 0
             want=$([ "$sub" = stop ] && echo exited || echo running)
             jq --arg st "$want" --args '
