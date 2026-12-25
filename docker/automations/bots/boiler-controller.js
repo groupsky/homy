@@ -816,19 +816,21 @@ module.exports = (name, {
       // when a start is only decided: a load gate may hold it back, and the
       // plan is checked again every tick until then).
       if (heatWindow && heatWindow.reason === 'plan_day' && heaterOn()) dayOpenDate = localAt(now).date
-      // A plan run from before a restart goes on, under its limit, until the
-      // first top and bottom readings are here (and the boiler meter, at most
-      // METER_WAIT_MS): with a part of them the rules could stop the element
-      // and start it again a moment later. This ends maxInputAgeMs after the
-      // start at the latest: when one of the two is still missing then, also
-      // with a fresh other one, the old-input rule above stops the element.
-      // Later in a run it does nothing: a reading that gets old is stale at
-      // the same moment, and before that the rules below decide as usual.
-      // Not the day run of an earlier date: its window is over.
-      const runMayGoOn = planRun?.window !== 'plan_day' || planRun.date === localAt(now).date
-      if (planOn && planRun && runMayGoOn && heaterOn() && !planInputsSeen()) {
-        const limit = planRun.window === 'plan_day' ? planDayLimit : planNightLimit
-        if (temperatureTop === null || temperatureTop < limit) return { decision: true, reason: planRun.window }
+      // After a restart a running element stays on, under the plan limit, until
+      // the first top and bottom readings are here (and the boiler meter, at
+      // most METER_WAIT_MS): with a part of them the rules could stop it and
+      // start it again a moment later. This holds for a run of any rule, because
+      // the plan may have gone on with it. It ends maxInputAgeMs after the start
+      // at the latest: when one of the two is still missing then, also with a
+      // fresh other one, the old-input rule above stops the element. Later in a
+      // run it does nothing: a reading that gets old is stale at the same
+      // moment, and before that the rules below decide as usual.
+      if (planOn && heaterOn() && !planInputsSeen()) {
+        // The day run of an earlier date must not open the window of today
+        const runGoesOn = planRun && (planRun.window !== 'plan_day' || planRun.date === localAt(now).date)
+        const reason = (runGoesOn ? planRun.window : heatWindow?.reason) ?? 'restart_wait_readings'
+        const limit = reason === 'plan_night' ? planNightLimit : planDayLimit
+        if (temperatureTop === null || temperatureTop < limit) return { decision: true, reason }
       }
       // A plan run ends with its window (the night window at the tariff
       // change): the rules above are the ones that may still want heat.

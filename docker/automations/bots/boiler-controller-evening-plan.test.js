@@ -981,6 +981,56 @@ describe('boiler-controller evening plan (#1985)', () => {
       expect(boiler.persistedCache.planRun).toBeNull()
     })
 
+    // Another rule started the run and the plan goes on with it, so it is no plan run
+    test.each([
+      ['night, a cold bottom', '00:30', { top: 52, bottom: 25 }, { top: 52, bottom: 34 }],
+      ['night, a cold top', '00:30', { top: 46, bottom: 34 }, { top: 51, bottom: 34 }],
+      ['day, a cold top', '19:20', { top: 46, bottom: 30.5 }, { top: 51, bottom: 34 }]
+    ])('%s started the run: the restart never switches the element, in any order', (_, from, cold, now) => {
+      const first = startAt(at(MONDAY, from))
+      first.override(6)
+      first.temperatures(cold)
+      first.temperatures(now)
+      expect(first.relay()).toMatchObject({ state: true })
+      expect(first.status().reason).toMatch(/^plan_/)
+      expect(first.persistedCache.planRun).toBeNull()
+      const persisted = JSON.parse(JSON.stringify(first.persistedCache))
+      const time = Date.now()
+      jest.clearAllTimers()
+      const send = {
+        contactor: (b) => b.deliver(CONFIG.contactorStatusTopic, { state: true }),
+        top: (b) => b.top(now.top),
+        bottom: (b) => b.bottom(now.bottom)
+      }
+      for (const order of [
+        ['contactor', 'top', 'bottom'], ['contactor', 'bottom', 'top'], ['top', 'contactor', 'bottom'],
+        ['top', 'bottom', 'contactor'], ['bottom', 'contactor', 'top'], ['bottom', 'top', 'contactor']
+      ]) {
+        const boiler = startAt(new Date(time + MIN).toISOString(), { persisted: structuredClone(persisted), contactor: null })
+        for (const what of order) {
+          send[what](boiler)
+          jest.advanceTimersByTime(MIN / 6)
+        }
+        expect(`${order}: ${boiler.offCommands()} OFF`).toBe(`${order}: 0 OFF`)
+        jest.clearAllTimers()
+      }
+    })
+
+    test('the bottom never comes and another rule started the run: the element stops after 10 min', () => {
+      const boiler = startAt(at(MONDAY, '12:00'), { contactor: true })
+      boiler.top(49)
+      expect(topOnly(boiler, HOUR)).toBeLessThanOrEqual(10 * MIN + 30 * 1000)
+      expect(boiler.relay()).toMatchObject({ state: false, reason: 'input_stale' })
+    })
+
+    test('the day run of an earlier date in the night window: no OFF and ON', () => {
+      const persisted = planRunAt(at(MONDAY, '19:20'), { top: 50, bottom: 30 }, 6)
+      const boiler = startAt(at('2031-11-25', '00:05'), { persisted, contactor: true })
+      boiler.top(51)
+      boiler.bottom(35)
+      expect(boiler.offCommands()).toBe(0)
+    })
+
     test('the top is at the plan limit and the bottom is not here yet: the element stops at once', () => {
       const persisted = planRunAt(at(SATURDAY, '03:00'), { top: 49, bottom: 30 })
       const boiler = startAt(at(SATURDAY, '03:05'), { persisted, contactor: true })
