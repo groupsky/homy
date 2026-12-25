@@ -421,8 +421,9 @@ because it is the sensor that fails — issue #1472)
     `ts` while firing, else 0; the rules fire only for the text with the newest one). Read by the thin rules in
     `config/grafana/provisioning/alerting/ioniq-app-alerts.yaml`.
   - `status` — whether the logger in the car is connected to the broker (#1429): boolean field
-    `online`, one point for each change. `false` is the logger's last will: the broker sends it when
-    the connection is lost. `false` is normal while the car is parked, because the logger has power
+    `online`, one point each time the logger connects and each time the connection is lost. `false`
+    is the logger's last will: the broker sends it when the connection is lost, not when the logger
+    disconnects normally, so a `true` can then stay too long. `false` is normal while the car is parked, because the logger has power
     only while the car is on. Dashboard: `Ioniq EV / Pipeline health`.
   - `net` — the logger's network use: `transport` (text: `cellular`, `wifi` or `ethernet`; missing
     without a network), `total_bytes`, `mobile_bytes`, `wifi_bytes` (the last two are missing on
