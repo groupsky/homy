@@ -279,6 +279,7 @@ data/zigbee2mqtt/home1/
 - Device metadata is stored in database.db
 - Device renaming updates the database, not files
 - Never mount the data directory as read-only
+- Each start makes a new folder in `log/`. `ZIGBEE2MQTT_CONFIG_ADVANCED_LOG_DIRECTORIES_TO_KEEP=200` in `docker-compose.yml` keeps the last 200 (the default is 10), so a restart loop does not delete the logs from the start of a problem (#1521)
 - Configuration template in `config/zigbee2mqtt/home1/` is for reference only
 
 ## Device Renaming

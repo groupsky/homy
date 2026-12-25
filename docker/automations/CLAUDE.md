@@ -370,6 +370,7 @@ What the framework guarantees, and what a bot can rely on:
 
 A bot must still validate the *shape* of what it receives: valid JSON is not
 necessarily the object the bot expects, and `null` is valid JSON.
+For a button payload, accept only an object: `payload !== null && typeof payload === 'object' && !Array.isArray(payload)` (`isObjectPayload` in `config/automations/config.js`).
 
 ### Feature Integration
 - Use the features service for device abstraction
