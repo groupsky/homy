@@ -984,6 +984,97 @@ describe('ioniq-tpms bot', () => {
     })
   })
 
+  describe('freshness from the car app (issue #1417)', () => {
+    // A frame with the app's fields: ages in ms per wheel, and all_seen
+    const appFrame = (ts, temps, ages, allSeen = 1) => {
+      const f = frame(ts, temps, { all_seen: allSeen, changed: [] })
+      for (const w of Object.keys(temps)) f[w].age_ms = ages[w]
+      return f
+    }
+    const temps = { fl: 28, fr: 29, rl: 31, rr: 30 }
+    const WINDOW = 10 * MIN
+
+    it('publishes temp_excess with all_seen 1 and ages exactly one window apart', async () => {
+      await mqtt._trigger(TPMS, appFrame(0, temps, { fl: 0, fr: 1000, rl: 5000, rr: WINDOW }))
+      expect(excessCount(mqtt)).toBe(4)
+    })
+
+    it('publishes no temp_excess with ages more than one window apart', async () => {
+      await mqtt._trigger(TPMS, appFrame(0, temps, { fl: 0, fr: 1000, rl: 5000, rr: WINDOW + 1 }))
+      expect(excessCount(mqtt)).toBe(0)
+      expect(published(mqtt, 'tire_rr_bar_cold')).toBeDefined()
+    })
+
+    it('publishes no temp_excess with all_seen 0, whatever the ages', async () => {
+      await mqtt._trigger(TPMS, appFrame(0, temps, { fl: 0, fr: 0, rl: 0, rr: 0 }, 0))
+      expect(excessCount(mqtt)).toBe(0)
+    })
+
+    it.each([[null], [undefined]])('publishes no temp_excess when a wheel in the comparison has the age %s', async (age) => {
+      await mqtt._trigger(TPMS, appFrame(0, temps, { fl: 0, fr: 0, rl: 0, rr: age }))
+      expect(excessCount(mqtt)).toBe(0)
+    })
+
+    it('does not look at the age of a wheel that has no temperature', async () => {
+      const f = appFrame(0, temps, { fl: 0, fr: 0, rl: 0, rr: null })
+      delete f.rr.c
+      await mqtt._trigger(TPMS, f)
+      expect(excessCount(mqtt)).toBe(3)
+    })
+
+    it('uses the ages, not the times kept in the cache', async () => {
+      // By the cache fl alone changed 7 h later; the app heard all four now
+      await mqtt._trigger(TPMS, frame(0, temps))
+      mqtt.publish.mockClear()
+      await mqtt._trigger(TPMS, appFrame(7 * HOUR, { ...temps, fl: 27 }, { fl: 0, fr: 1000, rl: 2000, rr: 3000 }))
+      expect(excessCount(mqtt)).toBe(4)
+    })
+
+    it('empty cache, the wheels refresh one after the other: nothing before all_seen is 1', async () => {
+      // The 2026-07-25 wake-up, which gives rr +12.33 °C without the app's fields
+      const t0 = Date.UTC(2026, 6, 25, 14, 0, 55)
+      const steps = [
+        [0, { fl: 28, fr: 29, rl: 31, rr: 30 }, { fl: null, fr: null, rl: null, rr: null }, 0],
+        [5000, { fl: 28, fr: 29, rl: 19, rr: 30 }, { fl: null, fr: null, rl: 0, rr: null }, 0],
+        [151000, { fl: 28, fr: 16, rl: 19, rr: 30 }, { fl: null, fr: 0, rl: 146000, rr: null }, 0],
+        [197000, { fl: 18, fr: 16, rl: 19, rr: 30 }, { fl: 0, fr: 46000, rl: 192000, rr: null }, 0]
+      ]
+      for (const [ms, t, ages, allSeen] of steps) {
+        await mqtt._trigger(TPMS, appFrame(t0 + ms, t, ages, allSeen))
+        expect(excessCount(mqtt)).toBe(0)
+      }
+      await mqtt._trigger(TPMS, appFrame(t0 + 348000, { fl: 18, fr: 16, rl: 19, rr: 18 },
+        { fl: 151000, fr: 197000, rl: 343000, rr: 0 }, 1))
+      expect(published(mqtt, 'tire_rr_temp_excess').value).toBe(0.33)
+    })
+  })
+
+  describe('settings of 0 (issue #1417)', () => {
+    const startWith = async (overrides) => {
+      mqtt = makeMqtt()
+      await createIoniqTpms('ioniq-tpms', { ...config, ...overrides }).start({ mqtt, persistedCache: makeCache() })
+    }
+
+    it('wheelFreshnessWindowMs: 0 asks for changes at exactly the same time', async () => {
+      await startWith({ wheelFreshnessWindowMs: 0 })
+      await mqtt._trigger(TPMS, frame(0, { fl: 28, fr: 29, rl: 31, rr: 30 }))
+      expect(excessCount(mqtt)).toBe(4)
+      mqtt.publish.mockClear()
+      await mqtt._trigger(TPMS, frame(1, { fl: 27, fr: 29, rl: 31, rr: 30 }))
+      expect(excessCount(mqtt)).toBe(0)
+    })
+
+    it('speedMovingKph: 0 counts any movement', async () => {
+      await startWith({ speedMovingKph: 0 })
+      await mqtt._trigger(SPEED, { speed_kph: 0 })
+      await mqtt._trigger(TPMS, frame(0, { fl: 28, fr: 29, rl: 31, rr: 30 }))
+      expect(excessCount(mqtt)).toBe(0)
+      await mqtt._trigger(SPEED, { speed_kph: 1 })
+      await mqtt._trigger(TPMS, frame(1, { fl: 27, fr: 29, rl: 31, rr: 30 }))
+      expect(excessCount(mqtt)).toBe(4)
+    })
+  })
+
   describe('motion gate (issue #1415)', () => {
     // A dragging brake or a failing bearing only heats a wheel while it rolls,
     // so a cross-wheel temperature comparison at standstill is meaningless.

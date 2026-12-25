@@ -146,7 +146,7 @@ The bot publishes each normalized cold pressure in **both units** — `derived/t
 | Inter-wheel cold pressure | developing imbalance/leak | max−min `>0.21 bar` (3 psi; baseline 0.08 bar) | warning | — | **Bot** → `derived/tire_spread_bar` |
 | Per-wheel temp | brake drag / bearing | wheel `> others_mean + 8 °C`, ≥2 samples, active | warning | — | **Bot** → `derived/tire_<w>_temp_excess` |
 | Over-inflation cold pressure | hard ride/over-pressure | `>2.90 bar` (42 psi) | info | — | **Bot**/Grafana |
-| TPMS freshness | dead sensor / gap | no changed TPMS value in `>72 h driving` | info | — | Grafana staleness |
+| TPMS freshness | no data from all wheels / stopped bot (one dead sensor does not trip it) | fewer than 4 cold-start points (all four wheels together) in 14 days, or no data | warning | 48 h | Grafana rule `ioniq-tpms-coldstart-stale` |
 
 ### 4.4 Faults (DTC)
 
