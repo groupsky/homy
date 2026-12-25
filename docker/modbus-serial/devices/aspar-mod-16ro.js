@@ -117,6 +117,7 @@ async function read (client, config = {}, state = {}, force = false) {
 // record of a restart; its received-packets counter starts again near 0, so a
 // counter lower than its last value is a restart.
 const CHECK_INTERVAL_MS = 1000
+const LOW_COUNTER = 1000
 const RETRY_MIN_MS = 1000
 const RETRY_MAX_MS = 60000
 
@@ -150,6 +151,67 @@ async function readCounter (client) {
   return ((data[1] << 16) | data[0]) >>> 0
 }
 
+// Every answered request is a contact with the board. state.silentMs is the
+// longest time without contact since the last counter check that showed no
+// restart: a restart found later happened in one of these silences, and the
+// longest one is the safe guess (it leads to defaultState sooner).
+// state.ackSilentMs has the same for each output since its last command that
+// the board acknowledged.
+function noteContact (state) {
+  const now = Date.now()
+  const silent = state.lastContact == null ? 0 : now - state.lastContact
+  state.silentMs = Math.max(state.silentMs || 0, silent)
+  for (const key in state.ackSilentMs) state.ackSilentMs[key] = Math.max(state.ackSilentMs[key], silent)
+  state.lastContact = now
+}
+
+// The client, with each answered request noted as a contact and counted. The
+// board counts every request too, so its next counter value is at least
+// state.counter + 1; a lower one is a restart (see observeCounter), also when the requests after
+// the restart have brought the counter back near its old value.
+function tracked (client, state) {
+  const track = (method) => async (...args) => {
+    const result = await client[method](...args)
+    noteContact(state)
+    if (state.counter != null) state.counter += 1
+    return result
+  }
+  return Object.fromEntries(
+    ['readHoldingRegisters', 'readInputRegisters', 'writeCoil', 'writeRegister', 'writeRegisters'].map((m) => [m, track(m)])
+  )
+}
+
+// Records the output values of a command as wanted. A later full report
+// replaces them.
+function noteWanted (state, values) {
+  const commands = state.commands = state.commands || {}
+  if (values == null || typeof values !== 'object') return
+  for (const key of OUTPUT_NAMES) {
+    if (key in values) commands[key] = !!values[key]
+  }
+  if ('outputs' in values) {
+    for (const [bit, name] of OUTPUT_NAMES.entries()) commands[name] = bitOf(values.outputs, bit)
+  }
+}
+
+// Commands that never got the bus (see missed) are older than anything that
+// runs on the bus now, so they are recorded first.
+function takeMissed (state) {
+  for (const values of state.missed || []) noteWanted(state, values)
+  state.missed = []
+}
+
+/**
+ * index.js calls this for a command that timed out waiting for the bus, so
+ * write() never ran. It does not hold the bus, and a report may be in
+ * progress, so the command is only queued here; the next read or write records
+ * it as wanted. A restore then does not use an older report instead of it.
+ */
+function missed (values, config, state) {
+  if (!config?.options?.restore) return
+  state.missed = [...(state.missed || []), values]
+}
+
 /**
  * Reads a board that has restore config. In the poll loop it is called on
  * every pass, while index.js holds the bus:
@@ -163,8 +225,10 @@ async function readCounter (client) {
  *   to 60 s. These errors are logged here and not thrown, so they do not
  *   count towards index.js's port reopen; only a closed port is thrown.
  */
-async function readWithRestore (client, config, state, maxMsBetweenReports) {
+async function readWithRestore (rawClient, config, state, maxMsBetweenReports) {
   const name = config.name || 'aspar-mod-16ro'
+  const client = tracked(rawClient, state)
+  takeMissed(state)
   if (!state.restoreOutputs) state.restoreOutputs = parseRestoreConfig(name, config.options.restore)
 
   const now = Date.now()
@@ -175,7 +239,7 @@ async function readWithRestore (client, config, state, maxMsBetweenReports) {
 
   try {
     state.lastCheck = now
-    await observeCounter(client, name, state, true)
+    await observeCounter(client, name, state, false)
 
     if (state.pendingRestore) {
       await restoreOutputs(client, name, state)
@@ -189,25 +253,15 @@ async function readWithRestore (client, config, state, maxMsBetweenReports) {
       return
     }
 
-    // The board counts every request, so after the restore writes the counter
-    // is at least this. A lower one in the report is a second restart.
-    const baseline = state.counter
     let report = await readReport(client)
     if (!state.defaultsChecked) {
       report = await syncDefaults(client, name, state, report)
     }
-    // The report reads the counter first and the outputs last. A restart in
-    // between gives a high counter with power-up outputs, so the counter is
-    // read once more, after the outputs, before anything is saved or sent.
-    const reportCounter = report.receivedPackets >>> 0
-    const afterCounter = await readCounter(client)
-    if (reportCounter < baseline || afterCounter < reportCounter) {
-      // The board restarted during the report: its outputs are the power-up
-      // ones. Keep what was known before, restore on the next pass.
-      const restartedAt = Date.now()
-      state.pendingRestore = { from: reportCounter, to: afterCounter, goneMs: restartedAt - state.lastContact }
-      state.counter = afterCounter
-      state.lastContact = restartedAt
+    // The report reads the outputs last. The counter is read once more after
+    // them, before anything is saved or sent: if the board restarted during
+    // the report, its outputs are the power-up ones. Then keep what was known
+    // before and restore on the next pass.
+    if (await observeCounter(client, name, state, true)) {
       state.reportPending = true
       state.failures = 0
       state.nextTryAt = null
@@ -215,12 +269,11 @@ async function readWithRestore (client, config, state, maxMsBetweenReports) {
     }
     state.lastReport = Date.now()
     state.reportPending = false
-    state.lastContact = state.lastReport
-    state.counter = afterCounter
     state.failures = 0
     state.nextTryAt = null
     state.reported = report.outputs
     state.commands = {}
+    state.ackSilentMs = {}
     return report
   } catch (e) {
     if (e.name === 'PortNotOpenError') throw e
@@ -231,40 +284,51 @@ async function readWithRestore (client, config, state, maxMsBetweenReports) {
   }
 }
 
-// Reads the counter, notes a restart (counter lower than before) and the time
-// of this contact. Used after every successful exchange that is not a plain
-// poll too (a write), so the outage is measured from the last real contact.
-async function observeCounter (client, name, state, logAnswer) {
+// Reads the counter and returns true if it shows a restart (lower than its last
+// value, or than the requests answered since then allow). The restore is
+// then due with the longest silence before it. If an earlier restore is not
+// finished, its silence still counts: the wanted values are at least that old.
+async function observeCounter (client, name, state, afterReport) {
+  const before = state.lastContact
   const counter = await readCounter(client)
-  const contactAt = Date.now()
-  if (logAnswer && state.failures > 0 && state.lastContact != null) {
-    console.log(`${name} answers again after ${contactAt - state.lastContact} ms`)
+  if (!afterReport && state.failures > 0 && before != null) {
+    console.log(`${name} answers again after ${state.lastContact - before} ms`)
   }
-  if (state.counter != null && counter < state.counter) {
-    // Gone from the last good contact before to this first one after.
-    state.pendingRestore = { from: state.counter, to: counter, goneMs: contactAt - state.lastContact }
-  }
-  state.counter = counter
-  state.lastContact = contactAt
-  return counter
+  // state.counter is the last value plus the requests answered since
+  // (tracked). That count matters only soon after a restart, when the counter
+  // is low: later a restart is far below the last value anyway. It is used only
+  // for a board that was seen to count every request of a full report
+  // (state.countsAll). Another board would look restarted at each report after
+  // a start of this service at a low counter, and lose its wanted outputs.
+  const restarted = state.counter != null &&
+    (counter < state.counterRead || (state.countsAll && counter < LOW_COUNTER && counter < state.counter))
+  if (afterReport && !restarted && counter >= state.counter) state.countsAll = true
+  const goneMs = Math.max(state.silentMs, state.pendingRestore?.goneMs || 0)
+  if (restarted) state.pendingRestore = { from: state.counterRead, to: counter, goneMs }
+  // a restore that waited through one more silence
+  else if (state.pendingRestore) state.pendingRestore.goneMs = goneMs
+  state.counter = state.counterRead = counter
+  state.silentMs = 0
+  return restarted
 }
 
 // Each configured output gets its wanted value back if the board was gone no
 // longer than its restoreWithinMs, else its defaultState; with neither it is
-// left as the board came up. Only outputs that differ are written.
+// left as the board came up. Only outputs that differ are written. A command
+// that the board acknowledged after the outage was given after it, so for that
+// output only the time since the command counts.
 async function restoreOutputs (client, name, state) {
   const { from, to, goneMs } = state.pendingRestore
   const { data: [outputs] } = await client.readInputRegisters(0x33, 1)
-  // Each request is counted by the board, so a second restart during the
-  // restore or the report still shows as a lower counter.
-  state.counter += 1
+  let restored = outputs
   // kept on the restore, so a retry still logs what an earlier try changed
   const written = state.pendingRestore.written = state.pendingRestore.written || []
   const commands = state.commands || {}
   for (const { key, bit, restoreWithinMs, defaultState } of state.restoreOutputs) {
     let value
     let why
-    if (restoreWithinMs != null && goneMs <= restoreWithinMs) {
+    const silentMs = state.ackSilentMs?.[key] ?? goneMs
+    if (restoreWithinMs != null && silentMs <= restoreWithinMs) {
       if (key in commands) {
         value = commands[key]
         why = 'last command'
@@ -276,14 +340,19 @@ async function restoreOutputs (client, name, state) {
     if (value == null && defaultState != null) {
       value = defaultState
       why = restoreWithinMs == null ? 'defaultState'
-        : goneMs > restoreWithinMs ? `defaultState, gone longer than ${restoreWithinMs} ms`
+        : silentMs > restoreWithinMs ? `defaultState, gone longer than ${restoreWithinMs} ms`
           : 'defaultState, no wanted value known'
     }
     if (value == null || bitOf(outputs, bit) === value) continue
     await client.writeCoil(COIL_MAP[key], value)
-    state.counter += 1
+    restored = value ? restored | (1 << bit) : restored & ~(1 << bit)
     written.push(`${key}=${value} (${why})`)
   }
+  // What was restored is now the wanted state. Without this, a second restart
+  // before the next report would bring back values that were just found too old.
+  state.reported = restored
+  state.commands = {}
+  state.ackSilentMs = {}
   console.log(`${name} restarted (received packets ${from} -> ${to}), gone ${goneMs} ms: ` +
     (written.length ? `wrote ${written.join(', ')}` : 'nothing to write, the outputs already match'))
 }
@@ -293,7 +362,9 @@ async function restoreOutputs (client, name, state) {
 // down. It is checked once, at the first full report: the board keeps these
 // settings in a memory that wears, so only coils that differ are written.
 // A failure here does not stop the report and is not tried again: normal
-// running writes nothing to that memory.
+// running writes nothing to that memory. Only when the port closes during the
+// check is it done again, after the port opens: the coils not yet compared
+// were never sent.
 async function syncDefaults (client, name, state, report) {
   state.defaultsChecked = true
   let attempted = false
@@ -308,7 +379,10 @@ async function syncDefaults (client, name, state, report) {
       defaultOutputState = defaultState ? defaultOutputState | (1 << bit) : defaultOutputState & ~(1 << bit)
       console.log(`${name} power-up state: ${def} (${key}) ${!defaultState} -> ${defaultState}`)
     } catch (e) {
-      if (e.name === 'PortNotOpenError') throw e
+      if (e.name === 'PortNotOpenError') {
+        state.defaultsChecked = false
+        throw e
+      }
       // Not tried again: these writes belong to startup only (the board's
       // memory wears). The next restart of this service checks them again.
       console.error(`${name} could not set the power-up state ${def} (${e.message}), not trying again until the service restarts`)
@@ -319,7 +393,10 @@ async function syncDefaults (client, name, state, report) {
     // what the board holds now, also for a write that timed out
     ;({ data: [defaultOutputState] } = await client.readInputRegisters(0x0C, 1))
   } catch (e) {
-    if (e.name === 'PortNotOpenError') throw e
+    if (e.name === 'PortNotOpenError') {
+      state.defaultsChecked = false
+      throw e
+    }
   }
   return { ...report, defaultOutputState }
 }
@@ -417,26 +494,24 @@ const REGISTERS_MAP = {
  * @param {STATE} [state]
  * @returns {Promise<void>}
  */
-async function write (client, values, config, state = {}) {
+async function write (rawClient, values, config, state = {}) {
   // The command is the wanted value: it is recorded before the write, so a
   // command whose write failed (the board was down) is still written back
   // after the restart. A later full report replaces it.
   const restore = !!config?.options?.restore
-  const commands = restore ? (state.commands = state.commands || {}) : null
+  const client = restore ? tracked(rawClient, state) : rawClient
 
   // All of them first: if the first write times out, the others are still wanted.
   if (restore) {
-    for (const key in COIL_MAP) {
-      if (key in values && OUTPUT_NAMES.includes(key)) commands[key] = !!values[key]
-    }
-    if ('outputs' in values) {
-      for (const [bit, name] of OUTPUT_NAMES.entries()) commands[name] = bitOf(values.outputs, bit)
-    }
+    takeMissed(state)
+    noteWanted(state, values)
+    state.ackSilentMs = state.ackSilentMs || {}
   }
 
   for (const key in COIL_MAP) {
     if (key in values) {
       await client.writeCoil(COIL_MAP[key], !!values[key])
+      if (restore && OUTPUT_NAMES.includes(key)) state.ackSilentMs[key] = 0
       // force new report
       state.lastReport = 0
     }
@@ -456,6 +531,9 @@ async function write (client, values, config, state = {}) {
   for (const key in REGISTERS_MAP) {
     if (key in values) {
       await client.writeRegister(REGISTERS_MAP[key], values[key])
+      if (restore && key === 'outputs') {
+        for (const name of OUTPUT_NAMES) state.ackSilentMs[name] = 0
+      }
       // force new report
       state.lastReport = 0
     }
@@ -465,7 +543,7 @@ async function write (client, values, config, state = {}) {
   // next poll reads it (and finds a restart, if there was one).
   if (restore) {
     state.nextTryAt = null
-    // The board answered: that is a contact, and a restart before it is found now.
+    // A restart before this write is found now.
     try {
       await observeCounter(client, config.name || 'aspar-mod-16ro', state, false)
     } catch (e) {
@@ -515,5 +593,6 @@ module.exports = {
   writeStopBits,
   read,
   write,
+  missed,
   setup
 }

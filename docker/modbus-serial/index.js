@@ -227,14 +227,23 @@ connect().then(async () => {
       for (const device of devices) {
         if (device.driver.write) {
           await integration.client.subscribe(device, async (message) => {
-            await modbusMutex.runExclusive(async () => {
-              await modbusClient.setID(device.config.address)
-              try {
-                await device.driver.write(modbusClient, message, device.config, device.state)
-              } catch (e) {
-                console.error(`Error writing to device ${device.name}`, message, e)
-              }
-            })
+            let gotBus = false
+            try {
+              await modbusMutex.runExclusive(async () => {
+                gotBus = true
+                await modbusClient.setID(device.config.address)
+                try {
+                  await device.driver.write(modbusClient, message, device.config, device.state)
+                } catch (e) {
+                  console.error(`Error writing to device ${device.name}`, message, e)
+                }
+              })
+            } catch (e) {
+              // Timed out waiting for the bus: the command was not sent. A
+              // driver that restores outputs still needs to know it (#2070).
+              if (!gotBus) device.driver.missed?.(message, device.config, device.state)
+              throw e
+            }
             await pollDevice(device)
           })
         }

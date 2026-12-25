@@ -531,6 +531,224 @@ describe('restore after a board restart', () => {
     expect(restoreLog[0]).toContain('out9=true')
   })
 
+  // Runs `effect` once, instead of the answer or right after it.
+  const once = (fn, match, effect) => {
+    const original = fn.getMockImplementation()
+    fn.mockImplementation(async (addr, value) => {
+      if (!match(addr)) return original(addr, value)
+      fn.mockImplementation(original)
+      return effect(() => original(addr, value))
+    })
+  }
+
+  it('two restarts in a row after a long outage: the output keeps its default when the first report fails (#2070)', async () => {
+    const board = fakeBoard({outputs: 1 << 14})
+    const config = restoreConfig()
+    const state = {}
+    await poll(board, config, state, 2000)
+    board.up = false
+    await poll(board, config, state, 20 * MIN, 500)
+    // back with the boiler contactor on: the restore turns it off
+    board.restart()
+    board.outputs = 1 << 14
+    board.up = true
+    once(board.client.readHoldingRegisters, () => true, async () => {
+      board.restart()
+      throw timeout()
+    })
+    const reports = await poll(board, config, state, 90 * 1000, 100)
+    expect(outputWrites(board)).toEqual(['out14=false'])
+    expect(logs.filter((l) => l.includes('restarted'))).toHaveLength(2)
+    expect(reports.length).toBeGreaterThan(0)
+    expect(reports.every((r) => r.outputs === 0)).toBe(true)
+  })
+
+  it('a second restart while the restore after a long outage is not finished keeps the default (#2070)', async () => {
+    const board = fakeBoard({outputs: (1 << 9) | (1 << 14)})
+    const config = restoreConfig()
+    const state = {}
+    await poll(board, config, state, 2000)
+    board.up = false
+    await poll(board, config, state, 20 * MIN, 500)
+    board.restart()
+    board.outputs = 1 << 9
+    board.up = true
+    once(board.client.writeCoil, () => true, async () => {
+      board.restart()
+      throw timeout()
+    })
+    await poll(board, config, state, 90 * 1000, 100)
+    expect(outputWrites(board)).toEqual([])
+    expect(board.outputs).toBe(0)
+  })
+
+  it('a restore that waits through a long silence uses the default, not the old value', async () => {
+    const board = fakeBoard({outputs: 1 << 14})
+    const config = restoreConfig()
+    const state = {}
+    await poll(board, config, state, 2000)
+    board.restart()
+    // the restart is noticed, then the board does not answer for 20 minutes
+    once(board.client.readInputRegisters, (addr) => addr === 0x33, async () => {
+      board.up = false
+      throw timeout()
+    })
+    await poll(board, config, state, 20 * MIN, 500)
+    board.up = true
+    await poll(board, config, state, 61 * 1000, 100)
+    expect(outputWrites(board)).toEqual([])
+    expect(logs.find((l) => l.includes('restarted'))).toMatch(/gone 12\d{5} ms/)
+  })
+
+  it('a board that does not count some requests still sends its reports', async () => {
+    const board = fakeBoard({outputs: 1 << 9})
+    const config = restoreConfig()
+    const state = {}
+    const holding = board.client.readHoldingRegisters.getMockImplementation()
+    board.client.readHoldingRegisters.mockImplementation(async (addr, len) => {
+      const result = await holding(addr, len)
+      board.counter -= 1
+      return result
+    })
+    const reports = await poll(board, config, state, 8 * MIN, 500)
+    expect(reports).toHaveLength(2)
+    expect(logs.filter((l) => l.includes('restarted'))).toEqual([])
+    // also after a real restart, once the counter is no longer low
+    board.restart()
+    expect((await poll(board, config, state, 60 * 1000)).map((r) => r.outputs)).toEqual([1 << 9])
+  })
+
+  it.each([10, 100])('a board that does not count some requests does not look restarted when the reader starts at a low counter (%s)', async (counter) => {
+    const board = fakeBoard({counter, outputs: (1 << 9) | (1 << 14)})
+    const config = restoreConfig()
+    const state = {}
+    const holding = board.client.readHoldingRegisters.getMockImplementation()
+    board.client.readHoldingRegisters.mockImplementation(async (addr, len) => {
+      const result = await holding(addr, len)
+      board.counter -= 1
+      return result
+    })
+    const reports = await poll(board, config, state, 8 * MIN, 500)
+    expect(logs.filter((l) => l.includes('restarted'))).toEqual([])
+    expect(outputWrites(board)).toEqual([])
+    expect(reports.map((r) => r.outputs)).toEqual([(1 << 9) | (1 << 14), (1 << 9) | (1 << 14)])
+    // a real restart is still noticed, once, and restored
+    board.restart()
+    await poll(board, config, state, 60 * 1000)
+    expect(logs.filter((l) => l.includes('restarted'))).toHaveLength(1)
+    expect(board.outputs).toBe((1 << 9) | (1 << 14))
+  })
+
+  it('a restart right after the last restore write is noticed, also when the reads after it bring the counter back (#2070)', async () => {
+    const board = fakeBoard({outputs: 1 << 9})
+    const config = restoreConfig()
+    const state = {}
+    await poll(board, config, state, 2000)
+    board.restart()
+    once(board.client.writeCoil, () => true, async (answer) => {
+      await answer()
+      board.restart()
+      board.counter = 4
+    })
+    const reports = await poll(board, config, state, 5000)
+    expect(outputWrites(board)).toEqual(['out9=true', 'out9=true'])
+    expect(reports.map((r) => r.outputs)).toEqual([1 << 9])
+    expect(board.outputs).toBe(1 << 9)
+  })
+
+  it.each([false, true])('an on command as the first contact after a long outage wins over the default (counter read after it fails: %s) (#2070)', async (counterFails) => {
+    // out9 was on before the outage: it still gets its default
+    const board = fakeBoard({outputs: 1 << 9})
+    const config = restoreConfig()
+    const state = {}
+    await poll(board, config, state, 2000)
+    board.up = false
+    await poll(board, config, state, 20 * MIN, 500)
+    board.restart()
+    board.outputs = 1 << 9
+    board.up = true
+    if (counterFails) once(board.client.readInputRegisters, () => true, async () => { throw timeout() })
+    await write(board.client, {out14: true}, config, state)
+    const reports = await poll(board, config, state, 5000)
+    expect(outputWrites(board)).toEqual(['out14=true', 'out9=false'])
+    expect(board.outputs).toBe(1 << 14)
+    expect(reports.at(-1).outputs).toBe(1 << 14)
+  })
+
+  it('a command acknowledged before a long outage does not win over the default', async () => {
+    const board = fakeBoard()
+    const config = restoreConfig()
+    const state = {}
+    await poll(board, config, state, 2000)
+    await write(board.client, {out14: true}, config, state)
+    board.up = false // before the report that follows the write
+    await poll(board, config, state, 20 * MIN, 500)
+    board.restart()
+    board.outputs = 1 << 14
+    board.up = true
+    await poll(board, config, state, 61 * 1000, 100)
+    expect(outputWrites(board)).toEqual(['out14=true', 'out14=false'])
+  })
+
+  // The board is silent, acknowledges a write, does not answer the counter read
+  // after it, is silent again and comes back restarted.
+  const silentWriteSilent = async (firstMs, secondMs) => {
+    const board = fakeBoard({outputs: 1 << 9})
+    const config = restoreConfig()
+    const state = {}
+    await poll(board, config, state, 2000)
+    await jest.advanceTimersByTimeAsync(firstMs)
+    once(board.client.readInputRegisters, () => true, async () => { throw timeout() })
+    await write(board.client, {out14: true}, config, state)
+    await jest.advanceTimersByTimeAsync(secondMs)
+    board.restart()
+    await poll(board, config, state, 5000)
+    return board
+  }
+
+  it('an acknowledged write counts as contact also when the counter read after it fails (#2070)', async () => {
+    const board = await silentWriteSilent(10 * MIN, 10 * MIN)
+    expect(board.outputs).toBe((1 << 9) | (1 << 14))
+  })
+
+  it('an acknowledged write does not hide a long silence before it, in which the board may have restarted', async () => {
+    const board = await silentWriteSilent(20 * MIN, MIN)
+    expect(board.outputs).toBe(1 << 14)
+  })
+
+  it('does the power-up check again when the port closed during it, and writes only what still differs (#2070)', async () => {
+    const board = fakeBoard({defaults: (1 << 8) | (1 << 9)})
+    const config = restoreConfig()
+    const state = {}
+    once(board.client.writeCoil, (addr) => addr === 0x0C9, async () => {
+      throw Object.assign(new Error('Port Not Open'), {name: 'PortNotOpenError'})
+    })
+    await expect(read(board.client, config, state)).rejects.toThrow('Port Not Open')
+    await jest.advanceTimersByTimeAsync(5000)
+    const reports = await poll(board, config, state, 8 * MIN, 1000)
+    expect(board.writes).toEqual([[0x0C8, false], [0x0C9, false]])
+    expect(reports[0].defaultOutputState).toBe(0)
+  })
+
+  it('restores a command that never got the bus, and a newer command wins over it (#2070)', async () => {
+    const {missed} = require('./aspar-mod-16ro')
+    const board = fakeBoard({outputs: (1 << 9) | (1 << 14)})
+    const config = restoreConfig()
+    const state = {}
+    await poll(board, config, state, 2000)
+    missed({out14: false, out11: true}, config, state)
+    missed({out11: false}, config, state)
+    board.restart()
+    await poll(board, config, state, 2000)
+    expect(outputWrites(board)).toEqual(['out9=true'])
+    // a board with no restore config, and a message that is not an object
+    const plain = {}
+    missed({out14: true}, {options: {}}, plain)
+    expect(plain).toEqual({})
+    missed(null, config, state)
+    expect(await poll(board, config, state, 2000)).toEqual([])
+  })
+
   it('a board with no restore config gets no extra reads', async () => {
     const board = fakeBoard()
     const state = {}

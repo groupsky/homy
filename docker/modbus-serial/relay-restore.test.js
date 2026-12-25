@@ -48,6 +48,11 @@ function startReader ({config = CONFIG, boards}) {
     async request (kind, addr, len) {
       requests.push([Date.now() - T0, this.id, kind, addr, len])
       const board = boards[this.id]
+      if (board?.stall) {
+        const ms = board.stall
+        board.stall = 0
+        await new Promise((resolve) => setTimeout(resolve, ms))
+      }
       if (board && !board.up) {
         await new Promise((resolve) => setTimeout(resolve, 50))
         throw timeoutError()
@@ -91,9 +96,10 @@ function startReader ({config = CONFIG, boards}) {
     run: (ms) => jest.advanceTimersByTimeAsync(ms),
     // an MQTT command on the device's write topic; the clock runs on while
     // it waits for the bus
-    command: async (name, message) => {
+    command: async (name, message, ms = 200) => {
       const done = subscribers[name](message)
-      await jest.advanceTimersByTimeAsync(200)
+      done.catch(() => {}) // the caller gets the error below
+      await jest.advanceTimersByTimeAsync(ms)
       await done
     },
     reports: (name) => published.filter((p) => p.name === name),
@@ -194,6 +200,23 @@ describe('relay board restore in the dry-switches reader', () => {
     await reader.run(10000)
     expect(boards[RELAYS00].writes).toEqual(['out13=true'])
     expect(reader.logs.find((l) => l.includes('restarted'))).toMatch(/wrote out13=true \(last report\)$/)
+    expect(boards[RELAYS00].outputs).toBe(1 << 13)
+  })
+
+  it('restores a command that timed out waiting for the bus, not the older report (#2070)', async () => {
+    const boards = {[RELAYS00]: fakeBoard((1 << 13) | (1 << 14)), [RELAYS16]: fakeBoard()}
+    const reader = startReader({boards})
+    await reader.run(2000)
+    // one slow request holds the bus for longer than msCommunicationTimeout (1 s)
+    const board = boards[RELAYS16]
+    board.stall = 4000
+    await reader.run(1200)
+    const command = reader.command('relays00-15', {out14: false}, 1300)
+    await expect(command).rejects.toThrow(/timeout/)
+    expect(boards[RELAYS00].writes).toEqual([])
+    boards[RELAYS00].restart()
+    await reader.run(5000)
+    expect(boards[RELAYS00].writes).toEqual(['out13=true'])
     expect(boards[RELAYS00].outputs).toBe(1 << 13)
   })
 
