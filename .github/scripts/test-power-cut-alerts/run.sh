@@ -120,6 +120,7 @@ ups() { echo "fleet_ups,host=$1,ups=test status=\"$2\",on_battery=$3,on_line=$4,
 ON_LINE=$(ups routy OL false true)
 ON_BATTERY=$(ups routy 'OB DISCHRG' true false)
 OTHER_ON_BATTERY=$(ups other 'OB DISCHRG' true false)
+OTHER_ON_LINE=$(ups other OL false true)
 
 # feed LINE...: from now on, exactly these points are written. The short test
 # then deletes the points from before, so that no look-back window holds them.
@@ -172,6 +173,8 @@ has_rows() {
 }
 METER_ROWS='SELECT last(v) FROM current_power WHERE time >= now() - 90s'
 UPS_ROWS="SELECT last(on_battery) FROM fleet_ups WHERE host = 'routy' AND on_battery = true AND time >= now() - 60s"
+ON_LINE_ROWS="SELECT last(on_battery) FROM fleet_ups WHERE host = 'routy' AND on_battery = false AND time >= now() - 60s"
+OTHER_UPS_ROWS="SELECT last(on_battery) FROM fleet_ups WHERE host = 'other' AND time >= now() - 60s"
 
 stays_quiet() {
   local before s end=$((SECONDS + $2)); before=$(count firing)
@@ -224,6 +227,7 @@ part2() {
   log "c. only the meters are silent, the UPS is on line"
   feed "$ON_LINE"
   pages "c. only the meters are silent"
+  has_rows "$ON_LINE_ROWS" || fail "c. no UPS data"
   [ "$TIMING" = short ] || return 0  # the resolved message takes 5 more minutes
 
   resolves "d. the meters are back"
@@ -249,6 +253,7 @@ part4() {
   log "g. the meters are silent and only another machine's UPS is on battery"
   feed "$ON_LINE" "$OTHER_ON_BATTERY"
   pages "g. another UPS"
+  has_rows "$OTHER_UPS_ROWS" || fail "g. no data of the other UPS"
   resolves "g."
 
   log "h. the UPS is on battery, the meters report"
@@ -257,9 +262,10 @@ part4() {
   has_rows "$METER_ROWS" && has_rows "$UPS_ROWS" || fail "h. one of the two sources has no points"
 
   log "i. the meters are silent and the UPS is on battery for 21 minutes"
-  feed "$ON_BATTERY"
+  feed "$ON_BATTERY" "$OTHER_ON_LINE"
   ups_since "$ON_LINE" 1260
   pages "i. stuck on battery"
+  has_rows "$UPS_ROWS" && has_rows "$OTHER_UPS_ROWS" || fail "i. one of the two UPSes has no data"
 }
 
 "part$PART"

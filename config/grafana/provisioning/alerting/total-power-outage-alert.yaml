@@ -74,10 +74,12 @@ groups:
         # - A power cut during a page for silent meters resolves the page, as
         #   "Mains lost" takes over.
         # - Each time the UPS goes on battery, `for` starts again, so the page
-        #   comes 5-7 min after the last such moment.
+        #   comes 5-7 min after the last such moment. With a UPS that switches
+        #   to battery every few minutes, it does not come at all; the UPS
+        #   monitor announces that.
         # - The rule sees the cut, not the message of the UPS monitor. If that
-        #   message does not go out, this rule stays quiet too, for 20 min at
-        #   most.
+        #   message fails in a real cut, no message comes at all: the UPS is
+        #   empty before the 20 min end.
         #
         # `current_power` has one writer, mqtt-influx, so a restart of that
         # writer (a deploy) looks the same (#1695). `for: 5m` lets a writer gap
