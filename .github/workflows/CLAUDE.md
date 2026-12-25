@@ -780,6 +780,9 @@ build-app-images:
     (needs.prepare-base-images.result == 'success' || needs.prepare-base-images.result == 'skipped')
 ```
 
+- This also holds for a skipped job further back in the chain, even when the job right
+  before succeeded. Stage 2 is skipped, Stage 3 runs: a Stage 4 job that needs only
+  Stage 3 is still skipped without `always()`. So every later job needs the pattern too.
 - `always()` alone is not enough: the job would also run after a **failed** job.
 - The result check alone is not enough: without a status check function GitHub adds
   `success()` to the condition, and a skipped job makes that false.
@@ -788,10 +791,12 @@ Jobs that use this pattern, and the jobs that may be skipped before them:
 
 | Job | May be skipped before it |
 |-----|--------------------------|
-| `prepare-base-images` | `validate-base-images` |
 | `build-app-images` | `prepare-base-images` |
 | `healthcheck-tests`, `lights-integration-test` | `build-app-images` |
 | `push-built-images`, `wait-for-base-run`, `retag-unchanged-images` | `build-app-images` and the Stage 4 jobs (`version-consistency-check`, `healthcheck-tests`, `lights-integration-test`) |
+
+`prepare-base-images` has the same check for `validate-base-images`. That job has
+`if: always()`, so today it is never skipped.
 
 #### An output value must be one line
 
