@@ -225,11 +225,31 @@ water_system:
         reference_image: "https://europlastica.bg/resources/KRAN-SFERICHEN-1519127993448.png"
         location: "unknown" # clarify location and purpose
 
+    # SAFETY: hot water can burn. Nothing mixes cold water into the hot water,
+    # so the water at the taps is as hot as the top of the tank.
+    hot_water_mixing_valve:
+      type: "thermostatic_mixing_valve"
+      status: "not_installed"
+      intended_location: "between_boiler_hot_outlet_and_distribution1"
+      not_the_same_as: "hot_water_recirculation.pump, a different missing part"
+      danger:
+        # The limits of the electric element, at the top of the tank
+        # (config/automations/boiler-controller-config.js)
+        element_automatic_rules: "55°C (hotWaterLimit)"
+        element_cold_bottom_emergency: "60°C (automaticTopStop)"
+        element_mode_started_by_a_person: "70°C (modeTopGuard)"
+        # The solar controller is separate: boiler-controller does not control
+        # its pump, so the limits above do not hold for solar heat
+        solar_normal_stop: "80°C at the bottom of the tank (spT1)"
+        solar_last_limit: "90°C (maxT2)"
+        water_at_the_taps: "about 80°C on a sunny day"
+
     hot_water_recirculation:
       pump:
         model: "unknown"
         status: "electrically_disconnected" 
-        intended_location: "between_distribution2_and_boiler"
+        intended_location: "between_distribution2_and_boiler" # place of the pump, not of the mixing valve
+        not_the_same_as: "hot_water_mixing_valve, a different missing part"
         control: "planned_manual_or_automatic"
   
   circuits:
@@ -310,6 +330,14 @@ water_system:
         reference_image: "https://europlastica.bg/resources/KRAN-SFERICHEN-1519127993448.png"
         location: "unknown" # clarify location and purpose
     
+    # SAFETY: not installed, so the tank water goes to the taps unmixed. See
+    # components.hot_water_mixing_valve for the danger and the limits.
+    hot_water_mixing_valve:
+      source: "boiler"
+      status: "not_installed"
+      path: "boiler → [missing_mixing_valve] → distribution1"
+      not_the_same_as: "hot_water_recirculation.pump, a different missing part"
+
     hot_water_recirculation:
       source: "distribution2"
       status: "pump_electrically_disconnected"
@@ -317,7 +345,8 @@ water_system:
       pump:
         model: "unknown"
         status: "electrically_disconnected" 
-        intended_location: "between_distribution2_and_boiler"
+        intended_location: "between_distribution2_and_boiler" # place of the pump, not of the mixing valve
+        not_the_same_as: "hot_water_mixing_valve, a different missing part"
         control: "planned_manual_or_automatic"
     
     # Solar Heating Circuit
@@ -400,6 +429,7 @@ water_system:
 
   issues:
     current:
+      - "no thermostatic mixing valve: solar heat can bring about 80°C to the taps"
       - "hot water circulation pump disconnected"
       - "heat pump modbus controller non-responsive since 2024"
       - "heat pump circulation pump intermittent stops"
@@ -417,12 +447,13 @@ water_system:
 **High Priority:**
 1. ~~Distribution manifold locations~~ ✅ *Resolved: service room near boiler*
 2. ~~Reverse valve specifications~~ ✅ *Resolved: PPR Ball Valves* - location still unknown
+3. Thermostatic mixing valve: **not installed**, hot water can burn. Its place is between the hot outlet of the tank and `distribution1`. It is not the circulation pump of point 4. No model is chosen yet (background: [Issue #1473](https://github.com/groupsky/homy/issues/1473))
 
 **Medium Priority:**
-3. Hot water circulation pump specifications → [Issue #1003](https://github.com/groupsky/homy/issues/1003)
-4. ~~Pressure tank exact model~~ ✅ *Resolved: Grundfos GT-H-8 V, 8 L* → [Issue #1005](https://github.com/groupsky/homy/issues/1005)
-5. Physical pipe routing maps
-6. Valve numbering/identification system → [Issue #1006](https://github.com/groupsky/homy/issues/1006)
+4. Hot water circulation pump specifications → [Issue #1003](https://github.com/groupsky/homy/issues/1003)
+5. ~~Pressure tank exact model~~ ✅ *Resolved: Grundfos GT-H-8 V, 8 L* → [Issue #1005](https://github.com/groupsky/homy/issues/1005)
+6. Physical pipe routing maps
+7. Valve numbering/identification system → [Issue #1006](https://github.com/groupsky/homy/issues/1006)
 
 **Related Documentation:**
 - Electrical system specification → [Issue #1004](https://github.com/groupsky/homy/issues/1004)
