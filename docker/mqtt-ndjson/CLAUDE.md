@@ -9,14 +9,14 @@ This file provides guidance specific to the mqtt-ndjson service for Claude Code.
 
     <RAW_DIR>/<STREAM>/YYYY-MM-DD.<SERVICE_NAME>.ndjson
 
-It is the successor of `docker/mqtt-mongo`: MongoDB is being retired (#1622).
-Until the cut-over both run side by side and must hold the same messages. A
-host-side job turns finished days into Parquet; this service only appends and
+It replaced `mqtt-mongo`, which wrote the same messages to MongoDB until the
+#1622 cut-over. A host-side job turns finished days into Parquet;
+this service only appends and
 never compresses or deletes a file.
 
 ### Service Instances
 - **mqtt-ndjson-ioniq**: full Hyundai Ioniq OBD stream (`ioniq/#` → stream
-  `ioniq`), the same subscription as `mqtt-mongo-ioniq`.
+  `ioniq`).
 
 ## Configuration
 
@@ -43,8 +43,7 @@ subdirectory of `DATA_PATH` on the same ZFS dataset (see `docs/DEPLOYMENT.md`,
 
 ## Record shape and timestamps
 
-`record.js#buildRecord` stamps the payload like `mqtt-mongo` does, when the
-field is absent:
+`record.js#buildRecord` stamps the payload when the field is absent:
 
 - `_tz` — epoch milliseconds.
 - `_ts` — the same instant as an ISO 8601 UTC string (in MongoDB a BSON `Date`,
@@ -70,7 +69,7 @@ previous day's file, so the host-side job must leave a day alone for a short
 while after it ends.
 
 A payload that is not valid JSON, or is valid JSON but not an object, is kept
-raw, not dropped — the same wrapper as `mqtt-mongo`:
+raw, not dropped:
 
 ```js
 { topic, payload: { _raw: '<payload as it arrived, at most 65536 chars>', _parseError: '<reason>', _tz, _ts } }
@@ -101,8 +100,8 @@ proof that a record was wrapped.
 
 Nothing may throw out of the message listener: it runs inside the mqtt client's
 stream, where an exception kills the process (issue #1526). A write failure is
-logged and turned into an explicit `exit(1)`, as in `mqtt-mongo`, so the
-container restarts and tries again.
+logged and turned into an explicit `exit(1)`, so the container
+restarts and tries again.
 
 The services are separate npm packages, so `day-file-writer.js` cannot be shared
 by `require`: it, `day-file-writer.test.js` and

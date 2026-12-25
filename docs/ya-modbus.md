@@ -27,8 +27,7 @@ stream and collection `monitoring`, and the InfluxDB measurement `xymd1`.
 
 ```
 serial port ── bridge (port holder) ── ya-modbus/<device>/data ── adapter (<bus>-adapter) ──┬─ MQTT /modbus/<bus>/<device>/reading
-                                                                                            ├─ NDJSON day file
-                                                                                            └─ MongoDB collection (until #1622)
+                                                                                            └─ NDJSON day file
 ```
 
 - **Bridge** (`docker/ya-modbus-bridge`): the bridge and its drivers, with
@@ -92,8 +91,7 @@ The reading of the adapter is the old reading with two differences:
   not change.
 
 The NDJSON file name has the adapter's service name:
-`<RAW_DATA_PATH>/<stream>/<day>.<bus>-adapter.ndjson`. The stream and the
-Mongo collection stay the same.
+`<RAW_DATA_PATH>/<stream>/<day>.<bus>-adapter.ndjson`. The stream stays the same.
 
 **Why the bridge keeps the old service name.** Two readers on one serial port
 corrupt each other's reads. The service that holds the port keeps its
@@ -146,7 +144,8 @@ All in one PR:
 3. Add the driver package to `docker/ya-modbus-bridge/package.json`.
 4. In `docker-compose.yml`, change `<bus>-power` to the bridge, as
    `tetriary-power` is, and add `<bus>-adapter` with the old service's `TOPIC`,
-   `COLLECTION` and Mongo settings, and `SUBSCRIBE_TOPIC` when a device takes
+   `COLLECTION`, `SERVICE_NAME` and `RAW_DIR`, and `SUBSCRIBE_TOPIC`
+   when a device takes
    commands.
 5. In `scripts/compose-serial-ports.test.mjs`, expect the bridge on the
    bus's port.
@@ -201,6 +200,10 @@ the extra wait too can still give a wrong value.
    git show <that commit>^:docker-compose.yml  # copy <bus>-power from here
    ```
 
+   Leave out of the old block what was removed at the #1622 cut-over: the
+   `MONGODB_*` variables, the `mongo_*` secrets and `depends_on: mongo`.
+   `scripts/compose-volumes.test.mjs` checks this.
+
    Remove the `<bus>-adapter` service. For `main`, the old block also brings
    back the InfluxDB variables and secrets, so `raw` with `bus=primary` is
    written again.
@@ -232,8 +235,8 @@ docker compose exec tetriary-adapter sh -c 'tail -n 2 /data/raw/tetriary/$(date 
 ```
 
 Also check the new points in InfluxDB (`mqtt-influx` writes them from MQTT),
-the Home Assistant sensors of the bus, and new documents in the Mongo
-collection. For a bus with commands, the adapter's first log line lists the
+and the Home Assistant sensors of the bus. For a bus with
+commands, the adapter's first log line lists the
 `/write` topics.
 
 These checks matter: the deploy's health gate does not see a dead port. When
@@ -247,6 +250,5 @@ show as "only in Mongo". Leave that day out, or compare it by hand.
 
 ## MongoDB
 
-The adapter writes Mongo only while `MONGODB_URL` is set. At the #1622
-cut-over, remove the `MONGODB_*` variables and the `mongo` secrets and
-`depends_on` from the adapter services.
+The adapter writes MongoDB only when `MONGODB_URL` is set. Since the #1622
+cut-over no service sets it: the raw readings go only to the NDJSON files.

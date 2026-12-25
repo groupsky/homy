@@ -148,7 +148,7 @@ describe('startWriting', () => {
 
   // A throw out of this listener would surface inside the mqtt client's stream
   // and kill the process without a clear reason (issue #1526). A write failure
-  // is instead logged and made an explicit exit(1), as mqtt-mongo does, so the
+  // is instead logged and made an explicit exit(1), so the
   // container restarts and tries again.
   describe('when the file cannot be written', () => {
     it('logs it and exits with status 1, without throwing out of the listener', () => {

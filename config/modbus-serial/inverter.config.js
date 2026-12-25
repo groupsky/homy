@@ -53,16 +53,6 @@ module.exports = {
             url: process.env.BROKER,
             publishTopic: process.env.TOPIC,
         },
-        mongodb: {
-            collection: process.env.COLLECTION,
-            url: process.env.MONGODB_URL,
-            options: {
-                auth: {
-                    username: getFileEnv('MONGODB_USERNAME'),
-                    password: getFileEnv('MONGODB_PASSWORD'),
-                }
-            }
-        },
         ndjson: {
             root: process.env.RAW_DIR,
             stream: process.env.COLLECTION,

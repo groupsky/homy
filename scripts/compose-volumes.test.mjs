@@ -9,10 +9,12 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
+import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
 import { resolve } from 'node:path'
 
 const root = fileURLToPath(new URL('..', import.meta.url))
+const require = createRequire(import.meta.url)
 const run = (args) => execFileSync('docker', args, { cwd: root, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] })
 
 const config = JSON.parse(run(['compose', '--env-file', 'example.env', 'config', '--format', 'json']))
@@ -90,6 +92,24 @@ test('every raw-reading writer mounts its RAW_DIR from the host', () => {
     else if (!mount || mount.type !== 'bind') problems.push(`${name}: RAW_DIR ${dir} is not bind-mounted`)
     if (!service.environment?.SERVICE_NAME) problems.push(`${name}: no SERVICE_NAME`)
     else if (service.environment.SERVICE_NAME !== name) problems.push(`${name}: SERVICE_NAME is ${service.environment.SERVICE_NAME}`)
+  }
+  assert.deepEqual(problems, [])
+})
+
+// Since the #1622 cut-over the raw readings go only to the NDJSON files. A
+// writer added or moved back from an older version must leave out the
+// `MONGODB_*` variables, the `mongo_*` secrets, `depends_on: mongo` and the
+// `mongodb` integration, or MongoDB gets readings its one-time export misses.
+test('no raw-reading writer writes to MongoDB', () => {
+  const problems = []
+  for (const [name, service] of Object.entries(config.services)) {
+    const env = service.environment ?? {}
+    if (!env.RAW_DIR) continue
+    for (const key of Object.keys(env)) if (key.startsWith('MONGODB_')) problems.push(`${name}: has ${key}`)
+    for (const { source } of service.secrets ?? []) if (source.startsWith('mongo_')) problems.push(`${name}: has the secret ${source}`)
+    if (service.depends_on?.mongo) problems.push(`${name}: depends on mongo`)
+    const reader = (service.volumes ?? []).find((v) => v.target === '/etc/config.js')
+    if (reader && require(reader.source).integrations?.mongodb) problems.push(`${name}: its config has the mongodb integration`)
   }
   assert.deepEqual(problems, [])
 })

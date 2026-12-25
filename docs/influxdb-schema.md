@@ -444,7 +444,7 @@ connects, so its `ts` is the time of the connect, not of the loss.
 - nested objects → recursively flattened into dotted field keys (e.g. `relays.main`)
 - arrays → JSON-stringified into a single string field
 - Representative fields: `soc`, `hv_v`, `hv_a`, `12v`, `speed`, `relays.main`, `dtc`
-**Retention**: kept indefinitely (compact numeric data). The bulky raw archive lives separately: daily NDJSON files (`<RAW_DATA_PATH>/ioniq/`, written by `mqtt-ndjson-ioniq`) that a host-side job turns into Parquet, and, until MongoDB is retired (#1622), also the MongoDB `ioniq` collection — see `docker/mqtt-mongo/CLAUDE.md#retention`.
+**Retention**: kept indefinitely (compact numeric data). The bulky raw archive lives separately: daily NDJSON files (`<RAW_DATA_PATH>/ioniq/`, written by `mqtt-ndjson-ioniq`) that a host-side job turns into Parquet. The readings from before the #1622 cut-over are in the MongoDB `ioniq` collection until MongoDB is switched off.
 **Use Cases**: Hyundai Ioniq OBD time-series (SoC, HV pack, speed, temps, TPMS) for Grafana and InfluxQL trip/charging analysis
 
 #### `ioniq_sessions` Measurement
@@ -498,8 +498,8 @@ envelope metadata, not measurement data).
   `duration_sec` below the config drain-minimum), `aux12v_start` / `aux12v_end` (V, best-effort),
   `connector_confirmed` (bool).
 **Retention**: kept indefinitely (compact, one row per session). Session records also reach the raw archive via the
-`ioniq/#` subscriptions of `mqtt-ndjson-ioniq` and, until MongoDB is retired, `mqtt-mongo-ioniq` — both
-append-only, so downstream consumers there must de-dup on `(kind, start_ts, end_ts)`.
+`ioniq/#` subscription of `mqtt-ndjson-ioniq` — append-only,
+so downstream consumers there must de-dup on `(kind, start_ts, end_ts)`.
 **Use Cases**: per-trip distance/energy/efficiency, charge-session energy/power/efficiency, parasitic-drain
 analysis, and the "Charging & parking" Grafana dashboard (`ioniq-sessions`; it was "Trips & charging" until the trips moved to `ioniq-journeys`, #1874) (`docs/ioniq-monitoring-alerting-spec.md` §7) — this
 measurement is its data source, unblocking the dashboard that was previously deferred for lack of session
@@ -1004,7 +1004,7 @@ Home Assistant entities map to InfluxDB data:
 - Standard queries use measurement names and tag filtering
 - Time-series visualization with sub-second resolution
 
-### Raw readings (daily NDJSON files; MongoDB being retired)
+### Raw readings (daily NDJSON files)
 Every `modbus-serial` service also keeps each raw reading, unconverted, one
 JSON line per reading, in daily files:
 
@@ -1014,12 +1014,12 @@ JSON line per reading, in daily files:
 `monitoring`, `monitoring2`, `dry-switches`, `inverter`), `<service>` its
 compose service name (`monitoring` and `solar` both write the `monitoring`
 stream, each to its own file), and the day is the UTC day of the reading's
-`_tz`. A line holds the same fields as the MongoDB document, without `_id`.
+`_tz`. A line holds the same fields as the older MongoDB document, without `_id`.
 A host-side job turns finished days into Parquet.
 
-The same readings still go to the MongoDB collections of the same names until
-the cut-over in #1622; MongoDB is being retired, not kept — see
-`docker/mqtt-mongo/CLAUDE.md#retention` and `docker/modbus-serial/CLAUDE.md`.
+MongoDB has the readings from before the cut-over in #1622, in collections of
+the same names. Nothing writes to it any more, and it is being retired — see
+`docker/modbus-serial/CLAUDE.md`.
 
 ## Data Retention and Performance
 
