@@ -1,9 +1,10 @@
 name: Test Ioniq App Alerts
 
 # Integration test for the car app's alerts (#1881) with real services:
-# mosquitto, InfluxDB, mqtt-influx (built here) and Grafana. A firing message
-# fires the thin rule and reaches the silent receiver; a firing and a resolved
-# message sent together are stored and fire nothing; no webhook is called.
+# mosquitto, InfluxDB, mqtt-influx (built here), Grafana and a fake receiver.
+# Part `switch`: the old rules and the app's alerts on the same faults, then the
+# switch while all of them fire, then the way back. Part `episodes`: each alert
+# is sent once and resolves once.
 # See .github/scripts/test-ioniq-app-alerts/run.sh.
 
 on:
@@ -12,6 +13,8 @@ on:
       - master
     paths:
       - 'config/grafana/provisioning/alerting/ioniq-app-alerts.yaml'
+      - 'config/grafana/provisioning/alerting/ioniq-tpms-alerts.yaml'
+      - 'config/grafana/provisioning/alerting/delete-ioniq-computed-alerts.yaml'
       - 'config/grafana/provisioning/alerting/contact-points.yaml'
       - 'config/grafana/provisioning/alerting/notification-policies.yaml'
       - 'docker/mqtt-influx/**'
@@ -24,6 +27,8 @@ on:
   pull_request:
     paths:
       - 'config/grafana/provisioning/alerting/ioniq-app-alerts.yaml'
+      - 'config/grafana/provisioning/alerting/ioniq-tpms-alerts.yaml'
+      - 'config/grafana/provisioning/alerting/delete-ioniq-computed-alerts.yaml'
       - 'config/grafana/provisioning/alerting/contact-points.yaml'
       - 'config/grafana/provisioning/alerting/notification-policies.yaml'
       - 'docker/mqtt-influx/**'
@@ -40,12 +45,16 @@ permissions:
 
 jobs:
   test:
-    name: Test Ioniq app alerts
+    name: Test Ioniq app alerts (${{ matrix.part }})
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [switch, episodes]
     steps:
       - name: Checkout code
         uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
 
       - name: Run integration test
-        run: .github/scripts/test-ioniq-app-alerts/run.sh
+        run: .github/scripts/test-ioniq-app-alerts/run.sh ${{ matrix.part }}

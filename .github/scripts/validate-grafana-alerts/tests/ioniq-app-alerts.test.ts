@@ -1,13 +1,13 @@
 /**
  * The thin Grafana rules for the alerts the car app computes itself (#1881).
  *
- * ioniq-app-alerts.yaml must hold one `<uid>-app` rule for every rule in the
- * other ioniq-*-alerts.yaml files (except ioniq-tpms-coldstart-stale), with
- * the same labels, title and description, reading only the app's message
- * `group='alerts/<uid>'`, plus rules for alerts only the app has
- * (ioniq-soh-rise). The summary is the app's text, from tag alert_summary
- * (#1914). During the side-by-side run the label
- * side_by_side=true sends them to the silent receiver, muted all the time.
+ * They replaced the rules that Grafana computed itself. ioniq-app-alerts.yaml
+ * must hold one `<uid>-app` rule for every old rule (kept in
+ * .github/scripts/test-ioniq-app-alerts/old-rules/), with the same labels,
+ * title and description, reading only the app's message
+ * `group='alerts/<uid>'`, plus rules for alerts only the app has. The summary
+ * is the app's text, from tag alert_summary (#1914).
+ * delete-ioniq-computed-alerts.yaml must remove every old rule.
  */
 import { describe, expect, it } from '@jest/globals';
 import { readdirSync, readFileSync } from 'fs';
@@ -17,11 +17,16 @@ import { load as parseYaml } from 'js-yaml';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../..');
 const ALERTING = path.join(REPO_ROOT, 'config/grafana/provisioning/alerting');
+const OLD_RULES = path.join(REPO_ROOT, '.github/scripts/test-ioniq-app-alerts/old-rules');
 const APP_FILE = 'ioniq-app-alerts.yaml';
-const NOT_FROM_APP = new Set(['ioniq-tpms-coldstart-stale']);
+// The old text named the ioniq-dtc bot's own post, which stopped with the switch.
+const NEW_DESCRIPTIONS: Record<string, string> = {
+  'ioniq-dtc-present': 'The car reported one or more DTCs. The first line names the code(s); decode and act by code.',
+};
 // Alerts only the app has: no yaml rule to copy.
 const APP_ONLY = [
   { uid: 'ioniq-soh-rise', labels: { severity: 'info', device: 'ioniq', subsystem: 'battery' } },
+  { uid: 'ioniq-pack-temp-warm', labels: { severity: 'warning', device: 'ioniq', subsystem: 'battery' } },
 ];
 
 // The summary annotation: the app's text from the label, else the fallback.
@@ -48,23 +53,20 @@ function expectAppQuery (app: any, uid: string): void {
   expect(condition.model).toMatchObject({ type: 'math', expression: '$firing_last > 0 && $firing_last == $latest_last' });
 }
 
-function load (file: string): any {
-  return parseYaml(readFileSync(path.join(ALERTING, file), 'utf8'));
+function load (file: string, dir = ALERTING): any {
+  return parseYaml(readFileSync(path.join(dir, file), 'utf8'));
 }
 
-function rules (file: string): any[] {
-  return (load(file).groups ?? []).flatMap((g: any) => g.rules ?? []);
+function rules (file: string, dir = ALERTING): any[] {
+  return (load(file, dir).groups ?? []).flatMap((g: any) => g.rules ?? []);
 }
 
-const originals = readdirSync(ALERTING)
-  .filter((f) => /^ioniq-.*-alerts\.yaml$/.test(f) && f !== APP_FILE)
-  .flatMap(rules)
-  .filter((r) => !NOT_FROM_APP.has(r.uid));
+const originals = readdirSync(OLD_RULES).flatMap((f) => rules(f, OLD_RULES));
 const appRules = rules(APP_FILE);
 const appByUid = new Map(appRules.map((r) => [r.uid, r]));
 
 describe(APP_FILE, () => {
-  it('has exactly one <uid>-app rule per original rule, and no others', () => {
+  it('has exactly one <uid>-app rule per old rule, the app-only ones, and no others', () => {
     expect(originals.length).toBeGreaterThan(0);
     expect(appRules.map((r) => r.uid).sort()).toEqual(
       [...originals.map((r) => r.uid), ...APP_ONLY.map((r) => r.uid)].map((u) => `${u}-app`).sort(),
@@ -74,10 +76,13 @@ describe(APP_FILE, () => {
   describe.each(originals.map((o) => [o.uid, o]))('%s', (uid, original) => {
     const app = appByUid.get(`${uid}-app`);
 
-    it('copies labels (plus side_by_side), title and annotations; summary is the app text', () => {
-      expect(app.labels).toEqual({ ...original.labels, side_by_side: 'true' });
+    it('copies labels, title and annotations; summary is the app text', () => {
+      expect(app.labels).toEqual(original.labels);
       expect(app.title).toBe(original.title);
-      expect(app.annotations).toEqual({ ...original.annotations, summary: appSummary(original.annotations.summary) });
+      expect(app.annotations).toEqual({
+        description: NEW_DESCRIPTIONS[uid as string] ?? original.annotations.description,
+        summary: appSummary(original.annotations.summary),
+      });
     });
 
     it('fires at once and stays OK without data or on error', () => {
@@ -95,15 +100,30 @@ describe(APP_FILE, () => {
 describe.each(APP_ONLY)('$uid (only from the app)', ({ uid, labels }) => {
   const app = appByUid.get(`${uid}-app`);
 
-  it('has its labels (plus side_by_side), the app text as summary, and the same query', () => {
-    expect(app.labels).toEqual({ ...labels, side_by_side: 'true' });
+  it('has its labels, the app text as summary, and the same query', () => {
+    expect(app.labels).toEqual(labels);
     expect(app.annotations.summary).toMatch(/^\{\{ if \$labels\.alert_summary \}\}\{\{ \$labels\.alert_summary \}\}\{\{ else \}\}.+\{\{ end \}\}$/);
     expect(app).toMatchObject({ for: '0s', noDataState: 'OK', execErrState: 'OK' });
     expectAppQuery(app, uid);
   });
 });
 
-describe('silent route for the side-by-side run', () => {
+describe('the old rules', () => {
+  it('are all deleted, and nothing else is', () => {
+    const deleted = load('delete-ioniq-computed-alerts.yaml').deleteRules;
+    expect(deleted.map((d: any) => d.uid).sort()).toEqual(originals.map((o) => o.uid).sort());
+    expect(new Set(deleted.map((d: any) => d.orgId))).toEqual(new Set([1]));
+  });
+
+  it('are in no provisioned file; ioniq-tpms-coldstart-stale is the only computed one left', () => {
+    const left = readdirSync(ALERTING)
+      .filter((f) => f.startsWith('ioniq-') && f !== APP_FILE)
+      .flatMap((f) => rules(f));
+    expect(left.map((r) => r.uid)).toEqual(['ioniq-tpms-coldstart-stale']);
+  });
+});
+
+describe('silent route for rules with side_by_side=true', () => {
   const policies = load('notification-policies.yaml');
 
   it('is the first route: side_by_side=true to silent, muted by "always"', () => {

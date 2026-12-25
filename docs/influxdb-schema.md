@@ -323,8 +323,8 @@ because it is the sensor that fails — issue #1472)
 - `group`: decoded frame group (e.g. `bms/2101`, `tpms`), from `payload.group`
   - `derived/dtc_count` — a bot-produced `group` value (not from the logger): the `ioniq-dtc`
     automations bot publishes it with field `value` = count of active DTCs (union of `dtc/stored`
-    + `dtc/pending`) and field `codes` = JSON-stringified array of the code strings. Grafana's
-    `ioniq-dtc-present` rule alerts on `value > 0`.
+    + `dtc/pending`) and field `codes` = JSON-stringified array of the code strings. For the
+    dashboards; the alert comes from the car app (`alerts/ioniq-dtc-present`, #1881).
   - `derived/tire_<w>_psi_cold` (`w` ∈ `fl`,`fr`,`rl`,`rr`) — bot-produced by the `ioniq-tpms`
     automations bot: per-wheel tire pressure temperature-compensated to a 15 °C cold reference,
     rounded to 2 decimals. Extra fields `psi` (raw psi) and `temp` (temperature used — the wheel's

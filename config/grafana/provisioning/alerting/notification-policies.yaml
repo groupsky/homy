@@ -18,8 +18,11 @@ policies:
     group_interval: 5m
     repeat_interval: 4h
     routes:
-      # Side-by-side run of the car app's alerts (#1881, ioniq-app-alerts.yaml).
-      # First, so the ioniq routes below never see them. Nothing is sent.
+      # Rules with the label side_by_side=true run next to the real ones and send
+      # nothing. First, so the routes below never see them. No rule has the label
+      # now; the car app's alerts had it until the switch (#1881). At the switch
+      # Grafana ends the labelled alerts that still fire: this route keeps their
+      # "resolved" out of Telegram.
       - receiver: silent
         matchers:
           - side_by_side = true

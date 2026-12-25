@@ -240,9 +240,8 @@
     {%- else %}None{% endif %}
   device_class: timestamp
 
-# Tyre pressure after a long park (cold), once a day per wheel: the value
-# the Grafana tyre rules use (config/grafana/provisioning/alerting/
-# ioniq-tpms-alerts.yaml).
+# Tyre pressure after a long park (cold), once a day per wheel, from the
+# ioniq-tpms bot.
 - name: ioniq_tyre_fl
   state_topic: "ioniq/parsed/derived/tire_fl_bar_coldstart"
   value_template: &ioniq_value "{{ value_json.value }}"

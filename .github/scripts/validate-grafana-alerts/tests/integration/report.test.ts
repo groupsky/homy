@@ -111,6 +111,6 @@ describe('run - against the repository as committed', () => {
     const result = run(REAL_ALERTING_DIR);
     const match = result.out.join('\n').match(/All (\d+) evaluators/);
     expect(match).not.toBeNull();
-    expect(Number(match![1])).toBeGreaterThan(50);
+    expect(Number(match![1])).toBeGreaterThan(25);
   });
 });

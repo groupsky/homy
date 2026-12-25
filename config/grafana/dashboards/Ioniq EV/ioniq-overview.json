@@ -886,7 +886,7 @@
       "type": "stat"
     },
     {
-      "description": "Alerts currently firing, pending or erroring from the \"Ioniq EV\" alert folder (the Phase-2/3 battery, 12 V, cell-health, DTC and TPMS rules). Filtering is by folder title, which stays stable across environments regardless of the provisioned folder's database id. An empty list is the healthy state — it means nothing is firing.",
+      "description": "Alerts currently firing, pending or erroring with the label device=ioniq: the car app's alerts (folder \"Ioniq EV (app)\") and the stale tyre signal (folder \"Ioniq EV\"). Filtering is by label because the panel can filter by one folder only. An empty list is the healthy state — it means nothing is firing.",
       "gridPos": {
         "h": 6,
         "w": 24,
@@ -895,12 +895,9 @@
       },
       "id": 13,
       "options": {
-        "alertInstanceLabelFilter": "",
+        "alertInstanceLabelFilter": "{device=\"ioniq\"}",
         "alertName": "",
         "dashboardAlerts": false,
-        "folder": {
-          "title": "Ioniq EV"
-        },
         "groupBy": [],
         "groupMode": "default",
         "maxItems": 20,

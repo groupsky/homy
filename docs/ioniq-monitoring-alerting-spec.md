@@ -4,6 +4,11 @@ Status: draft for review · Target: `homy` repo (Grafana provisioning + automati
 
 Thresholds below are derived from the 2026-07-14 baseline session and 2017 Ioniq Electric specs; every one is marked **baseline** (observed) or **spec** (rated limit) and is tunable once more history accrues. Nothing here modifies the logger — it consumes what the logger already publishes, plus a small set of computed "derived" signals.
 
+> **Since the switch of #1881** the car app computes the Ioniq alerts itself and sends them over MQTT
+> (`ioniq/parsed/alerts/<uid>`). Grafana only passes them on
+> (`config/grafana/provisioning/alerting/ioniq-app-alerts.yaml`). The one rule Grafana still computes is
+> `ioniq-tpms-coldstart-stale`. The Grafana rules described below are history; the bots still feed the dashboards.
+
 ---
 
 ## 0. Goals & non-goals
