@@ -124,10 +124,19 @@ front door: **6, 7, 8, 10, 11, 14, 16**. It also avoids 18 (it sounds like the
 doorbell, so people would go to the front door) and 3, 9, 13 and 17.
 
 **Volume and length.** `low` or `medium` only, never `high` (high is for
-danger). 1 to 30 s per sound. The payload has `alarm` last:
-`{"melody": <n>, "volume": "<v>", "duration": <s>, "alarm": true}`. Only its
-first key seems to reach the siren, so the gateway needs the same change as the
-bots here (see "Commands").
+danger). 1 to 30 s per sound.
+
+**Messages.** The gateway sends one key per message, like the bots here (see
+"Commands"):
+
+1. `{"volume": "<v>"}`
+2. `{"melody": <n>}`
+3. `{"duration": <s>}`
+4. `{"alarm": true}`
+
+It sends `{"alarm": true}` only after the siren has reported the volume and the
+melody. The bots here never wait like this: a safety sound must not depend on an
+answer.
 
 **Limits and hours.**
 
@@ -142,14 +151,18 @@ bots here (see "Commands").
 - It does not play while the siren sounds, whoever's sound it is.
 - It does not play for 10 min after any `alarm: true` that it did not send
   itself. This covers a safety alert's pause and the front-door bot's steps.
+- It sends nothing for 30 s after any message of another sender on the `set`
+  topic, also when it is in the middle of its own messages.
 - It watches the `set` topic, not only the siren's state, because the state
   changes only when the siren reports back.
 - It sends `{"alarm": false}` only while its own last sound still plays, and
-  only when the last command on the `set` topic was its own. It never stops or
+  never after a message of another sender on the `set` topic. It never stops or
   mutes a safety or front-door sound. It never writes the mute switch, the stop
   button or the test button.
 - If a bot here sounds while a gateway sound plays, the bot's sound replaces it.
   That is wanted.
+- If both send within the same few milliseconds, a gateway setting can land just
+  after the bot's. The bot then sends its own setting again (see "Commands").
 
 ## Commands
 
@@ -170,6 +183,17 @@ their settings on the siren, so the bots send all of them before every sound.
 `{"alarm": true}` goes out 3 s after the first message, whatever the siren
 reports.
 
+**Another sender's setting lands in between.** The bot watches the `set` topic
+until its `{"alarm": true}`. When another `volume`, `melody` or `duration` lands
+after the bot's own, the bot sends its own again at once, at most 3 times per
+setting, and not after somebody else turned the sound off. When the bot did not see its own message after the other value (the
+message did not come back, or the repeat failed), it sends its own once more
+right before `{"alarm": true}`, without waiting. `{"alarm": true}` still goes out
+3 s after the first message. While the bots' own messages come back in time, they
+lead to no repeat. A setting that the bot sees only after it sent
+`{"alarm": true}` is not corrected. An own value counts as seen only when it is
+the first key of a message, because the siren takes only that one.
+
 **The hours are checked again right before the first `{"alarm": true}`.** When
 the day ends during the settings, the alert waits for the morning. The newest
 reading is checked again too: it must be fresh and above the limit.
@@ -182,6 +206,8 @@ reading is checked again too: it must be fresh and above the limit.
 - **The siren does not report that it sounds** within 5 s: the bot sends
   `{"alarm": true}` once more, and the wanted time counts from there. A report
   with a `last_seen` from before the command does not count.
+  When the first `{"alarm": true}` could not be sent, the three settings go
+  out again right before the second one, without gaps.
 - **`{"alarm": true}` could not be sent, two times**: the alert tries the whole
   sound again. It does not count as one of the alert's sounds.
 - **The siren has not reported that it stopped** 3 s after the wanted end: the
