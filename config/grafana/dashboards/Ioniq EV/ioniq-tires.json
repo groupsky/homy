@@ -345,7 +345,7 @@
         "type": "influxdb",
         "uid": "P3C6603E967DC8568"
       },
-      "description": "How much hotter the front-left tire runs than the mean of the other three wheels (derived/tire_fl_temp_excess). Healthy near 0 °C; the \"tire hot\" alert fires above 8 °C sustained for 10 min (a dragging brake, a failing bearing, or under-inflation). The bot suppresses this signal unless all four wheels refreshed within one window and the car rolled recently, so gaps are expected. Driving-gated like the pressure tiles — last known value shown via a 30-day lookback while parked.",
+      "description": "How much hotter the front-left tire runs than the mean of the other three wheels (derived/tire_fl_temp_excess). Healthy near 0 °C; the \"tire hot\" alert of the car app fires at once above 7 °C (a dragging brake, a failing bearing, or under-inflation). The bot suppresses this signal unless all four wheels refreshed within one window and the car rolled recently, so gaps are expected. Driving-gated like the pressure tiles — last known value shown via a 30-day lookback while parked.",
       "fieldConfig": {
         "defaults": {
           "color": {
@@ -411,7 +411,7 @@
         "type": "influxdb",
         "uid": "P3C6603E967DC8568"
       },
-      "description": "How much hotter the front-right tire runs than the mean of the other three wheels (derived/tire_fr_temp_excess). Healthy near 0 °C; the \"tire hot\" alert fires above 8 °C sustained for 10 min (a dragging brake, a failing bearing, or under-inflation). The bot suppresses this signal unless all four wheels refreshed within one window and the car rolled recently, so gaps are expected. Driving-gated like the pressure tiles — last known value shown via a 30-day lookback while parked.",
+      "description": "How much hotter the front-right tire runs than the mean of the other three wheels (derived/tire_fr_temp_excess). Healthy near 0 °C; the \"tire hot\" alert of the car app fires at once above 7 °C (a dragging brake, a failing bearing, or under-inflation). The bot suppresses this signal unless all four wheels refreshed within one window and the car rolled recently, so gaps are expected. Driving-gated like the pressure tiles — last known value shown via a 30-day lookback while parked.",
       "fieldConfig": {
         "defaults": {
           "color": {
@@ -477,7 +477,7 @@
         "type": "influxdb",
         "uid": "P3C6603E967DC8568"
       },
-      "description": "How much hotter the rear-left tire runs than the mean of the other three wheels (derived/tire_rl_temp_excess). Healthy near 0 °C; the \"tire hot\" alert fires above 8 °C sustained for 10 min (a dragging brake, a failing bearing, or under-inflation). The bot suppresses this signal unless all four wheels refreshed within one window and the car rolled recently, so gaps are expected. Driving-gated like the pressure tiles — last known value shown via a 30-day lookback while parked.\n\nREAR-LEFT SUN: the RL wheel catches the morning sun, and it is measurable. RL temp-excess by local hour averages +1.4 at 07:00, +1.7 at 08:00, +1.4 at 09:00, ~0 by midday and -1.7 to -2.1 in the late afternoon, while FL over the same hours is flat at about -1. A warm RL in the morning is sunlight, not a dragging brake or a failing bearing.\n\nIt has a side effect on pressure. tire_rl_bar_cold normalises using the SENSOR temperature, so an over-read temperature over-corrects the pressure DOWNWARD: RL has the lowest mean cold pressure of any wheel (2.385 bar) despite having the second HIGHEST cold-start pressure (2.493 bar). Cold-start is the unbiased series -- it is taken after a 6 h park, before the sun gets to it.",
+      "description": "How much hotter the rear-left tire runs than the mean of the other three wheels (derived/tire_rl_temp_excess). Healthy near 0 °C; the \"tire hot\" alert of the car app fires at once above 7 °C (a dragging brake, a failing bearing, or under-inflation). The bot suppresses this signal unless all four wheels refreshed within one window and the car rolled recently, so gaps are expected. Driving-gated like the pressure tiles — last known value shown via a 30-day lookback while parked.\n\nREAR-LEFT SUN: the RL wheel catches the morning sun, and it is measurable. RL temp-excess by local hour averages +1.4 at 07:00, +1.7 at 08:00, +1.4 at 09:00, ~0 by midday and -1.7 to -2.1 in the late afternoon, while FL over the same hours is flat at about -1. A warm RL in the morning is sunlight, not a dragging brake or a failing bearing.\n\nIt has a side effect on pressure. tire_rl_bar_cold normalises using the SENSOR temperature, so an over-read temperature over-corrects the pressure DOWNWARD: RL has the lowest mean cold pressure of any wheel (2.385 bar) despite having the second HIGHEST cold-start pressure (2.493 bar). Cold-start is the unbiased series -- it is taken after a 6 h park, before the sun gets to it.",
       "fieldConfig": {
         "defaults": {
           "color": {
@@ -543,7 +543,7 @@
         "type": "influxdb",
         "uid": "P3C6603E967DC8568"
       },
-      "description": "How much hotter the rear-right tire runs than the mean of the other three wheels (derived/tire_rr_temp_excess). Healthy near 0 °C; the \"tire hot\" alert fires above 8 °C sustained for 10 min (a dragging brake, a failing bearing, or under-inflation). The bot suppresses this signal unless all four wheels refreshed within one window and the car rolled recently, so gaps are expected. Driving-gated like the pressure tiles — last known value shown via a 30-day lookback while parked.",
+      "description": "How much hotter the rear-right tire runs than the mean of the other three wheels (derived/tire_rr_temp_excess). Healthy near 0 °C; the \"tire hot\" alert of the car app fires at once above 7 °C (a dragging brake, a failing bearing, or under-inflation). The bot suppresses this signal unless all four wheels refreshed within one window and the car rolled recently, so gaps are expected. Driving-gated like the pressure tiles — last known value shown via a 30-day lookback while parked.",
       "fieldConfig": {
         "defaults": {
           "color": {

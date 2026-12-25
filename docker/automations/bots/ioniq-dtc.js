@@ -1,6 +1,7 @@
 // ioniq-dtc: reduces the Ioniq DTC arrays (stored + pending) to a numeric
-// derived/dtc_count signal for Grafana, and direct-flags newly-appeared codes
-// to Telegram via telegram-bridge.
+// derived/dtc_count signal for the dashboards. It can also direct-flag
+// newly-appeared codes to Telegram via telegram-bridge; config.js turns that off
+// (`flagOnEdge: false`), because the car app's own alert names the codes (#1881).
 async function defaultHttpPost (url, body) {
   return fetch(url, {
     method: 'POST',

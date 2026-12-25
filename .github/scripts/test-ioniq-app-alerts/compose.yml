@@ -1,6 +1,6 @@
 # Real services for run.sh: broker, InfluxDB, mqtt-influx (built from this
 # repository) and Grafana with only the alerting files under test. `sink`
-# stands in for every webhook and logs each request it gets.
+# stands in for every webhook and logs each message it gets.
 services:
   broker:
     image: ghcr.io/groupsky/homy/mosquitto:2.0.23
@@ -27,10 +27,9 @@ services:
 
   sink:
     image: ghcr.io/groupsky/homy/node:18.20.8-alpine
-    command:
-      - node
-      - -e
-      - "require('http').createServer((q, s) => { console.log('REQUEST', q.method, q.url); s.end('ok') }).listen(8080)"
+    command: [node, /sink.js]
+    volumes:
+      - ./sink.js:/sink.js:ro
 
   grafana:
     image: ghcr.io/groupsky/homy/grafana:9.5.21

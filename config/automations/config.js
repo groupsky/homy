@@ -681,7 +681,9 @@ module.exports = {
       storedTopic: 'ioniq/parsed/dtc/stored',
       pendingTopic: 'ioniq/parsed/dtc/pending',
       outputTopic: 'ioniq/parsed/derived/dtc_count',
-      telegramWebhookUrl: 'http://telegram-bridge:3000/webhook',
+      // The car app's alert ioniq-dtc-present names the codes and reaches
+      // Telegram through Grafana, so the bot does not post them too (#1881).
+      flagOnEdge: false,
     },
     ioniqTpms: {
       type: 'ioniq-tpms',

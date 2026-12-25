@@ -37,7 +37,7 @@
 // Physically possible reading bounds. These are sanity limits on the decoded
 // value, not health thresholds: anything outside them is a corrupt frame, not a
 // vehicle state. Cell under/over-voltage and module over-temperature are alerted
-// on the raw bms/2101 fields by dedicated Grafana rules, so discarding an
+// from the raw bms/2101 fields by the car app (#1881), so discarding an
 // impossible frame here cannot mask a genuine fault.
 const CELL_V_MIN = 1.0
 const CELL_V_MAX = 5.0

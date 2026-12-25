@@ -18,12 +18,16 @@ on:
       - 'config/grafana/provisioning/alerting/**'
       - 'config/grafana/dashboards/**'
       - '.github/scripts/validate-grafana-alerts/**'
+      # The old Ioniq rules, which ioniq-app-alerts.test.ts compares with.
+      - '.github/scripts/test-ioniq-app-alerts/old-rules/**'
       - '.github/workflows/validate-grafana-alerts.yml'
   pull_request:
     paths:
       - 'config/grafana/provisioning/alerting/**'
       - 'config/grafana/dashboards/**'
       - '.github/scripts/validate-grafana-alerts/**'
+      # The old Ioniq rules, which ioniq-app-alerts.test.ts compares with.
+      - '.github/scripts/test-ioniq-app-alerts/old-rules/**'
       - '.github/workflows/validate-grafana-alerts.yml'
   workflow_dispatch:
 

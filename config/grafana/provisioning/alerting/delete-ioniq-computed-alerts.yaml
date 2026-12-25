@@ -1,0 +1,79 @@
+apiVersion: 1
+
+# The Ioniq rules that Grafana computed itself. The car app computes these
+# alerts now, and ioniq-app-alerts.yaml sends them: one `<uid>-app` rule for
+# each uid here (#1881). Taking a rule out of its yaml file does not remove it
+# from Grafana, so this file does. ioniq-tpms-coldstart-stale is not here: it
+# stays.
+#
+# To go back, revert the whole change, this file too: it would delete the
+# restored rules again. Then add a file like this one with the uid
+# ioniq-pack-temp-warm-app: that rule came with the switch, and without the
+# delete Grafana keeps it and it still sends.
+deleteRules:
+  - orgId: 1
+    uid: ioniq-isolation-low
+  - orgId: 1
+    uid: ioniq-isolation-critical
+  - orgId: 1
+    uid: ioniq-cell-min-low
+  - orgId: 1
+    uid: ioniq-cell-min-critical
+  - orgId: 1
+    uid: ioniq-cell-max-critical
+  - orgId: 1
+    uid: ioniq-pack-temp-high
+  - orgId: 1
+    uid: ioniq-pack-temp-critical
+  - orgId: 1
+    uid: ioniq-soh-step
+  - orgId: 1
+    uid: ioniq-soh-critical
+  - orgId: 1
+    uid: ioniq-avail-dis-derate
+  - orgId: 1
+    uid: ioniq-cell-spread-warning
+  - orgId: 1
+    uid: ioniq-cell-spread-critical
+  - orgId: 1
+    uid: ioniq-module-temp-spread-warning
+  - orgId: 1
+    uid: ioniq-module-temp-spread-critical
+  - orgId: 1
+    uid: ioniq-dtc-present
+  - orgId: 1
+    uid: ioniq-ldc-not-charging
+  - orgId: 1
+    uid: ioniq-tpms-fl-psi-low
+  - orgId: 1
+    uid: ioniq-tpms-fl-psi-crit
+  - orgId: 1
+    uid: ioniq-tpms-fl-overinflated
+  - orgId: 1
+    uid: ioniq-tpms-fr-psi-low
+  - orgId: 1
+    uid: ioniq-tpms-fr-psi-crit
+  - orgId: 1
+    uid: ioniq-tpms-fr-overinflated
+  - orgId: 1
+    uid: ioniq-tpms-rl-psi-low
+  - orgId: 1
+    uid: ioniq-tpms-rl-psi-crit
+  - orgId: 1
+    uid: ioniq-tpms-rl-overinflated
+  - orgId: 1
+    uid: ioniq-tpms-rr-psi-low
+  - orgId: 1
+    uid: ioniq-tpms-rr-psi-crit
+  - orgId: 1
+    uid: ioniq-tpms-rr-overinflated
+  - orgId: 1
+    uid: ioniq-tpms-spread-high
+  - orgId: 1
+    uid: ioniq-tpms-fl-temp-excess
+  - orgId: 1
+    uid: ioniq-tpms-fr-temp-excess
+  - orgId: 1
+    uid: ioniq-tpms-rl-temp-excess
+  - orgId: 1
+    uid: ioniq-tpms-rr-temp-excess
