@@ -843,7 +843,7 @@ describe('boiler-controller evening plan (#1985)', () => {
       expect(without.relay().state).toBe(false)
     })
 
-    test('the top at the limit ends the saved run at once; a restart right after it does not start again', () => {
+    test('the top at the limit ends the saved run at once', () => {
       const first = startAt(at(MONDAY, '16:45'))
       first.override(8)
       first.temperatures({ top: 50, bottom: 38 })
@@ -860,6 +860,15 @@ describe('boiler-controller evening plan (#1985)', () => {
       const boiler = startAt(at(MONDAY, '15:00'), { persisted, contactor: false })
       boiler.temperatures({ top: 50, bottom: 33 })
       expect(boiler.switches()).toBe(0)
+    })
+
+    test('an OFF by a mode ends the saved run too', () => {
+      const boiler = startAt(at(MONDAY, '03:00'))
+      boiler.temperatures({ top: 49, bottom: 30 })
+      expect(boiler.persistedCache.planRun).not.toBeNull()
+      boiler.deliver(CONFIG.controlModeTopic, 'manual_off')
+      expect(boiler.relay().state).toBe(false)
+      expect(boiler.persistedCache.planRun).toBeNull()
     })
 
     test('switching the bot off ends the saved run', () => {

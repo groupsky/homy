@@ -706,9 +706,6 @@ module.exports = (name, {
       if (result.decision && ['plan_day', 'plan_night'].includes(result.reason) && !heaterOn()) {
         setPlanRun({ window: result.reason, date: localAt(Date.now()).date })
       }
-      // The run ends with its OFF, not only at the next decision: a restart in
-      // between must not find it
-      if (!result.decision && planRun) setPlanRun(null)
       return result
     }
 
@@ -1199,6 +1196,9 @@ module.exports = (name, {
     const updateHeaterState = () => {
       if (waitingForContactor()) return
       const { decision, reason } = makeDecision()
+      // Any OFF ends the plan run at once, also one from a mode or from someone
+      // else: a restart before the next decision must not find it
+      if (!decision && planRun) setPlanRun(null)
 
       // A contactor that still differs from the decision after a command had
       // time to come back gets the command again (a lost write).
