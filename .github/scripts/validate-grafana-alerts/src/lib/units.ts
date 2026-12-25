@@ -98,7 +98,8 @@ const REASONS = {
   POWER_SPANS_DECADES:
     'Power spans standby to kilowatts, and reading both ends off one panel is the reason this unit was '
     + 'chosen over a fixed suffix. A fixed kW suffix would flatten everything below 5 W to "0.00 kW". '
-    + 'These panels set no numeric threshold; heatpump.json\'s Power panel, which did (25 W, 3000 W), '
+    + 'Most of these panels set no numeric threshold. The two in reminders.json do (10 W and 2 W), as a '
+    + 'line on a log axis that is read in W at that height. heatpump.json\'s Power panel (25 W, 3000 W) '
     + 'was moved to a fixed suffix instead of being excused.',
   ENERGY_MONOTONIC:
     'A monotonically rising energy total. It starts at 0 and only grows, so the sub-1 branch is reached '

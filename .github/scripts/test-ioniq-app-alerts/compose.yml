@@ -39,6 +39,9 @@ services:
       - GF_SECURITY_ADMIN_PASSWORD=admin
       - GF_UNIFIED_ALERTING_ENABLED=true
       - GF_ALERTING_ENABLED=false
+      # As in config/grafana/config.ini: only the plugins of the image.
+      - GF_PLUGINS_PREINSTALL_DISABLED=true
+      - GF_PLUGINS_PREINSTALL_AUTO_UPDATE=false
     volumes:
       - ./datasource.yaml:/etc/grafana/provisioning/datasources/datasource.yaml:ro
       - ${ALERTING_DIR:?run run.sh}:/etc/grafana/provisioning/alerting:ro

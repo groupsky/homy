@@ -120,11 +120,12 @@ it never really looked at:
 | legacy axis | `yaxes[].format: "watt"` on an angular `graph` panel |
 
 Six of the twelve dashboards here use overrides, several setting a unit that
-appears nowhere else in the file; `reminders.json` still has four legacy axis
-formats. `format` is read only inside a `yaxes` array — elsewhere in a dashboard
-it means something else entirely (`"format": "time_series"` on an InfluxDB
-target). Nested row panels are walked, and dashboards in subdirectories
-(`Ioniq EV/…`) are provisioned and therefore checked.
+appears nowhere else in the file. No dashboard here has a legacy axis format any
+more; Grafana 13 has no `graph` panel. `format` is read only inside a `yaxes`
+array — elsewhere in a dashboard it means something else entirely (`"format":
+"time_series"` on an InfluxDB target). Nested row panels are walked, and
+dashboards in subdirectories (`Ioniq EV/…`) are provisioned and therefore
+checked.
 
 Unit ids are matched by `isSelfRescaling()`, which also covers Grafana's dynamic
 `si: <unit>` spelling — `"unit": "si: bar"` builds the same `SIPrefix` formatter
