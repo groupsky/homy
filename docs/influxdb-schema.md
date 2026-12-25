@@ -321,6 +321,11 @@ because it is the sensor that fails — issue #1472)
 **Source**: `mqtt-influx-ioniq` → `ioniq/parsed/#` (converter `converters/ioniq.js`, `_type: "ioniq"`)
 **Tag Structure**:
 - `group`: decoded frame group (e.g. `bms/2101`, `tpms`), from `payload.group`
+  - `alerts/<uid>` — the car app's own alerts (#1881): fields `firing` (1 or 0), `firing_at`, `starts_at`,
+    `value`, `title`, `summary`, `severity`; tag `alert_summary`. The Grafana rules `<uid>-app` read these.
+    **Since #1881 no Grafana rule reads the `derived/*` groups below**, except `ioniq-tpms-coldstart-stale`
+    (`derived/tire_<w>_bar_coldstart`). Where an entry names an alert and its limit, that is the old Grafana
+    rule: the car app computes that alert now. The groups feed the dashboards.
   - `derived/dtc_count` — a bot-produced `group` value (not from the logger): the `ioniq-dtc`
     automations bot publishes it with field `value` = count of active DTCs (union of `dtc/stored`
     + `dtc/pending`) and field `codes` = JSON-stringified array of the code strings. For the

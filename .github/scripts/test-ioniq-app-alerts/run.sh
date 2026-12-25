@@ -19,7 +19,8 @@
 #      exactly once with the app's text, and nothing is sent as resolved. One
 #      of the app messages is 20 days old: a sleeping car resolves nothing;
 #   c. the way back: Grafana starts again with the files from before the
-#      switch, and the old rules are back.
+#      switch, plus a delete file for the rule that is new in the switch. The
+#      old rules are back, and nothing is left that sends the app's alerts.
 #
 # run.sh episodes
 #   d. each app alert is sent once; a firing and a resolved message that arrive
@@ -46,6 +47,7 @@ SRC="$REPO/config/grafana/provisioning/alerting"
 SLEEPING=ioniq-tpms-rr-psi-low      # b: its message is 20 days old
 TOGETHER=ioniq-isolation-critical   # d
 AGAIN=ioniq-isolation-low           # b, f
+NEW=ioniq-pack-temp-warm            # came with the switch, was not there before
 
 WORK="$(mktemp -d)"
 export ALERTING_DIR="$WORK/alerting"
@@ -60,21 +62,25 @@ done
 sed -E 's#url: http://[^ ]+#url: http://sink:8080/webhook#' "$SRC/contact-points.yaml" > "$WORK/after/contact-points.yaml"
 sed -E 's/(group_wait:) .*/\1 15s/; s/(group_interval:) .*/\1 20s/' "$SRC/notification-policies.yaml" > "$WORK/after/notification-policies.yaml"
 
-# Before: no delete file, the old rules, and the thin rules with side_by_side.
+# Before: no delete file, the old rules, and the thin rules (without $NEW)
+# with side_by_side.
 cp "$WORK/after/contact-points.yaml" "$WORK/after/notification-policies.yaml" "$WORK/before/"
 for f in "$HERE"/old-rules/*.yaml; do fast_rules "$f" > "$WORK/before/old-$(basename "$f")"; done
 fast_rules "$SRC/ioniq-tpms-alerts.yaml" | sed 's/name: Ioniq TPMS Alerts/name: Ioniq TPMS Stale/' > "$WORK/before/ioniq-tpms-alerts.yaml"
-sed 's/^\(        labels: {.*[^ ]\) }$/\1, side_by_side: "true" }/' "$WORK/after/ioniq-app-alerts.yaml" > "$WORK/before/ioniq-app-alerts.yaml"
+sed 's/^\(        labels: {.*[^ ]\) }$/\1, side_by_side: "true" }/' "$WORK/after/ioniq-app-alerts.yaml" |
+  awk -v new="$NEW-app" '/^      - uid: /{skip = ($3 == new)} !skip' > "$WORK/before/ioniq-app-alerts.yaml"
 
 uids_in() { sed -n 's/^      - uid: //p' "$@"; }
 mapfile -t APP < <(uids_in "$SRC/ioniq-app-alerts.yaml" | sed 's/-app$//')
+mapfile -t APP_BEFORE < <(uids_in "$WORK/before/ioniq-app-alerts.yaml")
 mapfile -t OLD < <(uids_in "$HERE"/old-rules/*.yaml)
 
 fail() { echo "FAIL: $*"; exit 1; }
 log() { echo "[$(date +%T)] $*"; }
 
 if [ "${#OLD[@]}" -eq 0 ] || [ "${#APP[@]}" -le "${#OLD[@]}" ]; then fail "read ${#OLD[@]} old and ${#APP[@]} app rules"; fi
-[ "$(grep -c 'side_by_side: "true"' "$WORK/before/ioniq-app-alerts.yaml")" -eq "${#APP[@]}" ] || fail "side_by_side not added to every rule"
+[ "$(grep -c 'side_by_side: "true"' "$WORK/before/ioniq-app-alerts.yaml")" -eq "${#APP_BEFORE[@]}" ] || fail "side_by_side not added to every rule"
+[ "${#APP_BEFORE[@]}" -eq $((${#APP[@]} - 1)) ] || fail "want one app rule less before the switch"
 [ "$(grep -c 'url: http://sink:8080/webhook' "$WORK/after/contact-points.yaml")" -eq \
   "$(grep -c 'url:' "$SRC/contact-points.yaml")" ] || fail "not every url points at sink"
 
@@ -207,7 +213,7 @@ mqtt_influx_subscribed() { dc logs mqtt-influx | grep -q 'subscribed to'; }
 wait_for 60 "mqtt-influx is subscribed" mqtt_influx_subscribed
 
 part_switch() {
-  rules_are "${OLD[@]}" "${APP[@]/%/-app}"
+  rules_are "${OLD[@]}" "${APP_BEFORE[@]}"
   log "a. healthy data"
   car_data 2000 3.9 4.0 30 98 99 1 0 20 3 2.5 2.5 0.05 1
   sleep 30
@@ -224,7 +230,7 @@ part_switch() {
   done | publish
   wait_for 60 "a. every old rule fires (${#OLD[@]})" count_firing "Ioniq EV" "${#OLD[@]}"
   wait_for 60 "a. every old rule sent a message" count_is '.labels.grafana_folder == "Ioniq EV"' .labels.alertname "${#OLD[@]}"
-  wait_for 100 "a. every thin rule fires (${#APP[@]})" count_firing "Ioniq EV (app)" "${#APP[@]}"
+  wait_for 100 "a. every thin rule fires (${#APP_BEFORE[@]})" count_firing "Ioniq EV (app)" "${#APP_BEFORE[@]}"
   sleep 20
   count_is '.labels.grafana_folder != "Ioniq EV"' .labels.alertname 0 || fail "a. a side-by-side rule sent a message"
   log "ok: a. the thin rules sent nothing"
@@ -256,14 +262,16 @@ part_switch() {
   log "c. back to the files from before the switch"
   dc stop grafana
   use_files before
+  printf 'apiVersion: 1\ndeleteRules:\n  - orgId: 1\n    uid: %s-app\n' "$NEW" > "$ALERTING_DIR/delete-new.yaml"
+  chmod a+r "$ALERTING_DIR/delete-new.yaml"
   dc start grafana
   wait_grafana
-  rules_are "${OLD[@]}" "${APP[@]/%/-app}"
-  log "ok: c. Grafana starts and the old rules are back"
+  rules_are "${OLD[@]}" "${APP_BEFORE[@]}"
+  log "ok: c. Grafana starts, the old rules are back and $NEW-app is gone"
 }
 
 part_episodes() {
-  local uid n next='🚗 HV isolation resistance 380 kΩ, below 500 kΩ'
+  local uid n s key next='🚗 HV isolation resistance 380 kΩ, below 500 kΩ'
   rules_are "${APP[@]/%/-app}"
   log "d. every app alert fires; $TOGETHER is resolved five seconds later, before Grafana sees it"
   {
@@ -285,8 +293,9 @@ part_episodes() {
     [ "$uid" != "$TOGETHER" ] || continue
     # The tyre alerts share one message, so one tyre alert can be in two
     # messages when another one joins; the start of its episode is the same.
+    case "$uid" in ioniq-tpms-*) key=.startsAt ;; *) key=.n ;; esac
     for s in firing resolved; do
-      n=$(count "$(has_text $s "$uid")" .startsAt)
+      n=$(count "$(has_text $s "$uid")" $key)
       [ "$n" -eq 1 ] || fail "e. $uid was $s $n times, want 1"
     done
   done
