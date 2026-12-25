@@ -254,7 +254,8 @@ module.exports = function createIoniqTpms (name, config = {}) {
       // every wheel has changed in this drive, and `<wheel>.age_ms` is the time
       // since that wheel's values last changed (null until the first change).
       // Both start again at each park, so a value latched before the park never
-      // passes, also with an empty cache.
+      // passes, also with an empty cache. The cost: `all_seen` stays 0 while one
+      // sensor is silent, so a dead sensor stops temp_excess for all wheels.
       //
       // A message without `all_seen` is from an older app: the last-changed
       // times kept here must then all fall inside one window. A wheel with no
