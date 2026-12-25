@@ -44,6 +44,13 @@ serial port ── bridge (port holder) ── ya-modbus/<device>/data ── ad
   `INFLUXDB_*` variables are set, the same points as the old reader's
   `influxdb` integration. Only `secondary-adapter` has them (measurement
   `raw`, tag `bus=secondary`).
+  The InfluxDB client keeps the points in memory for up to 60 s. So on
+  `SIGTERM`, and when the broker connection is lost, the adapter first sends
+  the waiting points and then exits (`shutdown.js`, #2114). It waits at most
+  5 s, below the 10 s that `docker stop` waits. Until the exit it still
+  handles readings and commands. The exit code is 0 after `SIGTERM`, and 1
+  after a lost connection or when not all points were sent. Without
+  `INFLUXDB_*` it exits at once.
 
 ### Commands
 

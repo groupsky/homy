@@ -211,6 +211,8 @@ if [ "$PREV_VERSION" != "latest" ]; then
         # The EXIT trap starts the existing containers
         exit 1
     fi
+    # The checkout leaves the submodules where they were; one is mounted into HA
+    update_submodules "$ROLLBACK_LOG"
 fi
 
 # Pull previous version images
@@ -222,25 +224,44 @@ log "Using IMAGE_TAG: $IMAGE_TAG"
 rm -f "$DEPLOY_OVERRIDE_FILE"
 
 log "Pulling previous version images..."
-if ! dc_base pull 2>&1 | tee -a "$ROLLBACK_LOG"; then
+if ! dc_base pull 2>&1 | tee_log "$ROLLBACK_LOG"; then
     log "WARNING: Some images may not be available; up will fail for any image missing on this host (it never builds)."
 fi
 
 # Start services
 log "Starting services with previous version..."
-UP_OK=1
-if ! COMPOSE_FILE="$(compose_base_files)" dc_timeout up -d --no-build --pull never 2>&1 | tee -a "$ROLLBACK_LOG"; then
-    error "Starting the previous version failed"
-    UP_OK=0
+if ! COMPOSE_FILE="$(compose_base_files)" dc_timeout up -d --no-build --pull never 2>&1 | tee_log "$ROLLBACK_LOG"; then
+    error "Starting the previous version failed; starting the containers that exist"
+    # The containers up did not reach are still stopped. `start` runs them on
+    # the images they have: with the restored data and the checked-out config
+    # of the previous version, but better than leaving the system down.
+    # `start` goes by the checked-out compose file: the container of a service
+    # that only the newer version has stays stopped (`ps -a` below lists it).
+    START_NOTE="The existing containers of the target version's services were started again, some may still run the newer image. Services that only the newer version has stay stopped."
+    if ! dc_timeout start 2>&1 | tee_log "$ROLLBACK_LOG"; then
+        error "Not every existing container could be started"
+        START_NOTE="Starting the containers that exist failed too: services may be DOWN."
+    fi
+    # Tried already: keep the EXIT trap from starting them a second time
+    mark_services_running
+    log "Services status:"
+    dc_run ps -a 2>&1 | tee_log "$ROLLBACK_LOG" || true
+    notify "CRITICAL: Rollback to $BACKUP_NAME FAILED - the databases are restored, but the previous version did not start. $START_NOTE"
+    log "Manual intervention required. Check the services, then docs/DEPLOYMENT.md (rollback.sh)."
+    exit 1
 fi
 mark_services_running
 
-# Health gate over the whole stack (it was all restarted). A failed up is a
-# failed rollback even when what did start is healthy.
+# Health gate over the whole stack (it was all restarted)
 log "Verifying rollback health..."
-if [ "$UP_OK" -eq 1 ] && wait_for_health; then
+if wait_for_health; then
     # Update version file
-    save_deployed_version "$PREV_VERSION"
+    if ! save_deployed_version "$PREV_VERSION"; then
+        # The next deploy would compare against the wrong version
+        error "The rollback is done and healthy, but write the version by hand: echo $PREV_VERSION > $VERSION_FILE"
+        notify "Rollback to $BACKUP_NAME is done and healthy, but the version could not be recorded. Write $PREV_VERSION to $(basename "$VERSION_FILE") by hand before the next deploy."
+        exit 1
+    fi
 
     log "Rollback complete."
     log ""
@@ -250,7 +271,7 @@ if [ "$UP_OK" -eq 1 ] && wait_for_health; then
 else
     error "Rollback health check failed"
     log "Services status:"
-    dc_run ps | tee -a "$ROLLBACK_LOG"
+    dc_run ps 2>&1 | tee_log "$ROLLBACK_LOG" || true
 
     notify "CRITICAL: Rollback to $BACKUP_NAME FAILED - services unhealthy"
 

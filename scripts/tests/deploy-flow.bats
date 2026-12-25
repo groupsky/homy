@@ -374,6 +374,51 @@ up_count() { cat "$MOCK_DIR/up-count" 2>/dev/null || echo 0; }
     assert_output "1"
 }
 
+# automations with a build section, all images under the tag latest, and an
+# older automations:latest on the host
+latest_with_build() {
+    sed -i 's/:tag"/:latest"/' "$MOCK_DIR/config.json" "$MOCK_DIR/images.json"
+    jq '.name = "homy" | .services.automations.build = {context: "."}' "$MOCK_DIR/config.json" > "$MOCK_DIR/config.tmp"
+    mv "$MOCK_DIR/config.tmp" "$MOCK_DIR/config.json"
+}
+
+@test "deploy.sh: a refused pull of latest is not accepted because an older latest is on the host (#2067)" {
+    latest_with_build
+    echo "ghcr.io/groupsky/homy/automations:latest" > "$MOCK_DIR/refuse-pull"
+    export PULL_RETRY_DELAY=0 PULL_ATTEMPTS=2
+
+    run deploy --tag latest
+    assert_failure
+    assert_output --partial "Failed to pull images from GHCR"
+    run grep -c "compose pull" "$MOCK_DIR/calls.log"
+    assert_output "2"
+    assert_equal "$(wc -l < "$MOCK_DIR/zfs/snapshots")" "0"
+    assert_equal "$(up_count)" "0"
+}
+
+@test "deploy.sh: a good pull of latest is deployed (#2067)" {
+    latest_with_build
+    recreate_on_up 1 automations img-a2
+
+    run deploy --tag latest
+    assert_success
+    assert_equal "$(up_count)" "1"
+}
+
+@test "deploy.sh: a failed compose config stops the pull and says why (#2067)" {
+    export PULL_RETRY_DELAY=0
+    cd "$PROJECT_DIR"
+    touch "$MOCK_DIR/fail-config"
+    run bash -c 'LOG_FILE="$1"; source scripts/docker-helper.sh; pull_images "$1"' _ "$TEST_DIR/pull.log"
+    assert_failure
+    assert_output --partial "docker compose config failed: mock: docker compose config failed"
+    refute_output --partial "trying again"
+    run cat "$TEST_DIR/pull.log"
+    assert_output --partial "docker compose config failed: mock: docker compose config failed"
+    run grep -c "compose pull" "$MOCK_DIR/calls.log"
+    assert_output "0"
+}
+
 @test "pull_images: a log that cannot be written fails the pull" {
     cd "$PROJECT_DIR"
     run bash -c 'source scripts/docker-helper.sh; pull_images "$1"' _ "$TEST_DIR/no-such-dir/pull.log"
@@ -841,6 +886,69 @@ assert_nothing_changed() {
     assert_equal "$(up_count)" "1"
     run cat "$MOCK_DIR/notify.log"
     assert_output --partial "Deployment refused"
+}
+
+# git cannot check OLD out any more
+fail_checkout_of_old() {
+    sed -i "s|^case \"\\\$\*\" in|case \"\$*\" in *\"checkout $OLD\"\|*\"checkout --force $OLD\") echo 'fatal: mock checkout' >\&2; exit 1 ;; esac\n&|" "$MOCK_BIN/git"
+}
+
+@test "deploy.sh: code that cannot be put back is reported and blocks the next deploy (#2067)" {
+    touch "$MOCK_DIR/zfs/fail-snapshot"
+    fail_checkout_of_old
+
+    run deploy
+    assert_failure
+    assert_output --partial "Could not put the code back to $OLD"
+    assert_equal "$(cat "$MOCK_DIR/head")" "$NEW"
+    assert_equal "$(up_count)" "0"
+    run cat "$PROJECT_DIR/.deploy-blocked"
+    assert_output --partial "the code could not be put back to $OLD"
+    assert_output --partial "checkout $OLD && git submodule update --init --recursive"
+    assert_output --partial "snapshot: none was taken"
+    run cat "$MOCK_DIR/notify.log"
+    assert_output --partial "CRITICAL"
+    assert_output --partial "could NOT be put back"
+    # the reason the deploy stopped is still reported
+    assert_output --partial "the pre-deploy snapshot failed"
+
+    rm "$MOCK_DIR/zfs/fail-snapshot"
+    run deploy
+    assert_failure
+    assert_output --partial "Deploying is blocked"
+    assert_equal "$(up_count)" "0"
+}
+
+@test "deploy.sh: code that is put back does not block the next deploy (#2067)" {
+    touch "$MOCK_DIR/zfs/fail-snapshot"
+
+    run deploy
+    assert_failure
+    [ ! -e "$PROJECT_DIR/.deploy-blocked" ]
+}
+
+@test "deploy.sh: a block file that cannot be written is reported, and the deploy still says why it stopped (#2067)" {
+    touch "$MOCK_DIR/zfs/fail-snapshot"
+    fail_checkout_of_old
+    export DEPLOY_BLOCK_FILE="$TEST_DIR/no-such-dir/.deploy-blocked"
+
+    run deploy
+    assert_failure
+    run cat "$MOCK_DIR/notify.log"
+    assert_output --partial "Further deploys are NOT blocked"
+    assert_output --partial "the pre-deploy snapshot failed"
+}
+
+@test "deploy.sh: a block file that cannot be written does not stop the notice of a failed gate (#2067)" {
+    recreate_on_up 1 automations img-a2
+    echo 'echo 1 > "$MOCK_DIR/inspect-budget"' > "$MOCK_DIR/up.1.sh"
+    export DEPLOY_BLOCK_FILE="$TEST_DIR/no-such-dir/.deploy-blocked"
+
+    run deploy
+    assert_failure
+    assert_output --partial "the next deploy is NOT blocked"
+    run cat "$MOCK_DIR/notify.log"
+    assert_output --partial "the health gate could NOT check the services"
 }
 
 @test "deploy.sh: a gate that could not check blocks the next deploy" {
@@ -1445,6 +1553,15 @@ OLDSNAP
 @test "deploy.sh: keeps a COMPOSE_PARALLEL_LIMIT from the project's .env" {
     unset COMPOSE_PARALLEL_LIMIT
     echo "COMPOSE_PARALLEL_LIMIT=3" >> "$PROJECT_DIR/.env"
+    run deploy
+    assert_success
+    run head -n 1 "$MOCK_DIR/pull-limit.log"
+    assert_output "3"
+}
+
+@test "deploy.sh: COMPOSE_PARALLEL_LIMIT in .env may have quotes and a comment (#2067)" {
+    unset COMPOSE_PARALLEL_LIMIT
+    echo 'COMPOSE_PARALLEL_LIMIT="3" # not too many' >> "$PROJECT_DIR/.env"
     run deploy
     assert_success
     run head -n 1 "$MOCK_DIR/pull-limit.log"

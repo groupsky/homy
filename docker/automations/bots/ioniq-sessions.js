@@ -35,6 +35,8 @@ const SCHEMA_VERSION = 2
 // Hard cap on the persisted charger-meter edge record so it can never grow
 // unbounded (edges are also pruned per rest close / trip start).
 const MAX_METER_EDGES = 64
+// How often a waiting charge looks again whether the disabled bot is enabled
+const DISABLED_RETRY_MS = 60 * 1000
 
 function isFiniteNum (v) {
   return typeof v === 'number' && Number.isFinite(v)
@@ -86,8 +88,8 @@ const DEFAULTS = {
   // bound it. The meter and car share the same server clock but the handshake /
   // end-taper misaligns edges by a few minutes (spec §0.1: aligned within ~5-9 min).
   meterMatchToleranceMs: 900000,
-  // An unconfirmed meter endpoint (no OFF edge yet) is only trusted when its
-  // reading is at most this old at the rest close. Otherwise the meter may have
+  // A meter endpoint that was not confirmed when the rest closed (no OFF edge
+  // yet) is only trusted when its reading is at most this old at the rest close. Otherwise the meter may have
   // stopped reporting long before, and the charge would look far too short.
   meterEndpointMaxAgeMs: 900000
 }
@@ -131,6 +133,9 @@ module.exports = function createIoniqSessions (name, userConfig = {}) {
         open: null,
         meterEdges: [],
         meterState: emptyMeterState(),
+        // A closed charge whose meter load had no confirmed end yet: its
+        // record is sent when the meter settles or at the deadline.
+        pendingCharge: null,
         lastSampleRxTs: null,
         lastSampleTs: null,
         lastIgnition: null,
@@ -148,7 +153,7 @@ module.exports = function createIoniqSessions (name, userConfig = {}) {
       }
     },
 
-    start: async ({ mqtt, persistedCache }) => {
+    start: async ({ mqtt, persistedCache, isEnabled }) => {
       // Merged latest-view across frames: gear+speed come from vmcu; ignition,
       // soc, hv_kw, counters, aux_12v come from bms/2101; odometer/connector/
       // ambient refresh their own fields. Rebuilt from incoming samples after a
@@ -158,6 +163,7 @@ module.exports = function createIoniqSessions (name, userConfig = {}) {
       // trip end that is closed after it happened (silence close).
       let recentFixes = []
       let silenceTimer = null
+      let pendingChargeTimer = null
       // The session that was already open when the bot resumed. Only the close of
       // THAT specific session counts as a restart lazy-close (spec §5.4). A trip
       // that resumes and keeps driving "goes live" and clears this, so a normal
@@ -557,7 +563,8 @@ module.exports = function createIoniqSessions (name, userConfig = {}) {
       // --- rest finalize -------------------------------------------------------
 
       // Find a charger-meter on/off pair that brackets a power-on interval inside
-      // (within tolerance of) the rest window.
+      // (within tolerance of) the rest window. offEdge is null while the meter is
+      // still in its ON state from onEdge: the end of the load is not known yet.
       const findMeterInterval = (startTs, endTs) => {
         const edges = persistedCache.meterEdges
         const tol = config.meterMatchToleranceMs
@@ -565,22 +572,85 @@ module.exports = function createIoniqSessions (name, userConfig = {}) {
         if (!onEdge) return null
         const offEdge = edges.find((e) => e.type === 'off' && e.ts > onEdge.ts && e.ts <= endTs + tol)
         if (offEdge) return { onEdge, offEdge }
-        // No OFF edge yet, but the meter is still in its ON state from this edge.
-        // This happens when the car drives away soon after the charge ends: the
-        // OFF edge needs chargerMeterOffMinMs of low readings, and the logger,
-        // asleep during the charge, wakes only when the driver comes (#1915).
-        // Bound the charge by the first low reading (a pending OFF edge). A
-        // reading that still shows load is not an end, so it is never used.
         const ms = persistedCache.meterState
         const later = edges.some((e) => e.ts > onEdge.ts)
-        if (!ms || !ms.on || later || !isFiniteNum(ms.belowSince)) return null
-        const pending = { type: 'off', ts: ms.belowSince, act: ms.belowAct }
-        if (pending.ts <= onEdge.ts || pending.ts > endTs + tol) return null
-        if (pending.ts < endTs - config.meterEndpointMaxAgeMs) return null
-        return { onEdge, offEdge: pending }
+        if (!ms || !ms.on || later) return null
+        return { onEdge, offEdge: null }
       }
 
-      const buildCharge = (rest, closedBy) => {
+      // Bound a charge record to the meter's load interval.
+      const applyMeterBounds = (record, onEdge, offEdge) => {
+        record.bounds = 'meter'
+        record.duration_is_charge = true
+        record.duration_sec = (offEdge.ts - onEdge.ts) / 1000
+        const energyIn = record.energy_in_kwh
+        const acEnergyKwh = safeDelta(onEdge.act, offEdge.act, config.maxPlausibleStepKwh).value
+        record.ac_energy_kwh = acEnergyKwh
+        record.charge_efficiency = isFiniteNum(energyIn) && isFiniteNum(acEnergyKwh) && acEnergyKwh > 0
+          ? energyIn / acEnergyKwh
+          : null
+        record.power_avg_kw = record.duration_sec > 0 && isFiniteNum(energyIn)
+          ? energyIn / (record.duration_sec / 3600)
+          : null
+      }
+
+      // --- pending charge ------------------------------------------------------
+      //
+      // The car can drive away before the meter confirms the end of the load:
+      // the OFF edge needs chargerMeterOffMinMs of low readings, and the logger,
+      // asleep during the charge, wakes only when the driver comes (#1915). At
+      // that moment a low reading can be a short dip, and the first low reading
+      // may not be there yet (#2069). So the record waits, in the persisted
+      // cache, for the confirmed OFF edge, and is sent once. Readers such as
+      // energy-report compute a charge only once, so a correction sent later
+      // would not reach them.
+
+      const armPendingCharge = () => {
+        if (pendingChargeTimer) clearTimeout(pendingChargeTimer)
+        pendingChargeTimer = null
+        const pending = persistedCache.pendingCharge
+        if (!pending) return
+        pendingChargeTimer = setTimeout(settleAtDeadline, Math.max(0, pending.deadline - Date.now()))
+      }
+
+      // The publish of a disabled bot is dropped, so the charge waits until the
+      // bot is enabled again.
+      const settleAtDeadline = () => {
+        if (isEnabled && !isEnabled()) {
+          pendingChargeTimer = setTimeout(settleAtDeadline, DISABLED_RETRY_MS)
+          return
+        }
+        settlePendingCharge(unconfirmedOffEdge(persistedCache.pendingCharge))
+      }
+
+      // The first low reading of a meter that then went silent. A last reading that shows load is not an end, so it is never used.
+      const unconfirmedOffEdge = (pending) => {
+        const ms = persistedCache.meterState
+        if (!ms || !ms.on || !isFiniteNum(ms.belowSince)) return null
+        return { type: 'off', ts: ms.belowSince, act: ms.belowAct }
+      }
+
+      // Send the waiting charge, bounded by the meter when offEdge fits it, else
+      // with the bounds found without the meter. An offEdge much older than the
+      // end of the rest does not fit, also when a low reading confirms it after
+      // the car left: the meter was silent in between and can have missed load.
+      const settlePendingCharge = (offEdge) => {
+        const pending = persistedCache.pendingCharge
+        if (!pending) return
+        if (pendingChargeTimer) clearTimeout(pendingChargeTimer)
+        pendingChargeTimer = null
+        // Cleared before the publish, like the de-dup marker in emit.
+        persistedCache.pendingCharge = null
+        const record = { ...pending.record }
+        if (offEdge && offEdge.ts > pending.onEdge.ts &&
+          offEdge.ts >= record.end_ts - config.meterEndpointMaxAgeMs &&
+          offEdge.ts <= record.end_ts + config.meterMatchToleranceMs) {
+          applyMeterBounds(record, pending.onEdge, offEdge)
+        }
+        emit('charge', record)
+      }
+
+      const buildCharge = (rest, closedBy, meter) => {
         const start = rest.startSnapshot
         const end = rest.lastSnapshot
         let complete = true
@@ -600,10 +670,7 @@ module.exports = function createIoniqSessions (name, userConfig = {}) {
         let bounds = 'unbounded'
         let durationSec = (rest.end_ts - rest.start_ts) / 1000 // whole-rest span; only reported for unbounded
         let powerAvgKw = null
-        let acEnergyKwh = null
-        let chargeEfficiency = null
 
-        const meter = findMeterInterval(rest.start_ts, rest.end_ts)
         const cEdges = Array.isArray(rest.connectorEdges) ? rest.connectorEdges : []
         const cOn = cEdges.find((e) => e.type === 'on')
         const cOff = cOn ? cEdges.find((e) => e.type === 'off' && e.ts > cOn.ts) : null
@@ -614,15 +681,7 @@ module.exports = function createIoniqSessions (name, userConfig = {}) {
           isFiniteNum(rest.coverageFirstTs) && isFiniteNum(rest.coverageLastTs) &&
           rest.coverageLastTs > rest.coverageFirstTs
 
-        if (meter) {
-          bounds = 'meter'
-          durationSec = (meter.offEdge.ts - meter.onEdge.ts) / 1000
-          const acDelta = safeDelta(meter.onEdge.act, meter.offEdge.act, config.maxPlausibleStepKwh)
-          acEnergyKwh = acDelta.value
-          if (isFiniteNum(energyIn) && isFiniteNum(acEnergyKwh) && acEnergyKwh > 0) {
-            chargeEfficiency = energyIn / acEnergyKwh
-          }
-        } else if (cOn && cOff) {
+        if (cOn && cOff) {
           // Both plug and unplug edges captured -> bound to the connector window.
           bounds = 'connector'
           durationSec = (cOff.ts - cOn.ts) / 1000
@@ -637,7 +696,7 @@ module.exports = function createIoniqSessions (name, userConfig = {}) {
           powerAvgKw = energyIn / (durationSec / 3600)
         }
 
-        return {
+        const record = {
           kind: 'charge',
           start_ts: rest.start_ts,
           end_ts: rest.end_ts,
@@ -651,8 +710,8 @@ module.exports = function createIoniqSessions (name, userConfig = {}) {
           duration_sec: durationSec,
           power_avg_kw: powerAvgKw,
           connector_confirmed: !!rest.connectorSeen1,
-          ac_energy_kwh: acEnergyKwh,
-          charge_efficiency: chargeEfficiency,
+          ac_energy_kwh: null,
+          charge_efficiency: null,
           charge_type: 'unknown',
           complete,
           // Genuine in-session coverage samples (0 for a pure sleep charge).
@@ -662,6 +721,8 @@ module.exports = function createIoniqSessions (name, userConfig = {}) {
           gear_at_close: null,
           schema_version: SCHEMA_VERSION
         }
+        if (meter && meter.offEdge) applyMeterBounds(record, meter.onEdge, meter.offEdge)
+        return record
       }
 
       const buildPark = (rest, closedBy) => {
@@ -719,8 +780,20 @@ module.exports = function createIoniqSessions (name, userConfig = {}) {
         // A charge uses up the meter interval it matched, so the next rest
         // cannot claim the same ON edge again.
         const used = isCharge ? findMeterInterval(rest.start_ts, rest.end_ts) : null
-        if (isCharge) {
-          emit('charge', buildCharge(rest, closedBy))
+        // Only one charge can wait: an earlier one is sent with what is known.
+        if (isCharge && persistedCache.pendingCharge) {
+          settlePendingCharge(unconfirmedOffEdge(persistedCache.pendingCharge))
+        }
+        if (isCharge && used && !used.offEdge) {
+          persistedCache.pendingCharge = {
+            record: buildCharge(rest, closedBy, null),
+            onEdge: { ...used.onEdge },
+            // The latest OFF edge that can match, plus the time to confirm it.
+            deadline: Date.now() + config.meterMatchToleranceMs + config.chargerMeterOffMinMs
+          }
+          armPendingCharge()
+        } else if (isCharge) {
+          emit('charge', buildCharge(rest, closedBy, used))
         } else {
           emit('park', buildPark(rest, closedBy))
         }
@@ -982,8 +1055,16 @@ module.exports = function createIoniqSessions (name, userConfig = {}) {
           if (payload.ap < config.chargerMeterOnW) {
             if (ms.belowSince == null) { ms.belowSince = ts; ms.belowAct = act } else if (ts - ms.belowSince >= config.chargerMeterOffMinMs) {
               ms.on = false
-              persistedCache.meterEdges.push({ type: 'off', ts: ms.belowSince, act: ms.belowAct })
               ms.aboveSince = null
+              const offEdge = { type: 'off', ts: ms.belowSince, act: ms.belowAct }
+              const edges = persistedCache.meterEdges
+              if (edges.length && edges[edges.length - 1].type === 'on') {
+                edges.push(offEdge)
+              } else {
+                // Its ON edge is with the waiting charge, or already used up or
+                // dropped; an OFF edge alone can never match a rest.
+                settlePendingCharge(offEdge)
+              }
             }
           } else {
             ms.belowSince = null
@@ -1014,6 +1095,8 @@ module.exports = function createIoniqSessions (name, userConfig = {}) {
         mqtt.subscribe(config.gpsTopic, onGps),
         mqtt.subscribe(config.chargerMeterTopic, onChargerMeter)
       ])
+      // A charge that was waiting for the meter when the service stopped.
+      armPendingCharge()
     }
   }
 }
