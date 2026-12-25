@@ -754,6 +754,74 @@ The pipeline consists of 7 sequential stages with parallel execution within stag
 └─────────────────────────────────────────────────────────────────┘
 ```
 
+### Two rules for jobs and outputs
+
+Breaking either rule has already caused a bug in `ci-unified.yml`.
+
+#### A job after a skipped job is skipped too
+
+GitHub skips a job when a job in its `needs` was skipped or failed, unless its `if` has a
+status check function such as `always()`
+([GitHub docs for `needs`](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#jobsjob_idneeds)).
+Stage 2 is skipped when no base image needs work, so without the rule below Stage 3 would
+build nothing. The tests after it then failed, because there was no image
+([PR #1229](https://github.com/groupsky/homy/pull/1229)).
+
+Use `always()`, and then say which results are fine for each job in `needs`. This is
+`build-app-images`:
+
+```yaml
+build-app-images:
+  needs: [detect-changes, prepare-base-images]
+  if: |
+    always() &&
+    needs.detect-changes.result == 'success' &&
+    needs.detect-changes.outputs.build_groups != '[]' &&
+    (needs.prepare-base-images.result == 'success' || needs.prepare-base-images.result == 'skipped')
+```
+
+- `always()` alone is not enough: the job would also run after a **failed** job.
+- The result check alone is not enough: without a status check function GitHub adds
+  `success()` to the condition, and a skipped job makes that false.
+
+Jobs that use this pattern, and the jobs that may be skipped before them:
+
+| Job | May be skipped before it |
+|-----|--------------------------|
+| `prepare-base-images` | `validate-base-images` |
+| `build-app-images` | `prepare-base-images` |
+| `healthcheck-tests`, `lights-integration-test` | `build-app-images` |
+| `push-built-images`, `wait-for-base-run`, `retag-unchanged-images` | `build-app-images` and the Stage 4 jobs (`version-consistency-check`, `healthcheck-tests`, `lights-integration-test`) |
+
+#### An output value must be one line
+
+`echo "name=$VALUE" >> $GITHUB_OUTPUT` works only when the value has one line. With more
+lines the step fails with `Invalid format`
+([PR #1237](https://github.com/groupsky/homy/pull/1237)). `jq` prints an array or an object
+on several lines, unless it gets `-c`:
+
+```bash
+# ❌ Wrong: several lines
+IMAGES_JSON=$(printf '%s\n' "${IMAGES[@]}" | jq -R . | jq -s .)
+
+# ✅ Right: one line
+IMAGES_JSON=$(printf '%s\n' "${IMAGES[@]}" | jq -R . | jq -sc .)
+echo "images=$IMAGES_JSON" >> "$GITHUB_OUTPUT"
+```
+
+A value that needs several lines uses a delimiter. The delimiter must not be a line of the
+value itself, so make it random when the value is not yours
+([GitHub docs for multiline strings](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-commands#multiline-strings)):
+
+```bash
+DELIMITER="EOF_$(openssl rand -hex 8)"
+{
+  echo "notes<<$DELIMITER"
+  echo "$NOTES"
+  echo "$DELIMITER"
+} >> "$GITHUB_OUTPUT"
+```
+
 ### Stage 0: Check Relevant Paths
 
 **Purpose**: Determine if Docker-related files changed to enable intelligent workflow execution with guaranteed summary generation.
