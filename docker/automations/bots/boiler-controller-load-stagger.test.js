@@ -354,6 +354,94 @@ describe('boiler-controller load stagger', () => {
     })
   })
 
+  // The wait is only shown; when the gate opens does not depend on it.
+  describe('how long a start waits (#2071)', () => {
+    const waiting = { main: 25, top: COLD_ENOUGH_TO_HEAT }
+    // Minutes of waiting, with a tick a minute
+    const wait = (boiler, minutes) => {
+      for (let i = 0; i < minutes; i++) {
+        jest.setSystemTime(Date.now() + MIN)
+        boiler.phaseA(25)
+        boiler.temperatures({ top: COLD_ENOUGH_TO_HEAT })
+      }
+    }
+
+    test('null when nothing waits; set at the first load_wait_phase_a decision', () => {
+      const boiler = startAt(AFTER_HOLD)
+      boiler.temperatures({ top: 56 })
+      expect(boiler.status().loadWaitSince).toBeNull()
+      boiler.run(5 * MIN, { main: 25, top: 56 })
+      expect(boiler.status().loadWaitSince).toBeNull()
+      const since = Date.now()
+      boiler.temperatures({ top: COLD_ENOUGH_TO_HEAT })
+      expect(boiler.status()).toMatchObject({ reason: 'load_wait_phase_a', loadWaitSince: since })
+    })
+
+    test('stays the same while the wait goes on', () => {
+      const boiler = startAt(AFTER_HOLD)
+      boiler.phaseA(25)
+      const since = Date.now()
+      boiler.temperatures({ top: COLD_ENOUGH_TO_HEAT })
+      wait(boiler, 60)
+      boiler.phaseA(25)
+      // The next heartbeat carries it
+      for (let i = 0; i < 15; i++) {
+        jest.advanceTimersByTime(MIN)
+        boiler.phaseA(25)
+        boiler.temperatures({ top: COLD_ENOUGH_TO_HEAT })
+      }
+      expect(boiler.status()).toMatchObject({ heartbeat: true, reason: 'load_wait_phase_a', loadWaitSince: since })
+    })
+
+    test('null again when the element starts; the next wait has its own time', () => {
+      const boiler = startAt(AFTER_HOLD)
+      boiler.run(5 * MIN, waiting)
+      expect(boiler.status().loadWaitSince).not.toBeNull()
+      boiler.run(5 * MIN, { main: 5, top: COLD_ENOUGH_TO_HEAT })
+      expect(boiler.status()).toMatchObject({ heaterState: true, loadWaitSince: null })
+      boiler.temperatures({ top: 56 })
+      boiler.run(5 * MIN, { main: 25, top: 56 })
+      const since = Date.now()
+      boiler.temperatures({ top: COLD_ENOUGH_TO_HEAT })
+      expect(boiler.status().loadWaitSince).toBe(since)
+    })
+
+    test('null again when no rule wants heat any more', () => {
+      const boiler = startAt(AFTER_HOLD)
+      boiler.phaseA(25)
+      boiler.temperatures({ top: COLD_ENOUGH_TO_HEAT })
+      expect(boiler.status().loadWaitSince).not.toBeNull()
+      boiler.temperatures({ top: 56 })
+      expect(boiler.status()).toMatchObject({ heaterState: false, loadWaitSince: null })
+    })
+
+    test('one log line after 120 minutes, once for each wait', () => {
+      const boiler = startAt(AFTER_HOLD)
+      const log = jest.spyOn(console, 'log').mockImplementation(() => {})
+      const lines = () => log.mock.calls.filter(([line]) => String(line).includes('waited more than 120 min')).length
+      try {
+        boiler.phaseA(25)
+        boiler.temperatures({ top: COLD_ENOUGH_TO_HEAT })
+        wait(boiler, 120)
+        expect(lines()).toBe(0)
+        wait(boiler, 1)
+        expect(lines()).toBe(1)
+        wait(boiler, 200)
+        expect(lines()).toBe(1)
+        expect(boiler.relay()).toMatchObject({ state: false, reason: 'load_wait_phase_a' })
+
+        // A second wait
+        boiler.temperatures({ top: 56 })
+        wait(boiler, 121)
+        expect(lines()).toBe(1)
+        wait(boiler, 1)
+        expect(lines()).toBe(2)
+      } finally {
+        log.mockRestore()
+      }
+    })
+  })
+
   describe('without the topic', () => {
     test('the gate is off', () => {
       const { mainMeterTopic, ...rest } = CONFIG

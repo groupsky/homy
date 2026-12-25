@@ -118,6 +118,9 @@ module.exports = (name, {
   elementCurrentA = 12.5,
   phaseMeanMs = 5 * 60 * 1000,
   maxLoadInputAgeMs = 10 * 60 * 1000,
+  // A start that the load gate holds back longer than this gets one log line.
+  // There is no time limit: it would start the element on a full phase.
+  loadWaitLogMs = 120 * 60 * 1000,
   maxInputAgeMs = DEFAULT_MAX_INPUT_AGE_MS,
   // Contactor feedback (#1912): the contactor status topic gives the real
   // state of the element. Without it the controller takes its own last
@@ -506,6 +509,25 @@ module.exports = (name, {
       if (!result.decision || heaterOn() || LOAD_EXEMPT_REASONS.includes(result.reason)) return result
       if (loadInputs().capExceeded) return { decision: false, reason: 'load_wait_phase_a' }
       return result
+    }
+
+    // How long an automatic start has waited for room on phase A (#2071):
+    // the time of the first load_wait_phase_a decision in a row, or null when
+    // nothing waits. Only shown and logged, never used to decide.
+    let loadWaitSince = null
+    let loadWaitLogged = false
+    const trackLoadWait = (reason) => {
+      if (reason !== 'load_wait_phase_a') {
+        loadWaitSince = null
+        loadWaitLogged = false
+        return
+      }
+      const now = Date.now()
+      if (loadWaitSince === null) loadWaitSince = now
+      if (!loadWaitLogged && now - loadWaitSince > loadWaitLogMs) {
+        loadWaitLogged = true
+        console.log(`[${name}] the element has waited more than ${Math.round(loadWaitLogMs / 60000)} min for room on phase A (mean ${loadInputs().phaseAMeanA} A)`)
+      }
     }
 
     // Decide again only when a load reading opens or closes the gate.
@@ -1150,6 +1172,7 @@ module.exports = (name, {
       },
       solarCirculation: currentState.solarCirculation,
       load: loadStatus(),
+      loadWaitSince,
       ...bathStatus(),
       ...usageStatus(),
       ...(planOn && { plan: planStatus() })
@@ -1164,6 +1187,8 @@ module.exports = (name, {
       const resend = Boolean(contactorStatusTopic) && contactorState !== null &&
         decision !== contactorState && !commandPending(decision)
 
+      // Before any status of this decision goes out
+      trackLoadWait(reason)
       if (decision !== currentState.decision || reason !== currentState.lastDecisionReason || resend) {
         if (resend && verbose && decision === currentState.decision && reason === currentState.lastDecisionReason) {
           console.log(`[${name}] contactor is ${contactorState}, sending ${decision} again`)
