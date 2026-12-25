@@ -802,6 +802,76 @@ describe('boiler-controller evening plan (#1985)', () => {
       expect(boiler.relay()).toMatchObject({ state: false })
     })
 
+    test('a restart as the night window closes: no OFF before the bottom reading is here', () => {
+      const persisted = planRunAt(at(MONDAY, '05:58'), { top: 49, bottom: 30.5 })
+      const boiler = startAt(at(MONDAY, '06:00'), { persisted, contactor: true })
+      boiler.top(49)
+      expect(boiler.offCommands()).toBe(0)
+      boiler.bottom(29.9)
+      expect(boiler.offCommands()).toBe(0)
+      expect(boiler.relay()).toMatchObject({ state: true, reason: 'emergency_heating_bottom_cold' })
+    })
+
+    test('the window closed and the readings are here: the element stops', () => {
+      const persisted = planRunAt(at(MONDAY, '05:58'), { top: 49, bottom: 35 })
+      const boiler = startAt(at(MONDAY, '06:00'), { persisted, contactor: true })
+      boiler.temperatures({ top: 49, bottom: 35 })
+      expect(boiler.relay().state).toBe(false)
+    })
+
+    test('the boiler meter comes after the temperatures: no OFF and ON', () => {
+      const persisted = planRunAt(at(MONDAY, '20:30'), { top: 49, bottom: 35 }, 3.5)
+      // The model's energy is too high: with it nothing would be missing
+      persisted.eveningRun = {
+        date: MONDAY, startAt: Date.parse(at(MONDAY, '18:00')), start: { top: 50, bottom: 40 }, cold: 14.6,
+        meterStart: 1000, estKwh: 9, lastAt: Date.parse(at(MONDAY, '20:30')), broken: null, unmeasured: null
+      }
+      const start = () => {
+        const boiler = startAt(at(MONDAY, '20:31'), { persisted: structuredClone(persisted), contactor: true })
+        boiler.temperatures({ top: 49, bottom: 35 })
+        return boiler
+      }
+      const boiler = start()
+      boiler.meter(1001)
+      boiler.temperatures({ top: 49, bottom: 35 })
+      expect(boiler.offCommands()).toBe(0)
+      expect(boiler.relay()).toMatchObject({ state: true, reason: 'plan_day' })
+      jest.clearAllTimers()
+      // No meter: the plan decides without it after 2 min
+      const without = start()
+      without.run(3 * MIN)
+      expect(without.relay().state).toBe(false)
+    })
+
+    test('the top at the limit ends the saved run at once; a restart right after it does not start again', () => {
+      const first = startAt(at(MONDAY, '16:45'))
+      first.override(8)
+      first.temperatures({ top: 50, bottom: 38 })
+      first.run(3 * HOUR)
+      expect(first.relay()).toMatchObject({ state: true, reason: 'plan_day' })
+      first.top(55)
+      expect(first.relay().state).toBe(false)
+      expect(first.persistedCache.planRun).toBeNull()
+    })
+
+    test('the element was switched off while the bot was down: the day window is not kept open', () => {
+      const persisted = planRunAt(at(MONDAY, '19:20'), { top: 50, bottom: 30 }, 6)
+      persisted.eveningOverride = { date: MONDAY, baths: 2 }
+      const boiler = startAt(at(MONDAY, '15:00'), { persisted, contactor: false })
+      boiler.temperatures({ top: 50, bottom: 33 })
+      expect(boiler.switches()).toBe(0)
+    })
+
+    test('switching the bot off ends the saved run', () => {
+      const bot = require('./boiler-controller')('boilerController', { ...CONFIG, verbose: false })
+      jest.useFakeTimers({ now: new Date(at(MONDAY, '03:00')) })
+      const persistedCache = { controlMode: 'automatic', planRun: { window: 'plan_night', date: MONDAY } }
+      bot.start({ mqtt: { subscribe: () => {}, publish: () => {} }, persistedCache })
+      expect(persistedCache.planRun).toEqual({ window: 'plan_night', date: MONDAY })
+      bot.onDisable()
+      expect(persistedCache.planRun).toBeNull()
+    })
+
     test('the element is off after the restart: the saved run is over', () => {
       const persisted = planRunAt(at(SATURDAY, '03:00'), { top: 49, bottom: 30 })
       const boiler = startAt(at(SATURDAY, '12:00'), { persisted, contactor: false })

@@ -297,9 +297,6 @@ module.exports = (name, {
     // once), or until commandConfirmMs has passed without it.
     const waitingForContactor = () => Boolean(contactorStatusTopic) && contactorState === null &&
       Date.now() - startedAt < commandConfirmMs
-    // False from a start until the first contactor status or the first command:
-    // heaterOn() then says off, but the element may be running.
-    const heaterKnown = () => !contactorStatusTopic || contactorState !== null || commanded !== null
 
     const capped = (target) => Number.isFinite(target) ? Math.min(target, hotWaterLimit) : null
     // The evening plan (#1985). Its limits are capped like every other
@@ -437,13 +434,20 @@ module.exports = (name, {
       return planMemo.value
     }
 
+    // Whether the readings the plan needs have come since the start: both
+    // temperatures, and the boiler meter when this evening is measured with
+    // it (waited for at most METER_WAIT_MS, it may be down).
+    const METER_WAIT_MS = 2 * 60 * 1000
+    const planInputsSeen = () => temperatures.isFresh() &&
+      (meter !== null || !Number.isFinite(evening?.meterStart) || Date.now() - startedAt >= METER_WAIT_MS)
+
     // The day window opens at the planned start and then stays open until
     // the hold, so a plan that moves a little later does not stop and start
     // the element.
     let dayOpenDate = null
     // The run the evening plan started, while the element runs, or null; see
-    // persistedCache. A day run restored after a restart also keeps its day
-    // window open, so the restart does not stop it and start it again later.
+    // persistedCache. While a day run goes on its day window is open, also
+    // after a restart, so the restart does not stop it and start it later.
     let planRun = null
     const setPlanRun = (run) => {
       planRun = run
@@ -454,12 +458,12 @@ module.exports = (name, {
       const valid = r !== null && typeof r === 'object' &&
         ['plan_day', 'plan_night'].includes(r.window) && boilerPlan.dayNumber(r.date) !== null
       setPlanRun(valid ? { window: r.window, date: r.date } : null)
-      if (planRun?.window === 'plan_day') dayOpenDate = planRun.date
     }
     const planDayOpen = (ms, periods) => {
       if (periods.hold || periods.nightBoost) return false
       const clock = localAt(ms)
       if (dayOpenDate === clock.date) return true
+      if (planRun?.window === 'plan_day' && planRun.date === clock.date && heaterOn()) return true
       const plan = planAt(ms)
       return plan !== null && plan.plannedStartMin !== null && clock.minutes >= plan.plannedStartMin
     }
@@ -702,12 +706,15 @@ module.exports = (name, {
       if (result.decision && ['plan_day', 'plan_night'].includes(result.reason) && !heaterOn()) {
         setPlanRun({ window: result.reason, date: localAt(Date.now()).date })
       }
+      // The run ends with its OFF, not only at the next decision: a restart in
+      // between must not find it
+      if (!result.decision && planRun) setPlanRun(null)
       return result
     }
 
     const decideAutomatic = () => {
       const now = Date.now()
-      if (planRun && !heaterOn() && heaterKnown()) setPlanRun(null)
+      if (planRun && !heaterOn()) setPlanRun(null)
 
       const heatWindow = heatWindowAt(now)
       if ((heatWindow?.reason ?? null) !== lastWindowReason) {
@@ -812,6 +819,14 @@ module.exports = (name, {
       // when a start is only decided: a load gate may hold it back, and the
       // plan is checked again every tick until then).
       if (heatWindow && heatWindow.reason === 'plan_day' && heaterOn()) dayOpenDate = localAt(now).date
+      // A plan run from before a restart goes on, under its limit, until the
+      // first readings are here: with a part of them the rules could stop the
+      // element and start it again a moment later. When they do not come, the
+      // old-input rule above stops it.
+      if (planOn && planRun && heaterOn() && !planInputsSeen()) {
+        const limit = planRun.window === 'plan_day' ? planDayLimit : planNightLimit
+        if (temperatureTop === null || temperatureTop < limit) return { decision: true, reason: planRun.window }
+      }
       // A plan run ends with its window (the night window at the tariff
       // change): the rules above are the ones that may still want heat.
       if (planOn && planRun && heaterOn() && !heatWindow) {
@@ -824,17 +839,11 @@ module.exports = (name, {
       // below decides under comfortMin + hysteresis, so a run started by the
       // comfort rule still goes on to 50 °C.
       // With no plan (a reading it needs is missing) the plan starts nothing.
-      // Only a plan run from before a restart waits for the first readings,
-      // so the restart does not stop it and start it again a moment later;
-      // when they do not come, the old-input rule above stops it.
       // A plan run ends when its target is met; the comfort hysteresis keeps
       // only a run that the comfort rule started.
       let planMet = false
       if (planOn && heatWindow && temperatureTop !== null && temperatureTop < heatWindow.target) {
         const plan = planAt(now)
-        if (plan === null && planRun && heaterOn() && !temperatures.isFresh()) {
-          return { decision: true, reason: heatWindow.reason }
-        }
         planMet = plan === null || !(plan.shortfallLitres > 0) || (!heaterOn() && plan.shortfallLitres < startLitres)
         if (planMet && (temperatureTop >= comfortMin + hysteresis || (heaterOn() && planRun))) {
           setPlanRun(null)

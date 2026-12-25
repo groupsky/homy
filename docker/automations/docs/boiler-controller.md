@@ -207,8 +207,10 @@ until the bottom is at 33 °C (rule 7). The plan does not change it.
 example just after a start) no plan run starts. A plan run stops as soon as the plan target is met.
 The comfort band keeps only a run that the comfort rule started. The run in progress is kept in the
 persistent cache (`planRun`), so after a restart it is still a plan run and stops when nothing is
-missing. While the first readings after a restart are on their way, the running element stays on (at
-most until the readings count as old, 10 min), so a restart does not switch it off and on again.
+missing. While the first readings after a restart are on their way (both temperatures, and in the
+evening the boiler meter for up to 2 min), the running element stays on below the plan limit, so a
+restart does not switch it off and on again. When no temperature comes, it stops after 10 min
+(`input_stale`).
 
 **Measured use.** Each evening from `measureFrom` (18:00) to midnight:
 
