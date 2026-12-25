@@ -106,6 +106,7 @@ module.exports = {
       elementCurrentA: 12.5, // the element's own current
       phaseMeanMs: 5 * 60 * 1000, // window of the mean
       maxLoadInputAgeMs: 10 * 60 * 1000, // newer reading than this or the input is ignored
+      loadWaitLogMs: 120 * 60 * 1000, // one log line when a start has waited longer than this; no time limit (#2071)
       // Contactor feedback (#1912): the real state of the element. An ON the
       // controller did not send is kept until the top reaches the stop target
       // in force (50 °C, 55 °C in the plan windows), for at most

@@ -751,7 +751,15 @@ the night boost, and any other automatic start.
 reading without a number in `ac` is ignored. Only the start offset still applies.
 
 **Status.** The status message has `load: { phaseAMeanA, capIgnored }`. The mean is in amperes with
-one decimal, or `null` when there is no reading in the window.
+one decimal, or `null` when there is no reading in the window. `loadWaitSince` is the time (ms) at
+which the wait for phase A began, the first `load_wait_phase_a` decision; `null` when nothing waits.
+It stays the same while the wait goes on, and goes back to `null` when the element starts or when no
+rule wants heat any more. It is kept in memory only, so a restart begins a new wait. A wait of more
+than `loadWaitLogMs` (120 min) writes one log line.
+
+**No time limit.** A start can wait for hours, and that is on purpose (#2071): after a limit the
+element would start on a phase that is already full, which is what the gate is there to stop. A tank
+that gets really cold does not wait: `emergency_heating_top_cold` passes the gate.
 
 **Hand settings** (homy cannot do these):
 
@@ -760,8 +768,8 @@ one decimal, or `null` when there is no reading in the window.
 - Dishwasher: it may start any time in the night zone. It is on phase C, so it does not hold back
   the element.
 
-**To change the values**, edit `phaseLimitA`, `elementCurrentA`, `phaseMeanMs` and
-`maxLoadInputAgeMs` in `config/automations/boiler-controller-config.js`. The input is the topic
+**To change the values**, edit `phaseLimitA`, `elementCurrentA`, `phaseMeanMs`,
+`maxLoadInputAgeMs` and `loadWaitLogMs` in `config/automations/boiler-controller-config.js`. The input is the topic
 `mainMeterTopic` (field `ac`, phase A's current in A). Without the topic the gate is off. The tests
 are in `docker/automations/bots/boiler-controller-load-stagger.test.js`.
 
