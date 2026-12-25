@@ -213,7 +213,9 @@ missing. The day run of an earlier date does not go on.
 **Restart.** While the first readings after a restart are on their way (both temperatures, and in the
 evening the boiler meter for up to 2 min), a running element stays on below the plan limit, whatever
 rule started it, so a restart does not switch it off and on again. The reason is the plan window, or
-`restart_wait_readings` outside of one. The rules before step 13 still come first. When one of the two temperatures does not come, the element
+`restart_wait_readings` outside of one. The rules before step 13 still come first, so
+a cold-bottom run can still go off and on when the top reading comes before the bottom one; and a day
+window that the plan opened for a run of another rule is not kept (#2152). When one of the two temperatures does not come, the element
 stops 10 min after the restart (`input_stale`), also while the other one is fresh. When the retained
 readings are already over 10 min old, it stops at once. The same rule stops a run when one of them stops
 coming later: 10 min after its last reading, or sooner with the window.
