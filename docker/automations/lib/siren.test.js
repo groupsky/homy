@@ -757,6 +757,53 @@ describe('siren', () => {
       expect(ownAlarms()).toBe(count)
     })
 
+    it('after 3 quick answers it starts again at most once in 10 s', async () => {
+      answerer({ alarm: false })
+      create().play(SOUND)
+      await seconds(140)
+      const starts = fake.siren.sent.filter(([, { volume }]) => volume).map(([at]) => at / 1000)
+      const gaps = starts.slice(1).map((at, i) => at - starts[i])
+      expect(gaps.slice(0, 3).every((gap) => gap < 5)).toBe(true)
+      expect(gaps.length).toBeGreaterThan(5)
+      gaps.slice(3).forEach((gap) => expect(gap).toBeGreaterThanOrEqual(10))
+    })
+
+    describe('during the wait of 10 s', () => {
+      let enabled
+      let siren
+      beforeEach(async () => {
+        enabled = true
+        siren = create({ isEnabled: () => enabled })
+        siren.play(SOUND)
+        await seconds(5)
+        for (let i = 0; i < 4; i++) {
+          fake.receive({ alarm: false })
+          await seconds(3.5)
+        }
+        expect(ownAlarms()).toBe(4) // the fourth answer waits
+      })
+
+      it('it does sound again after it', async () => {
+        await seconds(8)
+        expect(ownAlarms()).toBe(5)
+      })
+
+      it('silence means no new sound, and does not touch the next one', async () => {
+        await siren.silence()
+        siren.play({ ...SOUND, durationSec: 40 })
+        await seconds(120)
+        expect(ownAlarms()).toBe(5)
+        expect(payloads().filter(({ volume }) => volume)).toHaveLength(5)
+      })
+
+      it('a bot that was disabled sends nothing more', async () => {
+        const count = payloads().length
+        enabled = false
+        await seconds(120)
+        expect(payloads()).toHaveLength(count)
+      })
+    })
+
     it('own commands that come back very late cause no endless loop', async () => {
       use({ echoMs: 8000 })
       const siren = create()
