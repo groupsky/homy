@@ -187,6 +187,10 @@ services:
       - ZIGBEE2MQTT_CONFIG_AVAILABILITY_ENABLED=true
       - ZIGBEE2MQTT_CONFIG_HOMEASSISTANT_ENABLED=true
       - ZIGBEE2MQTT_CONFIG_PERMIT_JOIN=false
+      # One log folder is made at each start, and the default keeps only 10. A
+      # restart loop of 50 starts was seen: it deleted the logs from the start
+      # of the problem (#1521).
+      - ZIGBEE2MQTT_CONFIG_ADVANCED_LOG_DIRECTORIES_TO_KEEP=200
     volumes:
       - /etc/localtime:/etc/localtime:ro
       - ${Z2M_HOME1_DATA_PATH}:/app/data
