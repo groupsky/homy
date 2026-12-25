@@ -602,7 +602,7 @@ The following standalone workflows run unit tests independently from the unified
 | `test-telegram-bridge.yml` | telegram-bridge | `docker/telegram-bridge/**` |
 | `test-weather.yml` | weather | `docker/weather/**` |
 | `test-ya-modbus-adapter.yml` | ya-modbus-adapter | `docker/ya-modbus-adapter/**`, modbus-serial's `day-file-writer` copies (same `cmp` step) |
-| `test-detect-changes.yml` | detect-changes (CI's own change detector) | `.github/scripts/detect-changes/**`, `docker-compose.yml` |
+| `test-detect-changes.yml` | detect-changes (CI's own change detector) | `.github/scripts/detect-changes/**`, `docker-compose.yml`, `.github/workflows/*.yml` (the `workflow-rules` test checks the skipped-job conditions of `ci-unified.yml` and the `jq` calls of every workflow) |
 
 **Key Characteristics:**
 - **Fast execution**: ~3-4 minutes (no Docker build required)

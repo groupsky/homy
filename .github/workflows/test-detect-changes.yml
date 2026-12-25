@@ -11,7 +11,8 @@ on:
       - master
     paths:
       - '.github/scripts/detect-changes/**'
-      - '.github/workflows/test-detect-changes.yml'
+      # The workflow-rules test reads ci-unified.yml and every other workflow (#1232)
+      - '.github/workflows/*.yml'
       # The coverage tests read the real compose file, so a service added there
       # must re-run them even when the script itself is untouched. The same goes
       # for example.env: the #1555 proxy-pinning test reads it, and its values
@@ -24,7 +25,8 @@ on:
   pull_request:
     paths:
       - '.github/scripts/detect-changes/**'
-      - '.github/workflows/test-detect-changes.yml'
+      # The workflow-rules test reads ci-unified.yml and every other workflow (#1232)
+      - '.github/workflows/*.yml'
       - 'docker-compose.yml'
       - 'example.env'
       # The proxy-pinning test imports the shared CIDR helpers from here (#1559)

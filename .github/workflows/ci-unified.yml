@@ -1712,7 +1712,7 @@ jobs:
           # stage 3 built nothing)
           BUILT="$RUNNER_TEMP/built.json"
           if compgen -G "$RUNNER_TEMP/built-digest/*.json" > /dev/null; then
-            jq -s 'add' "$RUNNER_TEMP"/built-digest/*.json > "$BUILT"
+            jq -sc 'add' "$RUNNER_TEMP"/built-digest/*.json > "$BUILT"
           else
             echo '{}' > "$BUILT"
           fi
