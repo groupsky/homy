@@ -699,10 +699,11 @@ groups:
         execErrState: OK
         # A dragging brake or a failing bearing produces a sustained excess; a
         # transient step is a TPMS refresh artefact, not a fault (issue #1415).
-        # Best-effort only -- see the note at the top of this file. It suppresses
-        # an artefact that a corrective frame overwrites within 10 min (all three
-        # historical cases), but not one that is the last value published before
-        # the car sleeps.
+        # `for: 10m` alone does not stop a false alert: last() over 6 h keeps
+        # returning one high value until a newer one comes, so an artefact that
+        # is the last value before the car sleeps still fires after 10 min. It
+        # helps only when a corrective frame comes sooner. The real filter is
+        # the freshness gate of the ioniq-tpms bot (issue #1417).
         for: 10m
         labels: { severity: warning, device: ioniq, subsystem: tpms, safety: "true" }
         annotations:
@@ -741,10 +742,11 @@ groups:
         execErrState: OK
         # A dragging brake or a failing bearing produces a sustained excess; a
         # transient step is a TPMS refresh artefact, not a fault (issue #1415).
-        # Best-effort only -- see the note at the top of this file. It suppresses
-        # an artefact that a corrective frame overwrites within 10 min (all three
-        # historical cases), but not one that is the last value published before
-        # the car sleeps.
+        # `for: 10m` alone does not stop a false alert: last() over 6 h keeps
+        # returning one high value until a newer one comes, so an artefact that
+        # is the last value before the car sleeps still fires after 10 min. It
+        # helps only when a corrective frame comes sooner. The real filter is
+        # the freshness gate of the ioniq-tpms bot (issue #1417).
         for: 10m
         labels: { severity: warning, device: ioniq, subsystem: tpms, safety: "true" }
         annotations:
@@ -783,10 +785,11 @@ groups:
         execErrState: OK
         # A dragging brake or a failing bearing produces a sustained excess; a
         # transient step is a TPMS refresh artefact, not a fault (issue #1415).
-        # Best-effort only -- see the note at the top of this file. It suppresses
-        # an artefact that a corrective frame overwrites within 10 min (all three
-        # historical cases), but not one that is the last value published before
-        # the car sleeps.
+        # `for: 10m` alone does not stop a false alert: last() over 6 h keeps
+        # returning one high value until a newer one comes, so an artefact that
+        # is the last value before the car sleeps still fires after 10 min. It
+        # helps only when a corrective frame comes sooner. The real filter is
+        # the freshness gate of the ioniq-tpms bot (issue #1417).
         for: 10m
         labels: { severity: warning, device: ioniq, subsystem: tpms, safety: "true" }
         annotations:
@@ -825,10 +828,11 @@ groups:
         execErrState: OK
         # A dragging brake or a failing bearing produces a sustained excess; a
         # transient step is a TPMS refresh artefact, not a fault (issue #1415).
-        # Best-effort only -- see the note at the top of this file. It suppresses
-        # an artefact that a corrective frame overwrites within 10 min (all three
-        # historical cases), but not one that is the last value published before
-        # the car sleeps.
+        # `for: 10m` alone does not stop a false alert: last() over 6 h keeps
+        # returning one high value until a newer one comes, so an artefact that
+        # is the last value before the car sleeps still fires after 10 min. It
+        # helps only when a corrective frame comes sooner. The real filter is
+        # the freshness gate of the ioniq-tpms bot (issue #1417).
         for: 10m
         labels: { severity: warning, device: ioniq, subsystem: tpms, safety: "true" }
         annotations:

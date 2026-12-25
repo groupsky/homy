@@ -38,7 +38,10 @@
 // fresh one wheel at a time and the wheel that refreshes last looks 10-15 °C
 // hotter than its peers. Two gates protect it (issue #1415):
 //   - freshness: all participating wheels must have last changed within a short
-//     mutual window, so a mixed stale/fresh set never gets compared;
+//     mutual window, so a mixed stale/fresh set never gets compared. The car
+//     app sends the age of each wheel's value and whether every wheel was heard
+//     in this drive (`<wheel>.age_ms`, `all_seen`, issue #1417); for a message
+//     without them the bot works it out from the times the values changed;
 //   - motion: a dragging brake or failing bearing only heats a wheel while it
 //     rolls, so the comparison is meaningless (and misleading) at standstill.
 //
@@ -153,16 +156,16 @@ module.exports = function createIoniqTpms (name, config = {}) {
   const tpmsTopic = config.tpmsTopic || 'ioniq/parsed/tpms'
   const ambientTopic = config.ambientTopic || 'ioniq/parsed/ambient'
   const prefix = config.outputTopicPrefix || 'ioniq/parsed/derived/'
-  const ambientMaxAgeMs = config.ambientMaxAgeMs || AMBIENT_MAX_AGE_MS
-  const wheelFreshnessWindowMs = config.wheelFreshnessWindowMs || WHEEL_FRESHNESS_WINDOW_MS
+  const ambientMaxAgeMs = config.ambientMaxAgeMs ?? AMBIENT_MAX_AGE_MS
+  const wheelFreshnessWindowMs = config.wheelFreshnessWindowMs ?? WHEEL_FRESHNESS_WINDOW_MS
   // An empty `speedTopics` array disables the motion gate entirely.
   const speedTopics = config.speedTopics === undefined
     ? SPEED_TOPICS
     : [].concat(config.speedTopics)
-  const speedMovingKph = config.speedMovingKph || SPEED_MOVING_KPH
-  const motionMaxAgeMs = config.motionMaxAgeMs || MOTION_MAX_AGE_MS
-  const speedMaxAgeMs = config.speedMaxAgeMs || SPEED_MAX_AGE_MS
-  const coldstartMinParkMs = config.coldstartMinParkMs || COLDSTART_MIN_PARK_MS
+  const speedMovingKph = config.speedMovingKph ?? SPEED_MOVING_KPH
+  const motionMaxAgeMs = config.motionMaxAgeMs ?? MOTION_MAX_AGE_MS
+  const speedMaxAgeMs = config.speedMaxAgeMs ?? SPEED_MAX_AGE_MS
+  const coldstartMinParkMs = config.coldstartMinParkMs ?? COLDSTART_MIN_PARK_MS
   const log = (...args) => { if (config.verbose) console.log(`[${name}]`, ...args) }
 
   return {
@@ -172,9 +175,11 @@ module.exports = function createIoniqTpms (name, config = {}) {
       // reading is skipped. `wheelChangedAt` maps each wheel to the frame
       // timestamp at which its own values last changed — the freshness gate needs
       // it to survive a restart, otherwise every restart would re-open the
-      // wake-up hole this bot exists to close. Non-critical: a reset at worst
-      // re-emits the current reading once and treats the next frame as
-      // all-fresh, which the motion gate and the alert rule's `for:` still cover.
+      // wake-up hole this bot exists to close — and the coldstart gate needs it
+      // for the length of the park, which the app's ages do not cover: they
+      // start again at each park. A reset re-emits the current reading once and
+      // costs one cold start. For messages without the app's freshness fields it
+      // also opens the temp_excess gate during one wake-up; see mutuallyFresh.
       // `coldstartDay` maps each wheel to the local calendar day on which its
       // coldstart reading was last published, so only the first qualifying wake
       // of a day emits one.
@@ -232,7 +237,7 @@ module.exports = function createIoniqTpms (name, config = {}) {
       // standstill (fresh speed telemetry, no motion within motionMaxAgeMs). If
       // speed telemetry is absent or stale we cannot tell, so we allow
       // derivation rather than silently muting a genuine fault forever — the
-      // freshness gate and the alert rule's `for:` remain in place either way.
+      // freshness gate remains in place either way.
       const movedRecently = () => {
         if (speedTopics.length === 0) return true // gate disabled by configuration
         const now = Date.now()
@@ -242,17 +247,32 @@ module.exports = function createIoniqTpms (name, config = {}) {
       }
 
       // Freshness gate. `wheels` are the ones that would take part in the
-      // comparison; they are only comparable when their last-changed timestamps
-      // all fall inside one window. A wheel with no timestamp at all (state was
-      // migrated from v1, or it has not moved since) blocks the comparison.
-      // On a completely cold cache every wheel is stamped from the first frame,
-      // so that frame is compared as-is — the motion gate and the alert rule's
-      // `for:` are the backstops for that one case.
-      const mutuallyFresh = (wheels) => {
-        const stamps = wheels.map((w) => persistedCache.wheelChangedAt[w])
-        if (stamps.some((t) => !isFiniteNum(t))) return false
-        return (Math.max(...stamps) - Math.min(...stamps)) <= wheelFreshnessWindowMs
+      // comparison; they are only comparable when their values are of about the
+      // same age.
+      //
+      // The car app knows this and sends it (issue #1417): `all_seen` is 1 once
+      // every wheel has changed in this drive, and `<wheel>.age_ms` is the time
+      // since that wheel's values last changed (null until the first change).
+      // Both start again at each park, so a value latched before the park never
+      // passes, also with an empty cache.
+      //
+      // A message without `all_seen` is from an older app: the last-changed
+      // times kept here must then all fall inside one window. A wheel with no
+      // timestamp at all (state was migrated from v1, or it has not moved since)
+      // blocks the comparison. This guess is wrong on an empty cache: the first
+      // frame stamps every wheel, so for the length of the window a mix of old
+      // and new temperatures passes and can give a false temp_excess. Only the
+      // motion gate can stop that. The alert rule's `for:` cannot: it reads
+      // last() over 6 h, so one high value that stays the last one still fires.
+      const mutuallyFresh = (wheels, payload) => {
+        if (payload.all_seen !== undefined) {
+          if (payload.all_seen !== 1) return false
+          return withinWindow(wheels.map((w) => wheelOf(payload, w).age_ms))
+        }
+        return withinWindow(wheels.map((w) => persistedCache.wheelChangedAt[w]))
       }
+      const withinWindow = (times) => times.every(isFiniteNum) &&
+        (Math.max(...times) - Math.min(...times)) <= wheelFreshnessWindowMs
 
       // `roundedValue` must already be rounded by the caller — this helper does
       // not round, because psi and bar round to different precisions. Passing a
@@ -425,7 +445,7 @@ module.exports = function createIoniqTpms (name, config = {}) {
         // Gated on both wheel-set freshness and recent motion — see the file
         // header and the gate helpers for why.
         const tempWheels = WHEELS.filter((w) => ownTemp[w] !== undefined)
-        if (!mutuallyFresh(tempWheels)) {
+        if (!mutuallyFresh(tempWheels, payload)) {
           log('temp_excess suppressed: wheels not mutually fresh', persistedCache.wheelChangedAt)
           return
         }
