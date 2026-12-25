@@ -92,6 +92,28 @@ describe('living-room volume and TV power', () => {
     })
   })
 
+  describe.each([
+    ['tvLivingVolumeUpFromButton', 'homy/features/button/living_main_up/status', { state: true }],
+    ['tvLivingVolumeDownFromButton', 'homy/features/button/living_main_down/status', { state: true }],
+    ['tvLivingPowerFromButton', 'homy/features/button/living_main_left/status', { state: true }],
+    ['tvLivingVolumeUpFromHA', 'homy/features/button/tv_living_volume_up/trigger', { _src: 'ha' }],
+    ['tvLivingVolumeDownFromHA', 'homy/features/button/tv_living_volume_down/trigger', { _src: 'ha' }],
+    ['tvLivingPowerFromHA', 'homy/features/button/tv_living_power/trigger', { _src: 'ha' }],
+  ])('%s with a payload that is not an object', (name, inputTopic, press) => {
+    beforeEach(() => startBot(bots, name, broker))
+
+    test.each([[null], [1], ['text'], [true], [[]]])('publishes nothing for %j', (payload) => {
+      broker.deliver(inputTopic, payload)
+
+      expect(broker.published).toEqual([])
+
+      // The bot listens on this topic: a real press after it still works
+      broker.deliver(inputTopic, press)
+
+      expect(broker.published).toHaveLength(1)
+    })
+  })
+
   describe('TV power stays on IR', () => {
     test('the IR power code is the one kept for the TV', () => {
       expect(tvLivingIrPower).toMatch(/^[A-Za-z0-9+/=]{40,}$/)

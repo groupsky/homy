@@ -20,9 +20,19 @@ const devices = {
   },
 }
 
+// Home Assistant buttons always send an object ({"_src": "ha"}). Any other JSON
+// value (null, a number, a text, true, a list) is not a button press.
+const isObjectPayload = (payload) =>
+  payload !== null && typeof payload === 'object' && !Array.isArray(payload)
+
 // TV IR codes for living room IR blaster. Only power is used: the TV no longer
 // makes the sound, so its volume codes are kept only for the day the audio goes
 // back to HDMI.
+// TV: LG 43LH510V. The codes were learned in February 2026 with the IR blaster
+// `ir-living`, through zigbee2mqtt. To learn a new one:
+//   1. publish {"learn_ir_code": "ON"} to z2m/house1/ir-living/set
+//   2. point the remote at the blaster and press the button
+//   3. read `learned_ir_code` from z2m/house1/ir-living
 const tvLivingIrCodes = {
   volumeUp: 'BgMjhxFgAi6gAQOdBi4CwAHgARUBLgJAF0ADQAFAB+AHA0ABQBPgAwHgBz9AAUAj4AsDBymcAyP0CC4C',
   volumeDown: 'Bj8jexFqAiQgAUAFA5QGJALgAwFAE0ABQBdAA0APQAfgDwOAAUAlASQCgAVAAUAJQAMEJAKUBmogA8AHQAuAAwcCnD8jjAhqAg==',
@@ -602,7 +612,7 @@ module.exports = {
     tvLivingVolumeUpFromHA: {
       type: 'mqtt-transform',
       inputTopic: `${featuresPrefix}/button/tv_living_volume_up/trigger`,
-      filterInput: (payload) => !!payload,
+      filterInput: isObjectPayload,
       transform: () => 'up',
       outputTopic: livingVolumeCommandTopic,
       outputContent: 'plain',
@@ -610,7 +620,7 @@ module.exports = {
     tvLivingVolumeDownFromHA: {
       type: 'mqtt-transform',
       inputTopic: `${featuresPrefix}/button/tv_living_volume_down/trigger`,
-      filterInput: (payload) => !!payload,
+      filterInput: isObjectPayload,
       transform: () => 'down',
       outputTopic: livingVolumeCommandTopic,
       outputContent: 'plain',
@@ -618,7 +628,7 @@ module.exports = {
     tvLivingPowerFromHA: {
       type: 'mqtt-transform',
       inputTopic: `${featuresPrefix}/button/tv_living_power/trigger`,
-      filterInput: (payload) => !!payload,
+      filterInput: isObjectPayload,
       transform: () => tvLivingIrCodes.power,
       outputTopic: tvLivingIrTopic,
       outputContent: 'plain',
