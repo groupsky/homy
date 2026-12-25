@@ -60,20 +60,27 @@ function andParts(condition: string): string[] {
 
 /**
  * The calls of `jq` in a script that have `-s` but not `-c`, in any spelling
- * (`-s`, `-rs`, `--slurp`; `-c`, `-sc`, `--compact-output`).
+ * (`-s`, `-rs`, `--slurp`; `-c`, `-sc`, `--compact-output`), before or after the
+ * filter. A `|`, `;`, `)` or new line inside quotes does not end the call.
  */
 function multiLineSlurps(script: string): string[] {
-  return script
+  const quoted = String.raw`'[^']*'|"(?:\\.|[^"\\])*"`;
+  const code = script
     .replace(/\\\n/g, ' ')
     .split('\n')
     .filter((line) => !line.trim().startsWith('#'))
-    .flatMap((line) => line.match(/\bjq\s[^|;)]*/g) ?? [])
-    .filter((call) => {
-      const options = call.split(/\s+/).filter((word) => word.startsWith('-'));
+    .join('\n');
+  return (code.match(new RegExp(String.raw`\bjq\s(?:${quoted}|[^|;)\n'"])*`, 'g')) ?? []).filter(
+    (call) => {
+      const options = call
+        .replace(new RegExp(quoted, 'g'), ' ')
+        .split(/\s+/)
+        .filter((word) => word.startsWith('-'));
       const has = (short: string, long: string) =>
         options.some((o) => o === long || (/^-[a-zA-Z]+$/.test(o) && o.includes(short)));
       return has('s', '--slurp') && !has('c', '--compact-output');
-    });
+    }
+  );
 }
 
 const ciJobs = readJobs('ci-unified.yml');
@@ -89,11 +96,14 @@ describe('jobs of ci-unified.yml that run after a skipped job', () => {
     const parts = andParts(job.if ?? '');
 
     expect(parts).toContain('always()');
+    // An `||` outside of brackets, or one more status check, could undo the rest
+    expect(parts.filter((part) => part.replace(/\(.*\)/g, '').includes('||'))).toEqual([]);
+    expect(job.if).not.toMatch(/\b(success|failure|cancelled)\(\)/);
     for (const dependency of dependencies) {
       expect(job.needs).toContain(dependency);
-      expect(parts).toContain(
-        `(needs.${dependency}.result == 'success' || needs.${dependency}.result == 'skipped')`
-      );
+      expect(parts.filter((part) => part.includes(`needs.${dependency}.result`))).toEqual([
+        `(needs.${dependency}.result == 'success' || needs.${dependency}.result == 'skipped')`,
+      ]);
     }
   });
 });
@@ -106,6 +116,11 @@ describe('one-line outputs', () => {
     ['jq --slurp .', 1],
     ['jq \\\n  -s .', 1],
     ['jq -c . a.json; jq -s .', 1],
+    ["jq '.[] | .a' -s a.json", 1],
+    ["jq '.[]\n  | .a' -s a.json", 1],
+    ["jq -s'.' a.json", 1],
+    ['echo "$(jq -s . "$FILE")"', 1],
+    ["jq -s '.a | .b' -c a.json", 0],
     ['jq -sc .', 0],
     ['jq -c -s .', 0],
     ['jq --slurp --compact-output .', 0],
