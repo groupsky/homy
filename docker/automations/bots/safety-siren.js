@@ -69,8 +69,8 @@ module.exports = (name, config) => {
   return {
     persistedCache: {
       version: 1,
-      // soundUntil: when the sound that plays ends, for a restart during it
-      default: { muteUntil: null, soundUntil: null },
+      // For a restart during a sound: when it ends, and its settings
+      default: { muteUntil: null, soundUntil: null, sound: null },
       migrate: ({ state }) => state
     },
 
@@ -99,11 +99,16 @@ module.exports = (name, config) => {
         isEnabled,
         ...siren,
         priority: 1,
-        onSoundUntil: (endAt) => { persistedCache.soundUntil = endAt },
+        onSoundUntil: (endAt, sound) => {
+          persistedCache.soundUntil = endAt
+          persistedCache.sound = sound
+            ? { melody: sound.melody, volume: sound.volume, durationSec: sound.durationSec }
+            : null
+        },
         onError: (what, error) => console.error(`[${name}] failed to publish ${what}:`, error.message)
       })
 
-      output.resume(persistedCache.soundUntil)
+      output.resume(persistedCache.soundUntil, persistedCache.sound)
 
       // Subscribed before the siren helper, so that a retained state is not missed
       const alive = watchInputAge({

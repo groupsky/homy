@@ -236,24 +236,35 @@ replaces or ends the sound of a bot. Both bots then start their sound again
   test sound: a hall wall button stops it.
 - **What it sends.** All four messages again at once, with the time that is left
   as the duration, so it sounds about 3 s later. It does not wait for a report
-  of the siren. The sound may end about 3 s later than planned, and it does not
-  count as one more sound of the alert.
+  of the siren, or for the MQTT client to say that the first message is out. The
+  sound may end about 3 s later than planned, and it does not count as one more
+  sound of the alert.
 - **One new sound.** A command that comes before the new `{"alarm": true}` adds no
   second one.
+- **Not heard yet.** When another sender's `{"alarm": true}` comes before the siren
+  has reported the bot's own sound, a report that it sounds may be about the other
+  sound. So the bot does not count it as heard, and sends `{"alarm": true}` once
+  more 5 s after the new one. Until then a wall button does not stop an alert that
+  nobody has heard.
 - **No endless loop.** The first 3 times in one sound the bot answers at once.
-  After that it starts the sound again at most once in 10 s, until the time of
-  the sound is over. So two senders that answer each other come to an end, and a
-  safety sound is never given up before its time.
+  After that it starts the sound again at most once in 10 s. Near the end of the
+  sound it does not wait, because the wait would lose the rest of the sound. All of
+  it stops when the time of the sound is over. So two senders that answer each
+  other come to an end, and a safety sound is never given up before its time.
 - **Not in the last 3 s of a sound**, because the settings take that long.
-- **Not for a sound from before a restart** of the service: the bot does not know
-  its settings any more. A tank that is still too hot is confirmed again after
-  2 min and sounds.
+- **Also after a restart** of the service: the safety bot keeps the settings and the
+  end of its sound, so it sounds again for the time that is left. The front-door
+  bot does not do this for a step from before the restart.
 - **A safety sound still goes first.** A door sound that it replaced does not
   start again.
 
 The commands carry no sender. So the bots remember what they sent: each message
-that comes back within 5 s is their own, once. This also covers the messages of
-the other bot. A second message with the same text is from somebody else.
+that comes back is their own, once. This also covers the messages of the other
+bot. A second message with the same text is from somebody else. The settings that
+come back before the `alarm` show how slow the broker is: an `alarm` that takes
+over 1 s longer than the last own message did is from somebody else, because the
+own one may be lost. So a slow broker leads to no extra sound. One that gets slow
+just at the `alarm` can lead to one.
 
 ### A stop during the four messages
 
