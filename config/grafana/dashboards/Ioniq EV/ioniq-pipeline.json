@@ -802,7 +802,7 @@
             "scaleDistribution": {
               "type": "linear"
             },
-            "showPoints": "never",
+            "showPoints": "auto",
             "spanNulls": 1800000,
             "stacking": {
               "group": "A",
