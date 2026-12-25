@@ -7,6 +7,9 @@ module.exports = (name, {
   switches,
   openDelayMs = 30 * 1000,
   maxInputAgeMs = DEFAULT_MAX_INPUT_AGE_MS,
+  // How long a power write gets to show in the readings
+  confirmMs = 30 * 1000,
+  maxOnTries = 10,
   telegramWebhookUrl,
   httpPost
 }) => ({
@@ -67,19 +70,69 @@ module.exports = (name, {
       })
     })
 
-    mqtt.subscribe(readingTopic, (payload) => {
-      if (!contacts.isFresh()) return
+    // A write that times out on the bus is lost: the reader service does not
+    // repeat it (#2094). So wasOn is kept until a reading reports the room on,
+    // and "on" is sent again every confirmMs, maxOnTries times at most, so a
+    // person who switches the room off by hand is not fought for ever. The
+    // tries are kept in memory only: a restart starts the count again.
+    let onTries = 0
+    // By the clock, not by _tz: late readings that arrive together must not use
+    // up the tries.
+    let onSentAt = -Infinity
+    let offSentAt = -Infinity
+    const startedAt = Date.now()
 
+    mqtt.subscribe(readingTopic, (payload) => {
       const now = typeof payload._tz === 'number' ? payload._tz : Date.now()
+
+      // The room took the "on". This needs no contact data: a manual "off"
+      // after it must be left alone also when the contacts are old.
+      if (payload.power === 'on' && onTries > 0) {
+        persistedCache.wasOn = false
+        onTries = 0
+      }
+
+      if (!contacts.isFresh()) {
+        // After a restart the tries are forgotten and the contacts take minutes
+        // to report. A room that reads on confirmMs after the start, or after
+        // this bot's "off", is on. If a window is open, the bot switches it off
+        // and sets wasOn again when the contacts are back.
+        if (payload.power === 'on' && now - Math.max(startedAt, offSentAt) >= confirmMs) persistedCache.wasOn = false
+        return
+      }
+
       const openLongEnough = openSince.some(since => since != null && now - since >= openDelayMs)
       const allClosed = persistedCache.switchStates.every(open => !open)
 
-      if (payload.power === 'on' && openLongEnough) {
-        mqtt.publish(writeTopic, { power: 'off' })
-        persistedCache.wasOn = true
-      } else if (persistedCache.wasOn && payload.power === 'off' && allClosed) {
+      if (openLongEnough) {
+        // The next close starts with all its tries
+        onTries = 0
+        if (payload.power === 'on') {
+          mqtt.publish(writeTopic, { power: 'off' })
+          persistedCache.wasOn = true
+          offSentAt = Date.now()
+        }
+        return
+      }
+
+      if (!persistedCache.wasOn) return
+
+      if (payload.power === 'on') {
+        // No "on" was sent, so the reading may be from before this bot's
+        // "off" took effect. One made confirmMs after it shows that the "off"
+        // was lost.
+        if (allClosed && now - offSentAt >= confirmMs) persistedCache.wasOn = false
+      } else if (payload.power === 'off' && allClosed && Date.now() - onSentAt >= confirmMs) {
+        if (onTries >= maxOnTries) {
+          persistedCache.wasOn = false
+          onTries = 0
+          console.error(`[${name}] still off after ${maxOnTries} tries to switch it on, not trying again`)
+          alert('bac002-toggle-power', `⚠️ ${name}: the thermostat is still off after ${maxOnTries} tries to switch it on when the windows and doors closed. The bot stopped trying. Switch it on by hand if the room needs it.`)
+          return
+        }
+        onTries++
+        onSentAt = Date.now()
         mqtt.publish(writeTopic, { power: 'on' })
-        persistedCache.wasOn = false
       }
     })
   }
