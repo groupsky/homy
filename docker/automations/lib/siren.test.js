@@ -1500,6 +1500,22 @@ describe('siren', () => {
         expect(saved.soundUntil).toBeNull()
       })
 
+      it.each([[true, 0.5], [true, 1], [true, 2.5], [false, 1]])('a sender that answers each sound with alarm: %s after %s s: a wall button still stops the alert', async (alarm, after) => {
+        use({ latencyMs: 3000 })
+        fake.mqtt.subscribe(SET, (payload) => {
+          if (payload.alarm === true && !payload.foreign) setTimeout(() => fake.receive({ alarm, foreign: true }), after * 1000)
+        })
+        await startSafety()
+        await fake.deliver(WALL, { state: false })
+        await tank(90, 40)
+        await pressWall()
+        const count = () => fake.mqtt.publish.mock.calls.filter(([, payload]) => payload.alarm === true).length
+        const before = count()
+        expect(before).toBeGreaterThan(2)
+        await tank(90, 300)
+        expect(count()).toBe(before)
+      })
+
       it('the alert clears right after it: no new sound', async () => {
         await startSafety()
         await tank(90, 30)

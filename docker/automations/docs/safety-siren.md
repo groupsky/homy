@@ -247,6 +247,9 @@ replaces or ends the sound of a bot. Both bots then start their sound again
   does not count it as heard, and sends all four messages once more, without
   gaps, 5 s after its last `{"alarm": true}`. Until then a wall button does not
   stop an alert that nobody has heard.
+- **Heard after two new sounds.** When the bot started a sound again two times, the
+  sound counts as heard, also without a report. So a wall button still stops the
+  alert when another sender answers every sound.
 - **No endless loop.** The first 3 times in one sound the bot answers at once.
   After that it starts the sound again at most once in 10 s. Near the end of the
   sound it does not wait, because the wait would lose the rest of the sound. All of

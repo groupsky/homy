@@ -309,8 +309,10 @@ module.exports = ({
         setEnd(run)
       }
       onSoundUntil?.(run.endAt, run.sound)
-      // Maybe the siren never reports, so it counts as heard now
-      if (again) heard(run)
+      // Maybe the siren never reports, so it counts as heard now. The same after
+      // the second new sound: a sender that answers each sound may leave no time
+      // for a report, and a wall button must still stop the alert.
+      if (again || run.replays >= 2) heard(run)
       // Somebody else's command came while this message was on its way
       if (run.replaced) replay(run)
     }
