@@ -954,6 +954,48 @@ describe('boiler-controller evening plan (#1985)', () => {
       expect(boiler.relay()).toMatchObject({ state: false, reason: 'input_stale' })
     })
 
+    test('one bottom reading has a time in the future and no more come: the element stops after 10 min', () => {
+      const boiler = startAt(at(SATURDAY, '03:00'))
+      boiler.temperatures({ top: 49, bottom: 30 })
+      boiler.deliver(CONFIG.temperatureBottomTopic, { state: 30, _tz: Date.now() + HOUR })
+      expect(boiler.relay().state).toBe(true)
+      expect(topOnly(boiler, HOUR)).toBeLessThanOrEqual(10 * MIN + 30 * 1000)
+      expect(boiler.relay()).toMatchObject({ state: false, reason: 'input_stale' })
+    })
+
+    test("the day run of an earlier date does not open today's window", () => {
+      const persisted = planRunAt(at(MONDAY, '19:20'), { top: 50, bottom: 30 }, 6)
+      expect(persisted.planRun).toEqual({ window: 'plan_day', date: MONDAY })
+      // With the meter in the evening's measurement the bot waits for it for 2 min
+      persisted.eveningRun = {
+        date: MONDAY, startAt: Date.parse(at(MONDAY, '18:00')), start: { top: 50, bottom: 40 }, cold: 14.6,
+        meterStart: 1000, estKwh: 1, lastAt: Date.parse(at(MONDAY, '19:20')), broken: null, unmeasured: null
+      }
+      const boiler = startAt(at('2031-11-25', '08:00'), { persisted, contactor: null })
+      boiler.top(51)
+      boiler.bottom(40)
+      boiler.deliver(CONFIG.contactorStatusTopic, { state: true })
+      boiler.temperatures({ top: 51, bottom: 40 })
+      boiler.run(5 * MIN)
+      expect(boiler.relay().state).toBe(false)
+      expect(boiler.persistedCache.planRun).toBeNull()
+    })
+
+    test('the top is at the plan limit and the bottom is not here yet: the element stops at once', () => {
+      const persisted = planRunAt(at(SATURDAY, '03:00'), { top: 49, bottom: 30 })
+      const boiler = startAt(at(SATURDAY, '03:05'), { persisted, contactor: true })
+      boiler.top(56)
+      expect(boiler.relay().state).toBe(false)
+    })
+
+    test.each([5, 'plan_day', [], {}, { window: 'other', date: MONDAY }, { window: 'plan_night', date: '2031-02-30' }])(
+      'a broken saved run %j is dropped', (planRun) => {
+        const boiler = startAt(at(MONDAY, '12:00'), { persisted: { planRun }, contactor: true })
+        expect(boiler.persistedCache.planRun).toBeNull()
+        boiler.temperatures({ top: 52, bottom: 45 })
+        expect(boiler.relay().state).toBe(false)
+      })
+
     test('the saved state of the version before gets the new key', () => {
       const { version, default: defaultState, migrate } = require('./boiler-controller')('boilerController', CONFIG).persistedCache
       expect(version).toBe(2)

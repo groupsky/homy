@@ -824,7 +824,9 @@ module.exports = (name, {
       // with a fresh other one, the old-input rule above stops the element.
       // Later in a run it does nothing: a reading that gets old is stale at
       // the same moment, and before that the rules below decide as usual.
-      if (planOn && planRun && heaterOn() && !planInputsSeen()) {
+      // Not the day run of an earlier date: its window is over.
+      const runMayGoOn = planRun?.window !== 'plan_day' || planRun.date === localAt(now).date
+      if (planOn && planRun && runMayGoOn && heaterOn() && !planInputsSeen()) {
         const limit = planRun.window === 'plan_day' ? planDayLimit : planNightLimit
         if (temperatureTop === null || temperatureTop < limit) return { decision: true, reason: planRun.window }
       }
@@ -1270,7 +1272,7 @@ module.exports = (name, {
         const temp = typeof payload === 'object' ? payload.state : payload
         if (typeof temp === 'number' && !isNaN(temp)) {
           currentState.temperatureTop = temp
-          temperatures.seen('top', payload?._tz)
+          temperatures.seen('top', readingTime(payload))
           readAt.top = readingTime(payload)
           updateHeaterState()
         }
@@ -1286,7 +1288,7 @@ module.exports = (name, {
         const temp = typeof payload === 'object' ? payload.state : payload
         if (typeof temp === 'number' && !isNaN(temp)) {
           currentState.temperatureBottom = temp
-          temperatures.seen('bottom', payload?._tz)
+          temperatures.seen('bottom', readingTime(payload))
           readAt.bottom = readingTime(payload)
           bottomSeen(temp, readingTime(payload))
           updateHeaterState()

@@ -209,7 +209,8 @@ The comfort band keeps only a run that the comfort rule started. The run in prog
 persistent cache (`planRun`), so after a restart it is still a plan run and stops when nothing is
 missing. While the first readings after a restart are on their way (both temperatures, and in the
 evening the boiler meter for up to 2 min), the running element stays on below the plan limit, so a
-restart does not switch it off and on again. When one of the two temperatures does not come, it stops
+short restart does not switch a plan run off and on again. After a stop of over 10 min the kept readings
+are old, so the element goes off until new ones come. The day run of an earlier date does not go on. When one of the two temperatures does not come, it stops
 10 min after the restart (`input_stale`), also while the other one is fresh. The same rule stops a run
 when one of them stops coming later: 10 min after its last reading, or sooner with the window.
 
@@ -238,7 +239,7 @@ replace this balance.
 replaces the need of this evening. The controller keeps it in the persistent cache with its date,
 publishes it retained on `homy/features/number/boiler_evening_baths/status`, and clears it at
 midnight (the number then shows unknown). 0 means no baths tonight (nobody at home); the margin
-still keeps one bath ready. An empty text, `None`, `null` or `{"value": null}` clears it. A value out of
+still keeps one bath ready. The JSON values `""`, `"None"`, `null` and `{"value": null}` clear it. A value out of
 range, or an object without `value` (`{}`), is refused with a log line and the old value stays.
 
 **Status** (`plan` in `homy/automation/boiler_controller/status`):
