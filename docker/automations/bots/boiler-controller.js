@@ -1181,13 +1181,14 @@ module.exports = (name, {
     const updateHeaterState = () => {
       if (waitingForContactor()) return
       const { decision, reason } = makeDecision()
-      trackLoadWait(reason)
 
       // A contactor that still differs from the decision after a command had
       // time to come back gets the command again (a lost write).
       const resend = Boolean(contactorStatusTopic) && contactorState !== null &&
         decision !== contactorState && !commandPending(decision)
 
+      // Before any status of this decision goes out
+      trackLoadWait(reason)
       if (decision !== currentState.decision || reason !== currentState.lastDecisionReason || resend) {
         if (resend && verbose && decision === currentState.decision && reason === currentState.lastDecisionReason) {
           console.log(`[${name}] contactor is ${contactorState}, sending ${decision} again`)
