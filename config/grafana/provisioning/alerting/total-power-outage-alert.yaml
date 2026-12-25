@@ -22,10 +22,13 @@ groups:
               # as soon as one of its queries is empty, so a second query for
               # the UPS would page whenever the UPS is not on battery. Other
               # machines write their UPS here too, so the host filter must stay.
+              # The last WHERE is needed too: without it InfluxDB opens every
+              # shard since the first one, every minute.
               query: >-
                 SELECT last("v") FROM
                 (SELECT last("v") AS "v" FROM "current_power" WHERE time >= now() - 90s),
                 (SELECT count("on_battery") AS "v" FROM "fleet_ups" WHERE "host" = 'routy' AND "on_battery" = true AND time >= now() - 60s)
+                WHERE time >= now() - 90s
               rawQuery: true
               resultFormat: time_series
               intervalMs: 1000
