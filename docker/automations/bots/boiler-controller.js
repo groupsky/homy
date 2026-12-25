@@ -83,7 +83,8 @@ module.exports = (name, {
   nightTariff,
   // The tank top reaches the taps unmixed while there is no thermostatic
   // mixing valve (#1473). The automatic rules (top-up, night boost, draw)
-  // never heat the top above this, whatever their own targets say.
+  // never heat the top above this, whatever their own targets say. Only the
+  // cold-bottom emergency rule can go higher, up to automaticTopStop.
   hotWaterLimit = 55,
   // The `boost` and `manual_on` modes heat the whole tank (#1976, #2074):
   // they heat while the bottom is under their bottom target (boost:
@@ -170,7 +171,7 @@ module.exports = (name, {
   verbose
 }) => ({
   persistedCache: {
-    version: 1,
+    version: 2,
     default: {
       controlMode: 'automatic',
       manualOverrideExpires: null,
@@ -181,14 +182,19 @@ module.exports = (name, {
       eveningBaths: {},
       eveningOverride: null,
       // The evening being measured, kept so a restart does not lose it
-      eveningRun: null
+      eveningRun: null,
+      // The evening plan's heating run in progress, kept so a restart does not
+      // turn it into a comfort run (#2072): { window: 'plan_day' or
+      // 'plan_night', date: the local date it started } or null
+      planRun: null
     },
     migrate: ({ version, defaultState, state }) => {
       return {
         ...state,
         eveningBaths: state.eveningBaths ?? defaultState.eveningBaths,
         eveningOverride: state.eveningOverride ?? defaultState.eveningOverride,
-        eveningRun: state.eveningRun ?? defaultState.eveningRun
+        eveningRun: state.eveningRun ?? defaultState.eveningRun,
+        planRun: state.planRun ?? defaultState.planRun
       }
     }
   },
@@ -200,6 +206,7 @@ module.exports = (name, {
       temperatures.stop()
       for (const timer of timers) clearInterval(timer)
       persistedCache.externalOnSince = null
+      setPlanRun(null)
       if (contactorState || heaterOn()) {
         // The next start must know this OFF, and an ON still on its way, as
         // the controller's own
@@ -290,6 +297,9 @@ module.exports = (name, {
     // once), or until commandConfirmMs has passed without it.
     const waitingForContactor = () => Boolean(contactorStatusTopic) && contactorState === null &&
       Date.now() - startedAt < commandConfirmMs
+    // False from a start until the first contactor status or the first command:
+    // heaterOn() then says off, but the element may be running.
+    const heaterKnown = () => !contactorStatusTopic || contactorState !== null || commanded !== null
 
     const capped = (target) => Number.isFinite(target) ? Math.min(target, hotWaterLimit) : null
     // The evening plan (#1985). Its limits are capped like every other
@@ -431,6 +441,21 @@ module.exports = (name, {
     // the hold, so a plan that moves a little later does not stop and start
     // the element.
     let dayOpenDate = null
+    // The run the evening plan started, while the element runs, or null; see
+    // persistedCache. A day run restored after a restart also keeps its day
+    // window open, so the restart does not stop it and start it again later.
+    let planRun = null
+    const setPlanRun = (run) => {
+      planRun = run
+      persistedCache.planRun = run
+    }
+    const restorePlanRun = () => {
+      const r = persistedCache.planRun
+      const valid = r !== null && typeof r === 'object' &&
+        ['plan_day', 'plan_night'].includes(r.window) && boilerPlan.dayNumber(r.date) !== null
+      setPlanRun(valid ? { window: r.window, date: r.date } : null)
+      if (planRun?.window === 'plan_day') dayOpenDate = planRun.date
+    }
     const planDayOpen = (ms, periods) => {
       if (periods.hold || periods.nightBoost) return false
       const clock = localAt(ms)
@@ -673,14 +698,16 @@ module.exports = (name, {
       // rest of the day: a plan that moves a little later on the next reading
       // must not stop the element it just started.
       if (result.decision && result.reason === 'plan_day') dayOpenDate = localAt(Date.now()).date
+      // Only a run the plan starts is a plan run; a comfort run stays one
+      if (result.decision && ['plan_day', 'plan_night'].includes(result.reason) && !heaterOn()) {
+        setPlanRun({ window: result.reason, date: localAt(Date.now()).date })
+      }
       return result
     }
 
-    // True while the running element was started by the evening plan
-    let planRun = false
     const decideAutomatic = () => {
       const now = Date.now()
-      if (!heaterOn()) planRun = false
+      if (planRun && !heaterOn() && heaterKnown()) setPlanRun(null)
 
       const heatWindow = heatWindowAt(now)
       if ((heatWindow?.reason ?? null) !== lastWindowReason) {
@@ -715,14 +742,14 @@ module.exports = (name, {
 
       // Emergency heating - temperature too low
       if (temperatureTop !== null && temperatureTop < emergencyMin) {
-        planRun = false
+        setPlanRun(null)
         return { decision: true, reason: 'emergency_heating_top_cold' }
       }
 
       // A plan run near the limit must still stop at its own target.
       const bottomRun = currentState.lastDecisionReason === 'emergency_heating_bottom_cold' && heaterOn()
       if (temperatureBottom !== null && temperatureBottom < emergencyMin + (bottomRun ? hysteresis : 0)) {
-        planRun = false
+        setPlanRun(null)
         return { decision: true, reason: 'emergency_heating_bottom_cold' }
       }
 
@@ -752,7 +779,7 @@ module.exports = (name, {
 
       // Comfort heating
       if (temperatureTop !== null && temperatureTop < comfortMin) {
-        planRun = false
+        setPlanRun(null)
         return { decision: true, reason: 'comfort_heating_insufficient' }
       }
 
@@ -768,7 +795,7 @@ module.exports = (name, {
 
         // Solar heating is insufficient
         if (solarAdvantage <= solarDisadvantageMax) {
-          planRun = false
+          setPlanRun(null)
           return { decision: true, reason: 'solar_insufficient_boost_needed' }
         }
       }
@@ -788,24 +815,29 @@ module.exports = (name, {
       // A plan run ends with its window (the night window at the tariff
       // change): the rules above are the ones that may still want heat.
       if (planOn && planRun && heaterOn() && !heatWindow) {
-        planRun = false
+        setPlanRun(null)
         return { decision: false, reason: 'plan_window_closed' }
       }
       // The evening plan heats only while hot water is missing: a stopped
       // element starts when startBaths or more are missing, a running one
-      // runs until nothing is. With no plan (no fresh readings) the window
-      // heats to its limit as before. When nothing is missing, the comfort
-      // band below decides under comfortMin + hysteresis, so a run started
-      // by the comfort rule still goes on to 50 °C.
-      // Without the readings the plan needs there is no plan run at all.
+      // runs until nothing is. When nothing is missing, the comfort band
+      // below decides under comfortMin + hysteresis, so a run started by the
+      // comfort rule still goes on to 50 °C.
+      // With no plan (a reading it needs is missing) the plan starts nothing.
+      // Only a plan run from before a restart waits for the first readings,
+      // so the restart does not stop it and start it again a moment later;
+      // when they do not come, the old-input rule above stops it.
       // A plan run ends when its target is met; the comfort hysteresis keeps
       // only a run that the comfort rule started.
       let planMet = false
       if (planOn && heatWindow && temperatureTop !== null && temperatureTop < heatWindow.target) {
         const plan = planAt(now)
+        if (plan === null && planRun && heaterOn() && !temperatures.isFresh()) {
+          return { decision: true, reason: heatWindow.reason }
+        }
         planMet = plan === null || !(plan.shortfallLitres > 0) || (!heaterOn() && plan.shortfallLitres < startLitres)
         if (planMet && (temperatureTop >= comfortMin + hysteresis || (heaterOn() && planRun))) {
-          planRun = false
+          setPlanRun(null)
           return { decision: false, reason: `${heatWindow.reason}_met` }
         }
       }
@@ -814,8 +846,6 @@ module.exports = (name, {
           return { decision: false, reason: `${heatWindow.reason}_reached` }
         }
         if (heaterOn() || windowArmed || temperatureTop < heatWindow.target - hysteresis) {
-          // Only a run the plan starts is a plan run; a comfort run stays one
-          if (planOn && !heaterOn()) planRun = true
           return { decision: true, reason: heatWindow.reason }
         }
         return { decision: false, reason: `${heatWindow.reason}_reached` }
@@ -982,6 +1012,8 @@ module.exports = (name, {
     const finishEvening = (rec, now, clock) => {
       const skip = (why) => { if (verbose) console.log(`[${name}] evening ${rec.date} not stored: ${why}`) }
       if (rec.broken) return skip(rec.broken)
+      // After a long stop the bot may be back at a later midnight
+      if (boilerPlan.dayNumber(clock.date) !== boilerPlan.dayNumber(rec.date) + 1) return skip('not the midnight after it')
       // A gap is in rec.unmeasured; it matters only without the meter
       if (clock.minutes > 10) return skip('no reading at midnight')
       if (!freshTemps()) return skip('no fresh temperature at the end')
@@ -1217,6 +1249,7 @@ module.exports = (name, {
 
     // Initialize from cache
     loadState()
+    if (planOn) restorePlanRun()
 
     // Subscribe to temperature sensors
     mqtt.subscribe(temperatureTopTopic, (payload) => {
@@ -1374,10 +1407,17 @@ module.exports = (name, {
 
     // "Бани довечера" (#1985): a number of baths for this evening, from 0 to
     // overrideMaxBaths, as a number, a text or { value }. An empty value
-    // clears it. It only changes the need, never the limits.
+    // (an empty text, None, null or { value: null }) clears it; an object
+    // without `value` is refused. It only changes the need, never the limits.
     if (planOn && overrideSetTopic) {
       mqtt.subscribe(overrideSetTopic, (payload) => {
-        const raw = payload !== null && typeof payload === 'object' ? payload.value : payload
+        const isObject = payload !== null && typeof payload === 'object'
+        if (isObject && payload.value === undefined) {
+          console.log(`[${name}] evening baths refused: an object without "value"`)
+          publishOverride()
+          return
+        }
+        const raw = isObject ? payload.value : payload
         const now = Date.now()
         if (raw === null || raw === undefined || (typeof raw === 'string' && ['', 'None'].includes(raw.trim()))) {
           persistedCache.eveningOverride = null

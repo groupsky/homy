@@ -41,7 +41,8 @@ module.exports = {
       },
       // 55 °C is the limit at the top while there is no mixing valve (#1473):
       // no automatic rule heats the top above `hotWaterLimit`, whatever its
-      // own target says. A draw in the hold also starts the element (#1976).
+      // own target says, except the cold-bottom emergency rule, which can go
+      // up to `automaticTopStop`. A draw in the hold also starts the element (#1976).
       hotWaterLimit: 55,
       // The evening plan (#1985) heats only the hot water the coming evening
       // is missing. It replaces the fixed day top-up and night boost of #1911.
@@ -72,8 +73,12 @@ module.exports = {
         // boiler meter. Without fresh readings the model's element power
         // is used.
         boilerMeterTopic: '/modbus/secondary/boiler/reading',
-        // The need = the mean of the last `sameWeekdays` same weekdays (no age limit). With fewer, the season table below. An evening
-        // value over maxBaths is taken as a broken measurement.
+        // The need = the mean of the last `sameWeekdays` stored evenings of the
+        // same weekday, however old they are; with fewer, the season table
+        // below. historyDays limits only what is kept: evenings older than
+        // historyDays + 14 days are dropped, but the newest sameWeekdays + 2
+        // of each weekday always stay. An evening value over maxBaths is
+        // taken as a broken measurement.
         sameWeekdays: 4,
         historyDays: 56,
         maxBaths: 15,

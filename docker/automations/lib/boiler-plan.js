@@ -45,12 +45,15 @@ const localClock = (timeZone) => {
   }
 }
 
-// Days since 1970-01-01 of a YYYY-MM-DD date, or null for a bad date.
+// Days since 1970-01-01 of a YYYY-MM-DD date, or null for a bad date or one
+// that is not in the calendar, like 2026-02-30.
 const dayNumber = (date) => {
   if (typeof date !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(date)) return null
   const [y, m, d] = date.split('-').map(Number)
+  // Date.UTC moves an impossible day into the next month, so the date must
+  // read back the same
   const ms = Date.UTC(y, m - 1, d)
-  return Number.isFinite(ms) ? Math.round(ms / DAY_MS) : null
+  return new Date(ms).toISOString().startsWith(date) ? Math.round(ms / DAY_MS) : null
 }
 
 // Energy (kWh) the tank holds above the cold water, on the gradual profile.

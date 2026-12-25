@@ -18,11 +18,12 @@ const MONDAY = '2031-11-24'
 const SATURDAY = '2031-11-29'
 const at = (date, hhmm) => `${date}T${hhmm}:00+02:00`
 
-const startAt = (localIso, { config = CONFIG, persisted = {} } = {}) => {
+// contactor: the retained contactor status at the start, or null for none
+const startAt = (localIso, { config = CONFIG, persisted = {}, contactor = false } = {}) => {
   jest.useFakeTimers({ now: new Date(localIso) })
   const subscriptions = new Map()
   const published = []
-  let relayState = false
+  let relayState = contactor === true
   let switches = 0
   let temps = null
   const mqtt = {
@@ -49,7 +50,7 @@ const startAt = (localIso, { config = CONFIG, persisted = {} } = {}) => {
     if (typeof callback !== 'function') throw new Error(`no subscription for ${topic}`)
     callback(payload)
   }
-  deliver(config.contactorStatusTopic, { state: false })
+  if (contactor !== null) deliver(config.contactorStatusTopic, { state: contactor })
   const boiler = {
     persistedCache,
     temperatures: ({ top, bottom }) => {
@@ -57,6 +58,7 @@ const startAt = (localIso, { config = CONFIG, persisted = {} } = {}) => {
       deliver(config.temperatureBottomTopic, { state: bottom })
       deliver(config.temperatureTopTopic, { state: top })
     },
+    bottom: (value) => deliver(config.temperatureBottomTopic, { state: value }),
     top: (value) => deliver(config.temperatureTopTopic, { state: value }),
     meter: (tot) => deliver(PLAN.boilerMeterTopic, { tot, _tz: Date.now() }),
     override: (value) => deliver(PLAN.overrideSetTopic, value),
@@ -70,6 +72,7 @@ const startAt = (localIso, { config = CONFIG, persisted = {} } = {}) => {
       }
     },
     switches: () => switches,
+    offCommands: () => published.filter(m => m.topic === config.boilerRelayTopic && !m.payload.state).length,
     relay: () => published.filter(m => m.topic === config.boilerRelayTopic).at(-1)?.payload,
     status: () => published.filter(m => m.topic === config.automationStatusTopic).at(-1).payload,
     overrideStatus: () => published.filter(m => m.topic === PLAN.overrideStatusTopic).at(-1),
@@ -716,6 +719,152 @@ describe('boiler-controller evening plan (#1985)', () => {
       enabled = true
       jest.advanceTimersByTime(2 * MIN)
       expect(published.filter(m => m.topic === PLAN.overrideStatusTopic).at(-1).payload).toEqual({ value: null, date: null })
+    })
+  })
+
+  describe('a restart during a plan run (#2072)', () => {
+    // A running plan run, and its saved state as the state file has it
+    const planRunAt = (localIso, temperatures, override) => {
+      const boiler = startAt(localIso)
+      if (override !== undefined) boiler.override(override)
+      boiler.temperatures(temperatures)
+      expect(boiler.relay()).toMatchObject({ state: true, reason: expect.stringMatching(/^plan_/) })
+      jest.advanceTimersByTime(MIN)
+      const saved = JSON.parse(JSON.stringify(boiler.persistedCache))
+      jest.clearAllTimers()
+      return saved
+    }
+
+    test('the element stops when nothing is missing, inside the comfort band', () => {
+      const persisted = planRunAt(at(SATURDAY, '03:00'), { top: 49, bottom: 30 })
+      expect(persisted.planRun).toEqual({ window: 'plan_night', date: SATURDAY })
+      const boiler = startAt(at(SATURDAY, '03:05'), { persisted, contactor: true })
+      boiler.temperatures({ top: 49, bottom: 31 })
+      expect(boiler.relay()).toMatchObject({ state: true, reason: 'plan_night' })
+      boiler.temperatures({ top: 49, bottom: 49 })
+      expect(boiler.relay()).toMatchObject({ state: false })
+      expect(boiler.persistedCache.planRun).toBeNull()
+      expect(boiler.switches()).toBe(1)
+    })
+
+    test('a comfort run stays a comfort run', () => {
+      const first = startAt(at(SATURDAY, '03:00'))
+      first.override(0)
+      first.temperatures({ top: 46.9, bottom: 47 })
+      expect(first.relay()).toMatchObject({ state: true, reason: 'comfort_heating_insufficient' })
+      const persisted = JSON.parse(JSON.stringify(first.persistedCache))
+      expect(persisted.planRun ?? null).toBeNull()
+      jest.clearAllTimers()
+      const boiler = startAt(at(SATURDAY, '03:05'), { persisted, contactor: true })
+      boiler.temperatures({ top: 47.5, bottom: 47.5 })
+      expect(boiler.relay().state).toBe(true)
+    })
+
+    test.each([
+      ['night', '03:00', '03:05'],
+      ['day', '19:20', '19:25']
+    ])('%s: the restart never switches the element, in any order of the first messages', (_, before, after) => {
+      const persisted = planRunAt(at(MONDAY, before), { top: 50, bottom: 30 }, 6)
+      const contactor = (b) => b.deliver(CONFIG.contactorStatusTopic, { state: true })
+      const top = (b) => b.top(50)
+      const bottom = (b) => b.bottom(30)
+      for (const order of [
+        [contactor, top, bottom], [contactor, bottom, top], [top, contactor, bottom],
+        [top, bottom, contactor], [bottom, contactor, top], [bottom, top, contactor]
+      ]) {
+        const boiler = startAt(at(MONDAY, after), { persisted: structuredClone(persisted), contactor: null })
+        for (const send of order) {
+          send(boiler)
+          jest.advanceTimersByTime(MIN / 6)
+        }
+        expect(boiler.offCommands()).toBe(0)
+        expect(boiler.persistedCache.planRun).not.toBeNull()
+        jest.clearAllTimers()
+      }
+    })
+
+    test('day: the window stays open though the plan would now start later', () => {
+      const persisted = planRunAt(at(MONDAY, '19:20'), { top: 50, bottom: 30 }, 6)
+      persisted.eveningOverride = { date: MONDAY, baths: 2 }
+      const boiler = startAt(at(MONDAY, '15:00'), { persisted, contactor: true })
+      boiler.temperatures({ top: 50, bottom: 33 })
+      expect(boiler.relay()).toMatchObject({ state: true, reason: 'plan_day' })
+    })
+
+    test('the contactor status is late: the saved run is not cleared before it comes', () => {
+      const persisted = planRunAt(at(SATURDAY, '03:00'), { top: 49, bottom: 30 })
+      const boiler = startAt(at(SATURDAY, '03:05'), { persisted, contactor: null })
+      boiler.temperatures({ top: 49, bottom: 31 })
+      jest.advanceTimersByTime(30 * 1000)
+      expect(boiler.persistedCache.planRun).toEqual({ window: 'plan_night', date: SATURDAY })
+      boiler.deliver(CONFIG.contactorStatusTopic, { state: true })
+      boiler.temperatures({ top: 49, bottom: 49 })
+      expect(boiler.relay()).toMatchObject({ state: false })
+    })
+
+    test('the element is off after the restart: the saved run is over', () => {
+      const persisted = planRunAt(at(SATURDAY, '03:00'), { top: 49, bottom: 30 })
+      const boiler = startAt(at(SATURDAY, '12:00'), { persisted, contactor: false })
+      boiler.temperatures({ top: 52, bottom: 50 })
+      expect(boiler.persistedCache.planRun).toBeNull()
+      expect(boiler.switches()).toBe(0)
+    })
+
+    test('no readings after the restart: the element stops after 10 min', () => {
+      const persisted = planRunAt(at(SATURDAY, '03:00'), { top: 49, bottom: 30 })
+      const boiler = startAt(at(SATURDAY, '03:05'), { persisted, contactor: true })
+      boiler.top(49)
+      expect(boiler.relay()).toMatchObject({ state: true, reason: 'plan_night' })
+      jest.advanceTimersByTime(11 * MIN)
+      expect(boiler.relay()).toMatchObject({ state: false, reason: 'input_stale' })
+    })
+
+    test('the saved state of the version before gets the new key', () => {
+      const { version, default: defaultState, migrate } = require('./boiler-controller')('boilerController', CONFIG).persistedCache
+      expect(version).toBe(2)
+      const old = { controlMode: 'automatic', eveningBaths: { [MONDAY]: 2 }, eveningOverride: null, eveningRun: null }
+      expect(migrate({ version, defaultState, state: old })).toEqual({ ...old, planRun: null })
+    })
+  })
+
+  test('a restore after two midnights stores nothing (#2072)', () => {
+    const first = startAt(at(MONDAY, '17:55'))
+    first.temperatures({ top: 55, bottom: 50 })
+    first.meter(1000)
+    first.run(2 * HOUR)
+    const saved = JSON.parse(JSON.stringify(first.persistedCache))
+    jest.clearAllTimers()
+    const restore = (date) => {
+      const boiler = startAt(at(date, '00:00'), { persisted: structuredClone(saved) })
+      boiler.temperatures({ top: 40, bottom: 20 })
+      boiler.meter(1003)
+      boiler.run(3 * MIN, () => { boiler.meter(1003); return null })
+      expect(boiler.persistedCache.eveningRun).toBeNull()
+      jest.clearAllTimers()
+      return boiler.persistedCache.eveningBaths?.[MONDAY]
+    }
+    expect(restore('2031-11-25')).toBeGreaterThan(0)
+    expect(restore('2031-11-26')).toBeUndefined()
+  })
+
+  describe('messages on the override topic (#2072)', () => {
+    test.each([[{}], [{ baths: 3 }], [[]]])('%j is refused with a log line and the override stays', (payload) => {
+      const boiler = startAt(at(MONDAY, '12:00'))
+      boiler.override(4)
+      const log = jest.spyOn(console, 'log').mockImplementation(() => {})
+      boiler.override(payload)
+      expect(log).toHaveBeenCalledWith(expect.stringContaining('evening baths refused'))
+      log.mockRestore()
+      expect(boiler.persistedCache.eveningOverride).toEqual({ date: MONDAY, baths: 4 })
+      expect(boiler.overrideStatus().payload).toEqual({ value: 4, date: MONDAY })
+    })
+
+    test.each([[''], ['None'], [null], [{ value: null }], [{ value: '' }]])('%j clears the override', (payload) => {
+      const boiler = startAt(at(MONDAY, '12:00'))
+      boiler.override(4)
+      boiler.override(payload)
+      expect(boiler.persistedCache.eveningOverride).toBeNull()
+      expect(boiler.overrideStatus().payload).toEqual({ value: null, date: null })
     })
   })
 })
