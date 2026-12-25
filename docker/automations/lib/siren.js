@@ -18,7 +18,9 @@
  *
  * While a sound should play:
  * - the siren reports that it stopped early: it sounds again for the rest of
- *   the time, unless somebody else sent `alarm: false`;
+ *   the time;
+ * - somebody else sends an `alarm` command, `true` or `false`: it sounds again
+ *   for the rest of the time (#2006). Only silence() ends a sound early;
  * - the siren does not report that it sounds: `alarm: true` is sent once more;
  * - the siren goes on after the end: `alarm: false` is sent.
  * When the siren still sounds after an `alarm: false`, that is sent once more.
@@ -45,8 +47,26 @@ const UNSENT_MAX_MS = 60 * 1000
 // limit, two senders that both do this would never stop.
 const MAX_SETTING_REPEATS = 3
 
+// How often a sound starts again at once after a command of somebody else. After
+// that it starts again at most once in REPLAY_GAP_MS, until its time is over. So
+// two senders that answer each other send only a few messages, and a safety
+// sound is still never given up.
+const MAX_QUICK_REPLAYS = 3
+const REPLAY_GAP_MS = 10 * 1000
+// How long after it was sent an own message may come back. Later it counts as
+// one of somebody else.
+const ECHO_MAX_MS = 5 * 1000
+// The same for a message that the broker connection still holds
+const UNSENT_ECHO_MAX_MS = 10 * 60 * 1000
+
 // command topic -> bot name -> its siren
 const sirensByTopic = new Map()
+
+// command topic -> the messages that the bots here sent and that may still come
+// back: { id, text, expiresAt }. Commands carry no sender (#1713), so this is how
+// a bot knows which ones are from somebody else.
+const sentByTopic = new Map()
+let lastSentId = 0
 
 /**
  * @param {object} options
@@ -74,6 +94,10 @@ module.exports = ({
 }) => {
   if (!sirensByTopic.has(commandTopic)) sirensByTopic.set(commandTopic, new Map())
   const sirens = sirensByTopic.get(commandTopic)
+  if (!sentByTopic.has(commandTopic)) sentByTopic.set(commandTopic, [])
+  const sentMessages = sentByTopic.get(commandTopic)
+  // The last of sentMessages that this siren saw come back
+  let seenId = lastSentId
 
   // The last `alarm` the siren reported
   let reportedAlarm
@@ -91,12 +115,19 @@ module.exports = ({
   //   everConfirmed     the same, since play()
   //   reportedSounded   onSounded was called
   //   reportedHeard     onHeard was called
-  //   stoppedByOther    do not start it again: somebody else sent `alarm: false`,
-  //                     or it is from before a restart
-  //   turnedOff         somebody else sent `alarm: false`
+  //   extended          the end was moved once, because the siren started late
+  //   fromBefore        it is from before a restart, so its settings are not known
+  //   replaced          somebody else sent an `alarm` after the own one
+  //   replays           how often it started again because of that
+  //   lastReplayAt      when it did so last
+  //   replayWaits       it will do so when REPLAY_GAP_MS is over
+  //   stoppedByOther    do not start it again: somebody else sent `alarm: false`
+  //                     in its last seconds, or it is from before a restart
+  //   turnedOff         somebody else sent `alarm: false`, and it does not start again
   let current = null
   let stepTimer = null
   let confirmTimer = null
+  let replayTimer = null
   let endTimer = null
   let blockedTimer = null
   let stopTimer = null
@@ -104,17 +135,34 @@ module.exports = ({
   // Never awaited by the steps: while the broker is away, a publish settles
   // only after the reconnect, and the next message must not wait for that.
   const send = async (payload, what) => {
+    const now = Date.now()
+    const message = { id: ++lastSentId, text: JSON.stringify(payload), expiresAt: now + UNSENT_ECHO_MAX_MS }
+    // Not replaced by a new array: the other bots hold this one
+    sentMessages.splice(0, sentMessages.length, ...sentMessages.filter(({ expiresAt }) => now <= expiresAt), message)
     try {
       await mqtt.publish(commandTopic, payload)
+      message.expiresAt = Date.now() + ECHO_MAX_MS
       return true
     } catch (error) {
+      message.expiresAt = -Infinity
       onError(what, error)
       return false
     }
   }
 
+  // Whether a command is from one of the bots here. They come back in the order in
+  // which they were sent, so the ones before it are not expected any more. Each
+  // message counts once: a second one with the same text is from somebody else.
+  const isOwnMessage = (payload) => {
+    const now = Date.now()
+    const text = JSON.stringify(payload)
+    const message = sentMessages.find(({ id, text: sentText, expiresAt }) => id > seenId && sentText === text && now <= expiresAt)
+    if (message) seenId = message.id
+    return message != null
+  }
+
   const finish = () => {
-    for (const timer of [stepTimer, confirmTimer, endTimer, blockedTimer]) clearTimeout(timer)
+    for (const timer of [stepTimer, confirmTimer, replayTimer, endTimer, blockedTimer]) clearTimeout(timer)
     current = null
   }
 
@@ -171,7 +219,7 @@ module.exports = ({
   const confirmLater = (run) => {
     clearTimeout(confirmTimer)
     confirmTimer = setTimeout(() => {
-      if ((run.confirmed && !run.failed) || run.stoppedByOther || (run.endAt != null && Date.now() >= run.endAt)) return
+      if ((run.confirmed && !run.failed && !run.replaced) || run.stoppedByOther || (run.endAt != null && Date.now() >= run.endAt)) return
       if (!dropWhenDisabled()) publishAlarm(run, true)
     }, CONFIRM_MS)
   }
@@ -194,12 +242,15 @@ module.exports = ({
     // Set before the message is sent: a publish may never settle
     run.commandAt = Date.now()
     // Other senders may have changed the settings since the alarm that was not
-    // sent. Not awaited and without gaps, so the alarm is not late.
-    if (again && run.failed) {
+    // sent, or that still waits. Not awaited and without gaps, so the alarm is
+    // not late.
+    if (again && (run.failed || run.replaced)) {
       // A report about these settings must not look like an early stop
       run.alarmAt = run.commandAt
-      // A sound that the siren never reported gets its whole time again
-      const duration = run.everConfirmed ? remainingSec(run) : run.sound.durationSec
+      // All settings go out here, also after a command of somebody else
+      run.replaced = false
+      // A sound that the siren never reported gets its whole time again, once
+      const duration = run.everConfirmed || run.extended ? remainingSec(run) : run.sound.durationSec
       for (const [key, value] of settingsOf(run.sound, duration)) send({ [key]: value }, `alarm setting ${key} again`)
     }
     if (!again) confirmLater(run)
@@ -216,11 +267,18 @@ module.exports = ({
     // on their way. A report about them must not start them a second time.
     if (run.settings == null) run.alarmAt = Date.now()
     // After the second message the siren maybe starts only now, so it gets the
-    // whole time
-    if (run.endAt == null || (again && !run.everConfirmed)) setEnd(run)
+    // whole time. Only once, or a siren that never reports and a sender that
+    // answers every sound would move the end again and again.
+    if (run.endAt == null) setEnd(run)
+    else if (again && !run.everConfirmed && !run.extended) {
+      run.extended = true
+      setEnd(run)
+    }
     if (sent) onSoundUntil?.(run.endAt)
     // Maybe the siren never reports, so it counts as heard now
     if (sent && again) heard(run)
+    // Somebody else's command came while this message was on its way
+    if (sent && run.replaced) replay(run)
   }
 
   const sendAlarm = () => {
@@ -240,6 +298,32 @@ module.exports = ({
     publishAlarm(run, false)
   }
 
+  const isAlmostOver = (run) => run.endAt != null && Date.now() >= run.endAt - END_TOLERANCE_MS
+
+  // Somebody else's `alarm` replaced or stopped the sound, so it sounds again
+  // for the rest of its time. It does not wait for a report of the siren.
+  const replay = (run) => {
+    run.replaced = true
+    // Not sent yet: publishAlarm comes back here when it is. When it fails, the
+    // second try sends all settings again.
+    if (!run.reportedSounded || run.replayWaits) return
+    // It already starts again, for example after an early stop
+    if (run.settings) return
+    const go = () => {
+      run.replayWaits = false
+      if (isAlmostOver(run) || dropWhenDisabled()) return
+      run.replays += 1
+      run.lastReplayAt = Date.now()
+      sendSettings()
+    }
+    // It would send only the alarm, with the settings of somebody else
+    clearTimeout(confirmTimer)
+    const waitMs = run.replays < MAX_QUICK_REPLAYS ? 0 : run.lastReplayAt + REPLAY_GAP_MS - Date.now()
+    if (waitMs <= 0) return go()
+    run.replayWaits = true
+    replayTimer = setTimeout(go, waitMs)
+  }
+
   // Every subscriber sees the commands in the order in which they reached the
   // broker. So another value counts only after the own message came back
   // (`landed`): one that comes sooner was there before it, for example the
@@ -249,7 +333,7 @@ module.exports = ({
   // key does not put it back.
   // Nothing here touches the timer of the next step, so the alarm is never late.
   const checkSettings = (payload) => {
-    // Somebody turned the sound off, so their settings stay on the siren
+    // It does not start again, so the settings of others stay on the siren
     if (current?.stoppedByOther) return
     for (const [key, setting] of current?.settings ?? []) {
       const value = payload?.[key]
@@ -272,6 +356,7 @@ module.exports = ({
   const sendSettings = () => {
     const run = current
     run.alarmAt = null
+    run.replaced = false
     run.settings = new Map()
     const settings = settingsOf(run.sound, run.endAt == null ? run.sound.durationSec : remainingSec(run))
 
@@ -299,6 +384,12 @@ module.exports = ({
     endAt: null,
     confirmed: false,
     everConfirmed: false,
+    extended: false,
+    fromBefore: false,
+    replaced: false,
+    replays: 0,
+    lastReplayAt: null,
+    replayWaits: false,
     reportedSounded: false,
     reportedHeard: false,
     stoppedByOther: false,
@@ -337,21 +428,26 @@ module.exports = ({
     // Maybe still the state from before the command. If not, confirmTimer
     // sends the alarm again.
     if (!current.confirmed && now - current.alarmAt < CONFIRM_MS) return
-    if (now >= current.endAt - END_TOLERANCE_MS || current.stoppedByOther) return
+    if (isAlmostOver(current) || current.stoppedByOther || current.replayWaits) return
     clearTimeout(confirmTimer)
     sendSettings()
   }
 
-  // This helper sends `alarm: false` only when its sound is over, so one that
-  // comes during a sound is from somebody else, for example a person who turns
-  // the siren off in Home Assistant. That sound is not started again.
-  // One that comes before the first `alarm: true` is ignored: it is meant for
-  // another sound, and must not drop this one.
-  const onCommand = (payload) => {
+  // An `alarm` of somebody else during a sound, `true` or `false`, does not end
+  // it: the sound starts again (#2006). People stop an alert with the bot's own
+  // stop, which calls silence().
+  // One that comes before an own `alarm: true` needs no answer, because the own
+  // one follows in a moment.
+  const onCommand = (payload, isOwn = isOwnMessage(payload)) => {
     checkSettings(payload)
     if (payload?.alarm === true) clearTimeout(stopTimer)
-    if (!current?.alarmSent || typeof payload?.alarm !== 'boolean') return
-    current.stoppedByOther = !payload.alarm
+    if (isOwn || !current?.alarmSent || typeof payload?.alarm !== 'boolean') return
+    if (!current.fromBefore) {
+      if (current.settings) return
+      if (!isAlmostOver(current)) return replay(current)
+    }
+    // Too late to sound again, or not known how
+    current.stoppedByOther = current.fromBefore || !payload.alarm
     current.turnedOff = !payload.alarm
     // A restart must not bring back a sound that somebody turned off
     onSoundUntil?.(payload.alarm ? current.endAt : null)
@@ -366,7 +462,8 @@ module.exports = ({
     // True from play() until the wanted end of the sound
     isSounding: () => current != null && (current.endAt == null || Date.now() < current.endAt),
 
-    // The same, but false after somebody else turned the siren off
+    // The same, but false after somebody else turned the siren off and the sound
+    // does not start again
     isPlaying: () => self.isSounding() && !current.turnedOff,
 
     /**
@@ -406,6 +503,7 @@ module.exports = ({
         alarmAt: Date.now(),
         commandAt: 0,
         reportedSounded: true,
+        fromBefore: true,
         stoppedByOther: true
       }
       setEnd(current, endAt)
@@ -443,8 +541,8 @@ module.exports = ({
         await Promise.all([
           mqtt.subscribe(commandTopic, onCommand),
           // The siren's own switch in Home Assistant sends a plain true or
-          // false here
-          mqtt.subscribe(`${commandTopic}/alarm`, (alarm) => onCommand({ alarm })),
+          // false here. The bots never send to this topic.
+          mqtt.subscribe(`${commandTopic}/alarm`, (alarm) => onCommand({ alarm }, false)),
           stateTopic && mqtt.subscribe(stateTopic, onState)
         ])
       } catch (error) {

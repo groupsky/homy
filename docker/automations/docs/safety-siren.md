@@ -33,8 +33,7 @@ The owner approved this table on 2026-10-16.
 
 **Two alerts at the same time.** One alert never replaces another. An alert that
 is due while another one sounds, or sends its settings, waits until that sound is
-over, and then sounds within about 10 s. So no sound is cut or lost. It does not
-wait for a sound that somebody turned off with the siren's own switch. An alert
+over, and then sounds within about 10 s. So no sound is cut or lost. An alert
 does replace the test sound at once.
 
 ## Never for "no data"
@@ -61,7 +60,9 @@ Grafana alert never sounds the siren.
   can keep a press from the light bots.
 - **Home Assistant**: the button *Спри сирената* (`button.safety_siren_stop`,
   device Коридор 1). It is a deliberate stop, so it also stops an alert that
-  waits quietly (at night or during the mute).
+  waits quietly (at night or during the mute). The siren's own switch in Home
+  Assistant is **not** a stop: the alert sounds again (see "Another sender's
+  command during a sound").
 - **The alert clears**: the value stays at the limit or below it for 2 min, or
   the readings stop.
 
@@ -186,7 +187,7 @@ reports.
 **Another sender's setting lands in between.** The bot watches the `set` topic
 until its `{"alarm": true}`. When another `volume`, `melody` or `duration` lands
 after the bot's own, the bot sends its own again at once, at most 3 times per
-setting, and not after somebody else turned the sound off. When the bot did not see its own message after the other value (the
+setting. When the bot did not see its own message after the other value (the
 message did not come back, or the repeat failed), it sends its own once more
 right before `{"alarm": true}`, without waiting. `{"alarm": true}` still goes out
 3 s after the first message. While the bots' own messages come back in time, they
@@ -214,10 +215,44 @@ reading is checked again too: it must be fresh and above the limit.
   bot sends `{"alarm": false}`.
 - **The siren still reports a sound** 5 s after the bot sent `{"alarm": false}`,
   or that message failed: the bot sends it once more.
-- **Somebody else sends `{"alarm": false}`** (for example the siren's own switch
-  in Home Assistant): the bot does not start that sound again. A later repeat
-  of the alert still sounds. Before the bot's own `{"alarm": true}` it is
-  ignored, so it cannot drop a safety sound that is about to start.
+- **Somebody else sends `{"alarm": true}` or `{"alarm": false}`**: the bot sounds
+  again, see the next section.
+
+### Another sender's command during a sound
+
+The siren plays one sound at a time, so an `alarm` command of another sender
+replaces or ends the sound of a bot. Both bots then start their sound again
+(#2006):
+
+- **Which commands.** `{"alarm": true}` and `{"alarm": false}` on the `set` topic,
+  and the siren's own switch in Home Assistant. A `volume`, `melody` or `duration`
+  alone does not start the sound again.
+- **`{"alarm": false}` is not a stop** (owner, 2026-12-23). Only the bot's own
+  stop, clear and mute end a safety alert (see "Stop"), and only the door
+  closing ends the current step of the front-door bot. The same holds for the
+  test sound: a hall wall button stops it.
+- **What it sends.** All four messages again at once, with the time that is left
+  as the duration, so it sounds about 3 s later. It does not wait for a report
+  of the siren. The sound does not end later than before, and it does not count
+  as one more sound of the alert.
+- **One new sound.** A command that comes before the new `{"alarm": true}` adds no
+  second one.
+- **No endless loop.** The first 3 times in one sound the bot answers at once.
+  After that it starts the sound again at most once in 10 s, until the time of
+  the sound is over. So two senders that answer each other come to an end, and a
+  safety sound is never given up before its time.
+- **Not in the last 3 s of a sound**, because the settings take that long.
+- **Not for a sound from before a restart** of the service: the bot does not know
+  its settings any more. A tank that is still too hot is confirmed again after
+  2 min and sounds.
+- **A safety sound still goes first.** A door sound that it replaced does not
+  start again.
+
+The commands carry no sender. So the bots remember what they sent: each message
+that comes back within 5 s is their own, once. This also covers the messages of
+the other bot. A second message with the same text is from somebody else.
+
+### A stop during the four messages
 
 The Home Assistant stop, a clear or the mute during the four messages means no
 sound. A wall button does this only for a repeat. A sound
