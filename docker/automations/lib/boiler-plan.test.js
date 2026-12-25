@@ -76,6 +76,22 @@ describe('boiler evening plan helpers (#1985)', () => {
       expect(plan.learnedNeed('broken', '2026-11-23', options)).toBeNull()
     })
 
+    test('dates that are not in the calendar have no day number (#2072)', () => {
+      for (const date of ['2026-01-48', '2026-13-01', '2026-02-30', '2026-00-10', '2026-01-00']) {
+        expect(plan.dayNumber(date)).toBeNull()
+      }
+      expect(plan.dayNumber('1970-01-02')).toBe(1)
+      expect(plan.dayNumber('2028-02-29') - plan.dayNumber('2028-02-28')).toBe(1)
+    })
+
+    test('the mean leaves out dates that are not in the calendar (#2072)', () => {
+      // 2026-01-54 would be Monday 2026-02-23
+      const history = { '2026-01-54': 9, '2026-02-02': 1, '2026-02-09': 2, '2026-02-16': 3 }
+      expect(plan.learnedNeed(history, '2026-03-02', options)).toBeNull()
+      history['2026-01-26'] = 2
+      expect(plan.learnedNeed(history, '2026-03-02', options)).toBeCloseTo(2, 6)
+    })
+
     test('the season table of the committed config', () => {
       const table = CONFIG.eveningPlan.bathsBySeason
       expect(plan.seasonNeed(table, 11, 0)).toBe(2.4) // winter Monday

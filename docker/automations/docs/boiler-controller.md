@@ -94,7 +94,7 @@ phase A, the element's phase, has no room for it (see [Load stagger](#load-stagg
 | `solarAdvantageMin` | 5 °C | Collector this far above tank top ⇒ defer to solar |
 | `solarDisadvantageMax` | -100 °C | Effectively disables the "solar insufficient, boost" branch |
 | `nightTariff.floor` | 40 °C | The night tariff hold does not apply below this (until 43 °C once on) |
-| `hotWaterLimit` | 55 °C | The automatic rules (the plan, the draw rule) never heat the top above this (no mixing valve, #1473) |
+| `hotWaterLimit` | 55 °C | The automatic rules (the plan, the draw rule) never heat the top above this (no mixing valve, #1473). Only `emergency_heating_bottom_cold` can go higher, up to `automaticTopStop` |
 | `boostBottomTarget` | 60 °C | `boost` heats until the bottom is at this (#1976, #2074) |
 | `manualOnBottomTarget` | 55 °C | `manual_on` heats while the bottom is under this (#2074) |
 | `modeTopGuard` | 70 °C | `boost` and `manual_on` stop when the top reaches this. It protects the taps (no mixing valve, #1473) if the bottom reading is wrong (#2074) |
@@ -137,7 +137,8 @@ phase A, the element's phase, has no room for it (see [Load stagger](#load-stagg
     `solarAdvantageMin - hysteresis` (2 K). Both top limits still apply first.
 11. `collector - top <= solarDisadvantageMax` → ON, `solar_insufficient_boost_needed`
 12. A draw was seen and the top is under the target in force → ON, `draw_heating`
-13. In a plan window (`plan_night`: from the end of the hold to the end of the night zone;
+13. Right after a restart, while the element is on and a first reading is missing → ON, see "Restart" in
+    [Evening plan](#evening-plan-1985). Else in a plan window (`plan_night`: from the end of the hold to the end of the night zone;
     `plan_day`: from the planned start to the hold): top at or above the window's limit → OFF,
     `plan_night_reached` / `plan_day_reached`; nothing missing (a stopped element: less than
     `startBaths` missing) and the top at or over `comfortMin + hysteresis` → OFF, `plan_night_met` /
@@ -205,7 +206,19 @@ until the bottom is at 33 °C (rule 7). The plan does not change it.
 
 **Plan runs.** A plan run needs fresh top and bottom readings; with one of them missing (for
 example just after a start) no plan run starts. A plan run stops as soon as the plan target is met.
-The comfort band keeps only a run that the comfort rule started.
+The comfort band keeps only a run that the comfort rule started. The run in progress is kept in the
+persistent cache (`planRun`), so after a restart it is still a plan run and stops when nothing is
+missing. The day run of an earlier date does not go on.
+
+**Restart.** While the first readings after a restart are on their way (both temperatures, and in the
+evening the boiler meter for up to 2 min), a running element stays on below the plan limit, whatever
+rule started it, so a restart does not switch it off and on again. The reason is the plan window, or
+`restart_wait_readings` outside of one. The rules before step 13 still come first, so
+a cold-bottom run can still go off and on when the top reading comes before the bottom one; and a day
+window that the plan opened for a run of another rule is not kept (#2152). When one of the two temperatures does not come, the element
+stops 10 min after the restart (`input_stale`), also while the other one is fresh. When the retained
+readings are already over 10 min old, it stops at once. The same rule stops a run when one of them stops
+coming later: 10 min after its last reading, or sooner with the window.
 
 **Measured use.** Each evening from `measureFrom` (18:00) to midnight:
 
@@ -221,7 +234,8 @@ for each minute the element runs. The result is stored per date in the persisten
 (`eveningBaths`), so it is kept across restarts; evenings older than `historyDays` + 14 days are
 dropped, except the newest `sameWeekdays` + 2 of each weekday. The evening under measurement (18:00 readings, meter counter, element energy so far) is
 kept in the cache too (`eveningRun`), so a restart does not lose it. An evening is not stored when
-the bot started after 18:05, the readings are old at 18:00 or at midnight, or the result is out of
+the bot started after 18:05, the readings are old at 18:00 or at midnight, the bot is back only
+after a later midnight, or the result is out of
 range (under −0.5 or over `maxBaths`). Without the meter it is also not stored when the element ran while
 the readings were old, or when a minute check was missed by more than 5 min (the model energy is then
 incomplete). When the flow meter on the cold inlet comes, its litres can
@@ -231,8 +245,8 @@ replace this balance.
 replaces the need of this evening. The controller keeps it in the persistent cache with its date,
 publishes it retained on `homy/features/number/boiler_evening_baths/status`, and clears it at
 midnight (the number then shows unknown). 0 means no baths tonight (nobody at home); the margin
-still keeps one bath ready. A value out of
-range is refused and the old one stays.
+still keeps one bath ready. The JSON values `""`, `"None"`, `null` and `{"value": null}` clear it. A value out of
+range, or an object without `value` (`{}`), is refused with a log line and the old value stays.
 
 **Status** (`plan` in `homy/automation/boiler_controller/status`):
 
