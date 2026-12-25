@@ -43,8 +43,8 @@ These are the gaps the analysis surfaced; alerts silently mislead without them.
 
 | # | Prerequisite | Why it blocks alerting | Owner |
 |---|---|---|---|
-| P0-1 | **Promote needed raw signals to `parsed/` so they reach InfluxDB.** At minimum `bcm_b00e.charge_connector`, `obc.dc_*`. | Grafana can only see `ioniq/parsed/#`; raw groups are Mongo-only. Charge alerts need charge-connector + DC power. | logger #7 (& #5) |
-| P0-2 | **Fix Mongo TTL retention.** Prod index `ttl__ts` targets a non-existent top-level `_ts`; 0/N docs match → retention never fires. Deploy fix #1382 (indexes `payload._ts`) to routy **and** manually `dropIndex("ttl__ts")` (createIndex won't remove the stale one). | Unbounded Mongo growth; not an alert per se but an ops must-fix. | homy ops |
+| P0-1 | **Promote needed raw signals to `parsed/` so they reach InfluxDB.** At minimum `bcm_b00e.charge_connector`, `obc.dc_*`. | Grafana can only see `ioniq/parsed/#`; raw groups are only in the raw archive (NDJSON files). Charge alerts need charge-connector + DC power. | logger #7 (& #5) |
+| P0-2 | **Mongo TTL retention: do not do this any more.** MongoDB is being retired (#1622): nothing writes to it, and nothing may delete from it before its history is exported. The TTL index was dropped in #1618. | — | done, #1618 |
 | P0-3 | **Bound InfluxDB retention / downsample.** `autogen` RP = infinite (`duration 0s`); fast tier writes at ~2 Hz. Add a finite RP for raw high-rate groups + a CQ downsample (e.g. 1 m means) for dashboards/trends. | Unbounded Influx growth; long-range dashboards get slow. | homy ops |
 | P0-4 | **Derived-signals convention.** Bots publish computed alert inputs to `ioniq/parsed/derived/<name>` with `{group:"derived/<name>", state, ts, value, …}` so the existing `mqtt-influx-ioniq` bridge writes them to measurement `ioniq`, tag `group=derived/<name>`. | Enables the "bot computes → Grafana alerts" pattern. | this spec |
 

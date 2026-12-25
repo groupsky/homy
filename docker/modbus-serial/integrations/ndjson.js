@@ -5,8 +5,8 @@ const { createDayFileWriter } = require('../day-file-writer')
  *
  *     <root>/<stream>/<YYYY-MM-DD>.<service>.ndjson
  *
- * `stream` is the Mongo collection the same readings go to, `service` the
- * compose service name, and the day is the UTC day of the reading's `_tz`.
+ * `stream` is the service's COLLECTION, `service` the compose service name,
+ * and the day is the UTC day of the reading's `_tz`.
  * These files replace the raw readings in MongoDB (issue #1622); a host-side
  * job turns finished days into Parquet.
  *

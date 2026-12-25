@@ -144,7 +144,7 @@ All in one PR:
 3. Add the driver package to `docker/ya-modbus-bridge/package.json`.
 4. In `docker-compose.yml`, change `<bus>-power` to the bridge, as
    `tetriary-power` is, and add `<bus>-adapter` with the old service's `TOPIC`,
-   `COLLECTION`, `SERVICE_NAME` and `RAW_DIR`, and `SUBSCRIBE_TOPIC`
+   `COLLECTION` and `RAW_DIR`, its own name as `SERVICE_NAME`, and `SUBSCRIBE_TOPIC`
    when a device takes
    commands.
 5. In `scripts/compose-serial-ports.test.mjs`, expect the bridge on the
@@ -246,7 +246,8 @@ passes. (The old reader crashed instead, which failed the gate.)
 **`ndjson-overlap` on the day of a move.** The check reads only the files of
 the writers in `docker-compose.yml`. On the day of a move (or a move back) it
 does not read the other reader's file, so that reader's records of the day
-show as "only in Mongo". Leave that day out, or compare it by hand.
+show as "only in Mongo". Leave that day out, or compare it by hand. (Only for
+days before the #1622 cut-over: MongoDB gets no readings after it.)
 
 ## MongoDB
 

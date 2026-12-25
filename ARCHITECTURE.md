@@ -125,7 +125,7 @@ Multiple interfaces for monitoring and control:
 ### Data Pipeline Services
 - **mqtt-influx**: One container running every MQTT to InfluxDB bridge (`INSTANCES`)
   - **mqtt-influx-primary/secondary/tetriary**: Modbus sensor data
-- **mqtt-ndjson-ioniq**: Lossless MQTT archive of the Ioniq OBD stream to daily NDJSON files
+- **mqtt-ndjson-ioniq**: MQTT archive of the Ioniq OBD stream to daily NDJSON files
 - **modbus-serial `ndjson` integration**: every modbus service writes each raw reading to daily NDJSON files (`<RAW_DATA_PATH>/<stream>/YYYY-MM-DD.<service>.ndjson`); on a bus moved to ya-modbus, its adapter writes them
 - **historian-***: Manual data migration utilities
 - **weather**: Outdoor weather (current, forecast, history) from the Open-Meteo web API to InfluxDB, and the current temperature retained on MQTT `homy/weather/current` for the living-room thermostat (`docker/weather/CLAUDE.md`)

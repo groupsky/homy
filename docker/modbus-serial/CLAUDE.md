@@ -18,7 +18,7 @@ Multiple modbus-serial services run for different buses:
 ### Data Flow
 ```
 Modbus Device → Serial/TCP → Device Driver → integrations: InfluxDB direct write,
-                                             MQTT, MongoDB, daily NDJSON files
+                                             MQTT, daily NDJSON files
 ```
 
 ## InfluxDB Integration
