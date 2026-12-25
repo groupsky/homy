@@ -241,11 +241,12 @@ replaces or ends the sound of a bot. Both bots then start their sound again
   sound of the alert.
 - **One new sound.** A command that comes before the new `{"alarm": true}` adds no
   second one.
-- **Not heard yet.** When another sender's `{"alarm": true}` comes before the siren
-  has reported the bot's own sound, a report that it sounds may be about the other
-  sound. So the bot does not count it as heard, and sends `{"alarm": true}` once
-  more 5 s after the new one. Until then a wall button does not stop an alert that
-  nobody has heard.
+- **Not heard yet.** When another sender's `{"alarm": true}` comes before the
+  siren has reported the bot's own sound (or it still plays when the bot starts
+  its own), a report that it sounds may be about the other sound. So the bot
+  does not count it as heard, and sends all four messages once more, without
+  gaps, 5 s after its last `{"alarm": true}`. Until then a wall button does not
+  stop an alert that nobody has heard.
 - **No endless loop.** The first 3 times in one sound the bot answers at once.
   After that it starts the sound again at most once in 10 s. Near the end of the
   sound it does not wait, because the wait would lose the rest of the sound. All of
@@ -253,8 +254,10 @@ replaces or ends the sound of a bot. Both bots then start their sound again
   other come to an end, and a safety sound is never given up before its time.
 - **Not in the last 3 s of a sound**, because the settings take that long.
 - **Also after a restart** of the service: the safety bot keeps the settings and the
-  end of its sound, so it sounds again for the time that is left. The front-door
-  bot does not do this for a step from before the restart.
+  end of its sound, so it sounds again for the time that is left. It also does so
+  when the siren reports after the restart that it is quiet, or does not report
+  within 5 s that it sounds: somebody may have stopped it in the meantime. The
+  front-door bot does not do this for a step from before the restart.
 - **A safety sound still goes first.** A door sound that it replaced does not
   start again.
 

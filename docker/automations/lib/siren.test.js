@@ -934,6 +934,7 @@ describe('siren', () => {
       use()
       const siren = create({ onSoundUntil })
       siren.resume(...JSON.parse(JSON.stringify(saved)))
+      fake.deliver(STATE, { alarm: true, melody: 6 })
       await seconds(5)
       expect(payloads()).toEqual([])
       fake.receive(foreign)
@@ -944,6 +945,52 @@ describe('siren', () => {
       expect(ownAlarms()).toBe(1)
       expect(saved[0]).toBeNull()
       expect(siren.isActive()).toBe(false)
+    })
+
+    it.each([
+      ['the state from before the restart comes first', (siren) => { siren.deliver(STATE, { alarm: false }) }, 3.1],
+      ['its report comes 2 s after the restart', (siren) => { setTimeout(() => siren.deliver(STATE, { alarm: false }), 2000) }, 5.1],
+      ['the siren reports nothing', () => {}, 8.1]
+    ])('a sound that was stopped while the service was down sounds again: %s', async (_, report, within) => {
+      const siren = create()
+      siren.resume(Date.now() + 40000, SOUND)
+      report(fake)
+      await seconds(within)
+      expect(ownAlarms()).toBe(1)
+      expect(fake.siren.heard.at(-1)).toMatchObject({ melody: 6, volume: 'high' })
+      await seconds(120)
+      expect(ownAlarms()).toBe(1)
+      expect(siren.isActive()).toBe(false)
+      expect(fake.siren.state.alarm).toBe(false)
+    })
+
+    it('a sound that the siren reports after a restart is left alone', async () => {
+      const siren = create()
+      siren.resume(Date.now() + 40000, SOUND)
+      fake.deliver(STATE, { alarm: true, melody: 6 })
+      await seconds(35)
+      expect(payloads()).toEqual([])
+    })
+
+    it('a foreign sound after a restart with unknown settings keeps no broken sound', () => {
+      const onSoundUntil = jest.fn()
+      create({ onSoundUntil }).resume(Date.now() + 40000)
+      fake.receive({ alarm: true })
+      expect(onSoundUntil).not.toHaveBeenCalled()
+    })
+
+    it('a stop after a failed first alarm and a second one that never settles is answered', async () => {
+      let count = 0
+      fake.mqtt.publish.mockImplementation((topic, payload) => {
+        if (payload.alarm && ++count === 1) return Promise.reject(new Error('no'))
+        fake.receive(payload, !payload.alarm)
+        return payload.alarm ? new Promise(() => {}) : Promise.resolve()
+      })
+      create().play(SOUND)
+      await seconds(8.1)
+      fake.receive({ alarm: false })
+      await seconds(4)
+      expect(fake.siren.state.alarm).toBe(true)
     })
 
     it('silence after a restart means no new sound', async () => {
@@ -1387,6 +1434,31 @@ describe('siren', () => {
         await tank(90, 600)
         expect(alerts()).toHaveLength(2) // the own one and the foreign one
         expect(fake.siren.log.at(-1)).toBe('stop')
+      })
+
+      it.each([-2, 0.5, 1.5, 2.5])('the first alarm was lost, and another sound started %s s after its first setting: a light press does not cancel it', async (at) => {
+        use({ latencyMs: 3000 })
+        const online = fake.mqtt.publish.getMockImplementation()
+        let lost = false
+        fake.mqtt.publish.mockImplementation(async (topic, payload) => {
+          if (lost || payload.alarm !== true) return online(topic, payload)
+          lost = true
+          fake.deliver(SET, payload)
+        })
+        await startSafety()
+        await fake.deliver(WALL, { state: false })
+        const foreign = () => {
+          for (const payload of [{ melody: 1 }, { duration: 60 }, { alarm: true }]) fake.receive(payload)
+        }
+        setTimeout(foreign, (20 + at) * 1000)
+        await tank(90, 20)
+        // Presses until the second own alarm goes out, 8 s after the first setting
+        for (let i = 0; i < 7; i++) {
+          await tank(90, 1)
+          await pressWall()
+        }
+        await tank(90, 600)
+        expect(fake.siren.heard.filter((heard) => heard.melody === 6 && heard.volume === 'high').length).toBeGreaterThanOrEqual(3)
       })
 
       it.each([300, 1500, 3000])('the first alarm was lost: a light press does not cancel the new sound before it is heard (reports after %s ms)', async (latencyMs) => {

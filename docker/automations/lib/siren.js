@@ -110,6 +110,8 @@ module.exports = ({
 
   // The last `alarm` the siren reported
   let reportedAlarm
+  // Somebody else sent `alarm: true`, and nothing ended or replaced that sound yet
+  let otherMaySound = false
   // The sound from play() until it is over:
   //   sound, callbacks  as given to play()
   //   alarmSent         `alarm: true` was sent at least once
@@ -128,9 +130,12 @@ module.exports = ({
   //   reportedHeard     onHeard was called
   //   extended          the end was moved once, because the siren started late
   //   otherSounds       somebody else sent `alarm: true` before the siren reported
-  //                     the own one, so a report that it sounds proves nothing
-  //                     until the own `alarm: true` was sent once more
+  //                     the own one, maybe also before play(). So a report that it
+  //                     sounds proves nothing until the own `alarm: true` was sent
+  //                     once more
   //   fromBefore        it is from before a restart, and its settings are not known
+  //   resumed           it is from before a restart, and the siren did not report
+  //                     it since then
   //   replaced          somebody else sent an `alarm` after the own one
   //   replays           how often it started again because of that
   //   lastReplayAt      when it did so last
@@ -240,7 +245,10 @@ module.exports = ({
     clearTimeout(confirmTimer)
     confirmTimer = setTimeout(() => {
       if ((run.confirmed && !run.failed && !run.replaced) || run.stoppedByOther || (run.endAt != null && Date.now() >= run.endAt)) return
-      if (!dropWhenDisabled()) publishAlarm(run, true)
+      if (dropWhenDisabled()) return
+      // Not known what the siren did while the service was down
+      if (run.resumed) sendSettings()
+      else publishAlarm(run, true)
     }, CONFIRM_MS)
   }
 
@@ -265,11 +273,12 @@ module.exports = ({
     // Other senders may have changed the settings since the alarm that was not
     // sent, or that still waits. Not awaited and without gaps, so the alarm is
     // not late.
-    if (again && (run.failed || run.replaced)) {
+    if (again && (run.failed || run.replaced || run.otherSounds)) {
       // A report about these settings must not look like an early stop
       run.alarmAt = run.commandAt
       // All settings go out here, also after a command of somebody else
       run.replaced = false
+      run.failed = false
       // A sound that the siren never reported gets its whole time again, once
       const duration = run.everConfirmed || run.extended ? remainingSec(run) : run.sound.durationSec
       for (const [key, value] of settingsOf(run.sound, duration)) send({ [key]: value }, `alarm setting ${key} again`)
@@ -401,6 +410,7 @@ module.exports = ({
   const sendSettings = () => {
     const run = current
     run.alarmAt = null
+    run.resumed = false
     run.replaced = false
     run.settings = new Map()
     const settings = settingsOf(run.sound, remainingSec(run))
@@ -431,7 +441,8 @@ module.exports = ({
     confirmed: false,
     everConfirmed: false,
     extended: false,
-    otherSounds: false,
+    otherSounds: otherMaySound,
+    resumed: false,
     fromBefore: false,
     replaced: false,
     replays: 0,
@@ -464,6 +475,7 @@ module.exports = ({
     const lastSeenEnd = lastSeen % LAST_SEEN_STEP_MS === 0 ? lastSeen + LAST_SEEN_STEP_MS : lastSeen
     if (current?.alarmSent && lastSeenEnd < current.commandAt) return
     if (payload.alarm !== undefined) reportedAlarm = payload.alarm
+    if (payload.alarm === false) otherMaySound = false
     // With another melody it may be a late report about the sound before. While
     // the own `alarm: true` is still to come, it is the sound of somebody else,
     // maybe already with the own melody.
@@ -471,6 +483,7 @@ module.exports = ({
     if (payload.alarm === true && current?.alarmSent && !mayBeOther && (payload.melody ?? current.sound.melody) === current.sound.melody) {
       current.confirmed = true
       current.everConfirmed = true
+      otherMaySound = false
       current.arrived()
       heard(current)
     }
@@ -492,8 +505,12 @@ module.exports = ({
   const onCommand = (payload, isOwn = isOwnMessage(payload)) => {
     checkSettings(payload)
     if (payload?.alarm === true) clearTimeout(stopTimer)
+    if (payload?.alarm === false) otherMaySound = false
+    if (payload?.alarm === true && !isOwn) {
+      otherMaySound = true
+      if (current && !current.everConfirmed) current.otherSounds = true
+    }
     if (isOwn || !current?.alarmSent || typeof payload?.alarm !== 'boolean') return
-    if (payload.alarm && !current.everConfirmed) current.otherSounds = true
     if (!current.fromBefore) {
       if (current.settings) return
       if (!isAlmostOver(current)) return replay(current)
@@ -502,8 +519,7 @@ module.exports = ({
     current.stoppedByOther = current.fromBefore || !payload.alarm
     current.turnedOff = !payload.alarm
     // A restart must not bring back a sound that somebody turned off
-    if (payload.alarm) onSoundUntil?.(current.endAt, current.sound)
-    else onSoundUntil?.(null)
+    if (!payload.alarm) onSoundUntil?.(null)
   }
 
   const self = {
@@ -537,8 +553,10 @@ module.exports = ({
     /**
      * After a restart: this bot's sound from before it still plays. No bot with
      * a lower priority may replace or stop it. It sounds again like any other
-     * sound when somebody else replaces or stops it, or it stops early. Without
-     * `sound` it cannot, because its settings are not known.
+     * sound when somebody else replaces or stops it, or it stops early. It does
+     * so too when the siren does not report within 5 s that it sounds, because
+     * somebody else may have stopped it during the restart. Without `sound` it
+     * cannot, because its settings are not known.
      * @param {?number} endAt the last value of onSoundUntil
      * @param {?object} [sound] its last second value
      */
@@ -555,14 +573,18 @@ module.exports = ({
       current = {
         ...newRun(sound ?? {}, {}, false),
         alarmSent: true,
-        alarmAt: Date.now(),
+        // No command is on its way, so each report counts at once
+        alarmAt: 0,
         commandAt: 0,
         reportedSounded: true,
         everConfirmed: true,
+        otherSounds: false,
+        resumed: true,
         fromBefore: !sound,
         stoppedByOther: !sound
       }
       setEnd(current, endAt)
+      if (sound) confirmLater(current)
     },
 
     /**
