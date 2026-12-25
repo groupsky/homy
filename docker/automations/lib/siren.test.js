@@ -576,7 +576,7 @@ describe('siren', () => {
       })
       create().play(SOUND)
       await seconds(4)
-      FOREIGN[1][1]()
+      for (const payload of [{ volume: 'low' }, { melody: 1 }, { duration: 5 }, { alarm: false }]) fake.receive(payload)
       await seconds(5)
       expect(fake.siren.heard.at(-1)).toEqual(HEARD)
     })
