@@ -67,7 +67,7 @@ else
 fi
 chmod -R a+rX "$WORK"
 
-dc() { docker compose -p "power-cut-alerts-test-$PART" --progress quiet -f "$HERE/compose.yml" "$@"; }
+dc() { docker compose -p "power-cut-alerts-$PART-$$" --progress quiet -f "$HERE/compose.yml" "$@"; }
 FEEDER=
 cleanup() {
   status=$?
@@ -150,12 +150,27 @@ pages() {
   wait_for "$FIRES_WITHIN" "$1: the rule fires" state_is firing
   wait_for 60 "$1: the message is sent" more
 }
+# is_normal: the rule was evaluated in the last 90 s, and the result is a plain
+# "Normal". `inactive` alone is not enough: the rule has `execErrState: OK`, so a
+# failed query also shows as inactive ("Normal (Error)").
+is_normal() {
+  curl -fsS "$GRAFANA/api/prometheus/grafana/api/v1/rules" |
+    jq -e --arg name "$RULE" '[.data.groups[].rules[] | select(.name == $name)] | first
+      | .health == "ok" and all(.alerts[]?; .state == "Normal")
+        and (.lastEvaluation | sub("\\.[0-9]+"; "") | sub("[+-][0-9:]+$"; "Z") | fromdate) > now - 90'
+}
+# has_rows QUERY: the query gives at least one value in InfluxDB.
+has_rows() { [ -n "$(influx "$1")" ]; }
+METER_ROWS='SELECT last(v) FROM current_power WHERE time >= now() - 90s'
+UPS_ROWS="SELECT last(on_battery) FROM fleet_ups WHERE host = 'routy' AND on_battery = true AND time >= now() - 60s"
+
 stays_quiet() {
   local before s end=$((SECONDS + $2)); before=$(count firing)
   while [ "$SECONDS" -lt "$end" ]; do
     s=$(state); [ "$s" = inactive ] || fail "$1: the rule is $s"
     sleep 2
   done
+  is_normal >/dev/null || fail "$1: the rule was not evaluated without an error"
   [ "$(count firing)" -eq "$before" ] || fail "$1: a message was sent"
   log "ok: $1: the rule stayed quiet for $2 s"
 }
@@ -167,12 +182,17 @@ resolves() {
 has_receivers() { curl -fsS "$GRAFANA/api/alertmanager/grafana/config/api/v1/receivers" | grep -q telegram-webhook; }
 wait_for 60 "Grafana uses the contact points of this repository" has_receivers
 feed "$METERS" "$ON_LINE"
-wait_for 60 "a. Grafana loaded the rule, and it is quiet" state_is inactive
+wait_for 60 "a. Grafana evaluated the rule, and it is quiet" is_normal
 
 part1() {
   log "b. power cut: the meters are silent, the UPS is on battery"
   feed "$ON_BATTERY"
+  if [ "$TIMING" = short ]; then ! has_rows "$METER_ROWS" || fail "b. an old meter point is still there"; fi
   stays_quiet "b. power cut" "$QUIET_FOR"
+  # Only the UPS kept the rule quiet, and the rule's own query sees it.
+  ! has_rows "$METER_ROWS" || fail "b. the meters were not silent"
+  has_rows "$(curl -fsS "$GRAFANA/api/v1/provisioning/alert-rules/webhook-totalout01" | jq -r '.data[0].model.query')" ||
+    fail "b. the query of the rule gives no value"
   got=$(alerts firing | sort -u)
   ! grep '^Datasource' <<< "$got" || fail "b. a DATA SOURCE ISSUE message was sent"
   log "ok: b. no DATA SOURCE ISSUE message"
@@ -220,8 +240,10 @@ part4() {
   log "h. the UPS is on battery, the meters report"
   feed "$METERS" "$ON_BATTERY"
   stays_quiet "h. meters report" 40
+  has_rows "$METER_ROWS" && has_rows "$UPS_ROWS" || fail "h. one of the two sources has no points"
 }
 
 "part$PART"
-! alerts firing | grep '^Datasource' || fail "a DATA SOURCE ISSUE message was sent"
+got=$(alerts firing)
+! grep '^Datasource' <<< "$got" || fail "a DATA SOURCE ISSUE message was sent"
 log "PASS"

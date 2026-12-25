@@ -62,6 +62,11 @@ groups:
         # quiet (#1812). It pages for the cases that monitor cannot see: only
         # the meters stopped, or the UPS data is missing too.
         #
+        # Two limits. A power cut during a page for silent meters resolves the
+        # page, as "Mains lost" takes over. And each time the UPS goes on
+        # battery, `for` starts again, so the page comes 5-7 min after the last
+        # such moment.
+        #
         # `current_power` has one writer, mqtt-influx, so a restart of that
         # writer (a deploy) looks the same (#1695). `for: 5m` lets a writer gap
         # of up to 5 min pass in silence. The cost: the page comes about
