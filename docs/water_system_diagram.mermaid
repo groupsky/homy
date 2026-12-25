@@ -42,7 +42,8 @@ graph TD
     SP --> MT5[MQTT: temperature_solar_panel]
     
     %% Hot Water Distribution (Operational)
-    BR --> D1[Distribution1<br/>Hot Out Manifold<br/>Service Room]
+    BR -->|hot water, not mixed| TMV[Thermostatic Mixing Valve<br/>NOT INSTALLED, its place is here<br/>Taps can get about 80°C]
+    TMV -->|hot water, not mixed| D1[Distribution1<br/>Hot Out Manifold<br/>Service Room]
     D1 --> CONS[Hot Water Consumers<br/>Bath1, Bath2, Bath3<br/>Kitchen, Reserve]
     CONS --> D2[Distribution2<br/>Return Manifold<br/>Service Room]
     D2 --> RV[PPR Ball Valves<br/>Currently Closed<br/>Unknown location]
@@ -66,5 +67,5 @@ graph TD
     classDef monitoring fill:#87CEEB
     
     class P,PT,F1,F2,BR,HP,SP,SPump,D1,D2,CONS,RV operational
-    class HWP disconnected
+    class HWP,TMV disconnected
     class MT1,MT2,MT3,MT4,MT5,EM1,EM2,EM3 monitoring
