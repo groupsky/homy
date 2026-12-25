@@ -817,9 +817,13 @@ module.exports = (name, {
       // plan is checked again every tick until then).
       if (heatWindow && heatWindow.reason === 'plan_day' && heaterOn()) dayOpenDate = localAt(now).date
       // A plan run from before a restart goes on, under its limit, until the
-      // first readings are here: with a part of them the rules could stop the
-      // element and start it again a moment later. When they do not come, the
-      // old-input rule above stops it.
+      // first top and bottom readings are here (and the boiler meter, at most
+      // METER_WAIT_MS): with a part of them the rules could stop the element
+      // and start it again a moment later. This ends maxInputAgeMs after the
+      // start at the latest: when one of the two is still missing then, also
+      // with a fresh other one, the old-input rule above stops the element.
+      // Later in a run it does nothing: a reading that gets old is stale at
+      // the same moment, and before that the rules below decide as usual.
       if (planOn && planRun && heaterOn() && !planInputsSeen()) {
         const limit = planRun.window === 'plan_day' ? planDayLimit : planNightLimit
         if (temperatureTop === null || temperatureTop < limit) return { decision: true, reason: planRun.window }

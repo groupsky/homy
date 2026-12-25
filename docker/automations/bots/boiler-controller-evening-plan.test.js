@@ -898,6 +898,62 @@ describe('boiler-controller evening plan (#1985)', () => {
       expect(boiler.relay()).toMatchObject({ state: false, reason: 'input_stale' })
     })
 
+    // Only the bottom reading is missing; a fresh top comes every 10 s
+    const topOnly = (boiler, ms) => {
+      const from = Date.now()
+      while (boiler.relay()?.state !== false && Date.now() - from < ms) {
+        jest.advanceTimersByTime(10 * 1000)
+        boiler.top(49)
+      }
+      return Date.now() - from
+    }
+
+    test.each([
+      ['in the window', '03:05'],
+      ['after the window closed', '06:00']
+    ])('the bottom reading never comes after the restart (%s): the element stops after 10 min', (_, after) => {
+      const persisted = planRunAt(at(SATURDAY, '03:00'), { top: 49, bottom: 30 })
+      const boiler = startAt(at(SATURDAY, after), { persisted, contactor: true })
+      boiler.top(49)
+      expect(boiler.relay()).toMatchObject({ state: true, reason: 'plan_night' })
+      const ms = topOnly(boiler, HOUR)
+      expect(ms).toBeGreaterThanOrEqual(10 * MIN)
+      expect(ms).toBeLessThanOrEqual(10 * MIN + 30 * 1000)
+      expect(boiler.relay()).toMatchObject({ state: false, reason: 'input_stale' })
+      // It stays off while only the top comes
+      for (let i = 0; i < 60; i++) {
+        jest.advanceTimersByTime(MIN)
+        boiler.top(49)
+      }
+      expect(boiler.relay().state).toBe(false)
+      expect(boiler.switches()).toBe(1)
+    })
+
+    test.each([
+      ['the window closes before the reading is old: it stops with the window', '05:55', 5, null],
+      ['the reading gets old before the window closes: it stops after 10 min', '05:45', 10, 'input_stale'],
+      ['long before the window closes: it stops after 10 min', '03:00', 10, 'input_stale']
+    ])('the bottom reading stops during a run, %s', (_, from, minutes, reason) => {
+      const boiler = startAt(at(MONDAY, from))
+      boiler.temperatures({ top: 49, bottom: 35 })
+      expect(boiler.relay()).toMatchObject({ state: true, reason: 'plan_night' })
+      const ms = topOnly(boiler, HOUR)
+      expect(ms).toBeGreaterThanOrEqual(minutes * MIN)
+      expect(ms).toBeLessThanOrEqual(minutes * MIN + 30 * 1000)
+      expect(boiler.relay().state).toBe(false)
+      if (reason) expect(boiler.relay().reason).toBe(reason)
+      expect(boiler.persistedCache.planRun).toBeNull()
+    })
+
+    test('the bottom reading stops in a run that goes on from before a restart: the element stops after 10 min', () => {
+      const persisted = planRunAt(at(SATURDAY, '03:00'), { top: 49, bottom: 30 })
+      const boiler = startAt(at(SATURDAY, '03:05'), { persisted, contactor: true })
+      boiler.temperatures({ top: 49, bottom: 30 })
+      const ms = topOnly(boiler, HOUR)
+      expect(ms).toBeLessThanOrEqual(10 * MIN + 30 * 1000)
+      expect(boiler.relay()).toMatchObject({ state: false, reason: 'input_stale' })
+    })
+
     test('the saved state of the version before gets the new key', () => {
       const { version, default: defaultState, migrate } = require('./boiler-controller')('boilerController', CONFIG).persistedCache
       expect(version).toBe(2)

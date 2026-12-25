@@ -209,8 +209,9 @@ The comfort band keeps only a run that the comfort rule started. The run in prog
 persistent cache (`planRun`), so after a restart it is still a plan run and stops when nothing is
 missing. While the first readings after a restart are on their way (both temperatures, and in the
 evening the boiler meter for up to 2 min), the running element stays on below the plan limit, so a
-restart does not switch it off and on again. When no temperature comes, it stops after 10 min
-(`input_stale`).
+restart does not switch it off and on again. When one of the two temperatures does not come, it stops
+10 min after the restart (`input_stale`), also while the other one is fresh. The same rule stops a run
+when one of them stops coming later: 10 min after its last reading, or sooner with the window.
 
 **Measured use.** Each evening from `measureFrom` (18:00) to midnight:
 
