@@ -590,7 +590,7 @@ litres of 40 °C = heat out ÷ (1.163 Wh per litre per K × (40 − cold water �
 
 | field | meaning |
 |---|---|
-| `usedTodayLitres` | litres of 40 °C water drawn since `usedSince`, whole litres; `null` while the readings are old or missing |
+| `usedTodayLitres` | litres of 40 °C water drawn since `usedSince`, whole litres; `null` while the readings are old or missing, or there is no cold water value for the month |
 | `usedSince` | when the count started (ISO time): local midnight, or the controller's start when it started later that day |
 | `drawsToday` | the larger draws since `usedSince`: `[{ start, minutes, litres }]`, `start` an ISO time, at most 20, the newest last; a draw still going on is in it |
 

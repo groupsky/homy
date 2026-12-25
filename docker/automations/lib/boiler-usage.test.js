@@ -265,6 +265,14 @@ describe('boiler hot water used today (#2034)', () => {
     expect(s.drawsToday).toEqual([])
   })
 
+  test.each([['missing', undefined], ['not under the bath temperature', CONFIG.bathTempC]])('a cold water value that is %s gives null, not 0', (_, cold) => {
+    const counter = counterAt(MIDDAY - MIN)
+    let at = feed(counter, MIDDAY, [{ top: 55, bottom: 45 }, { top: 54, bottom: 40 }], { cold })
+    expect(counter.status(at, true).usedTodayLitres).toBeNull()
+    at = feed(counter, at, [{ top: 54, bottom: 40 }, { top: 54, bottom: 40 }])
+    expect(counter.status(at, true).usedTodayLitres).toBe(0)
+  })
+
   test('a step long after the last one is not counted', () => {
     const counter = counterAt(MIDDAY - MIN)
     counter.step({ at: MIDDAY, cold: COLD, elementKwh: 0, top: 55, bottom: 45 })

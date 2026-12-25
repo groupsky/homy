@@ -128,6 +128,31 @@ describe('boiler-controller hot water used today (#2034)', () => {
     expect(s.usedTodayLitres).toBeLessThan(expected * 1.1)
   })
 
+  // Without a fresh meter reading the element's energy comes from the model.
+  // The tank is cold enough that the controller keeps the element on.
+  test.each([
+    ['no meter reading', () => {}],
+    ['a meter reading older than 5 minutes', (c) => {
+      c.deliver(CONFIG.hotWaterUse.boilerMeterTopic, { tot: 100, p: 2600 })
+      jest.advanceTimersByTime(6 * MIN)
+    }]
+  ])('%s: the element energy of the model counts in the balance', (_, before) => {
+    const c = startAt(MIDDAY)
+    before(c)
+    const start = { top: 36, bottom: 24 }
+    c.minutes(5, () => start)
+    // The stored heat falls 0.1 kWh a minute while the element heats
+    const at = (m) => ({ top: start.top - m * 0.1 / kwhPerK, bottom: start.bottom - m * 0.1 / kwhPerK })
+    c.minutes(10, (m) => at(m + 1))
+    const s = c.status()
+    expect(s.heaterState).toBe(true)
+    // Under 30 °C at the element: 2.6 kW
+    const [{ kw }] = CONFIG.elementPowerByTempKw
+    const expected = litresOf(10 * (0.1 + kw / 60))
+    expect(s.usedTodayLitres).toBeGreaterThan(expected * 0.9)
+    expect(s.usedTodayLitres).toBeLessThan(expected * 1.1)
+  })
+
   test('an idle tank with its standing loss uses no water', () => {
     const c = startAt(MIDDAY)
     const kPerMin = CONFIG.hotWaterUse.standbyW / 1000 / 60 / kwhPerK

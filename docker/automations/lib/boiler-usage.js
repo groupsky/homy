@@ -15,7 +15,7 @@
 // - A step counts as a draw only when the stored heat itself fell by more
 //   than the standing loss plus minStepKwh. Then the whole heat out of the
 //   step is counted, the element's part too. So heat the element gave but
-//   the sensors do not show yet is never a draw.
+//   the sensors do not show yet is no draw, up to maxLagKwh (see below).
 // - Heat that shows up with no source (the sensors catching up with the
 //   element, a reading that comes back up after a dip) is kept as a credit
 //   of at most maxCreditKwh, which the next draw step pays back first. A
@@ -89,6 +89,7 @@ const createUsageCounter = (options) => {
   let credit = 0 // kWh, never above 0
   let lag = 0 // kWh, never below 0
   let lagAt = null // the last step with element energy
+  let coldKnown = true // the last step had a cold water value under bathTempC
   let recent = [] // the counted steps of the last heatingWindowMinutes: { at, readAt, top, bottom }
 
   const closeDraw = () => {
@@ -140,7 +141,8 @@ const createUsageCounter = (options) => {
   // the last step is not counted either: the change happened in a gap.
   const step = ({ at, readAt = [at, at], top, bottom, cold, elementKwh }) => {
     rollover(at)
-    if (![at, ...readAt, top, bottom, cold].every(Number.isFinite) || !(o.bathTempC > cold)) return forget()
+    coldKnown = Number.isFinite(cold) && o.bathTempC > cold
+    if (![at, ...readAt, top, bottom, cold].every(Number.isFinite) || !coldKnown) return forget()
     // Every stored heat of the step uses this step's cold water, so a new
     // month of the cold water table is no change of the stored heat.
     const storedOf = (r) => plan.storedKwh(r.top, r.bottom, cold, model)
@@ -205,13 +207,13 @@ const createUsageCounter = (options) => {
     if (open && at - open.end > o.joinMinutes * MIN) closeDraw()
   }
 
-  // The status fields. fresh: the readings are recent; without them there
-  // is no number for today.
+  // The status fields. fresh: the readings are recent. Without them, or
+  // without a cold water value, there is no number for today.
   const status = (at, fresh) => {
     rollover(at)
     const listed = open && open.litres >= o.listMinLitres ? [...draws, open].slice(-o.maxDraws) : draws
     return {
-      usedTodayLitres: fresh ? Math.round(usedLitres) : null,
+      usedTodayLitres: fresh && coldKnown ? Math.round(usedLitres) : null,
       usedSince: iso(since),
       drawsToday: listed.map(({ start, end, litres }) => ({
         start: iso(start),
