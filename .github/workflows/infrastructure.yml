@@ -271,7 +271,7 @@ jobs:
           echo "Requesting http://${proxy}/ with Host: ${domain}"
 
           status=""
-          for i in $(seq 1 60); do
+          for _ in $(seq 1 60); do
             status=$(curl -s -o /dev/null -w '%{http_code}' --max-time 5 \
               -H "Host: ${domain}" "http://${proxy}/" || echo 000)
             # 000 = no connection yet, 502/503 = nginx up but HA still booting.

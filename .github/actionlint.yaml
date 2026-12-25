@@ -1,0 +1,19 @@
+# Settings of actionlint, which .github/workflows/test-workflows.yml runs.
+#
+# Each finding ignored here is a shellcheck rule that is not a mistake in our
+# workflows. actionlint itself has no ignored rule. Do not add a rule here for
+# a real mistake: fix the workflow.
+paths:
+  .github/workflows/*.yml:
+    ignore:
+      # Unquoted variable. Ours have no spaces or wildcards: file paths of the
+      # runner ($GITHUB_OUTPUT), container ids and counters. $TAGS in the image
+      # build must be split into several arguments.
+      - 'shellcheck reported issue in this script: SC2086:'
+      # Array from the output of a command. The items are image names and
+      # Dockerfile paths, which have no spaces.
+      - 'shellcheck reported issue in this script: SC2207:'
+      # Style only: one redirect for each line, instead of one for a group.
+      - 'shellcheck reported issue in this script: SC2129:'
+      # Style only: `cat file | command` instead of `command < file`.
+      - 'shellcheck reported issue in this script: SC2002:'

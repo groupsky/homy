@@ -201,6 +201,8 @@ The CI/CD pipeline uses a hybrid approach combining the unified pipeline with st
   - Run independently and in parallel with ci-unified.yml
   - **Branch protection recommended**: Configure required status checks to enforce test passage before merge
 
+- **Workflow Validation**: `test-workflows.yml` runs `actionlint` on changes in `.github/workflows/`
+
 - **Infrastructure Validation**: `infrastructure.yml` runs on path-filtered changes + weekly schedule
   - Validates nginx config generation, proxy routing, ingress configuration
   - 86% CI quota savings compared to running on every commit
