@@ -324,7 +324,7 @@ because it is the sensor that fails — issue #1472)
 - `on_battery`, `on_line`, `low_battery`, `replace_battery` (boolean): the same flags, one by one
 - `battery_charge` (%), `battery_runtime` (s), `load` (%), `input_voltage` (V) and more (float), when the UPS reports them
 **Cadence**: one point a minute on line, one a second on battery and for a minute before and after. Points arrive in batches every 15 seconds.
-**Use Cases**: The `webhook-totalout01` alert ("TOTAL POWER OUTAGE") stays quiet while `on_battery` is true for `routy` (#1812)
+**Use Cases**: The `webhook-totalout01` alert ("TOTAL POWER OUTAGE") stays quiet while `routy` is on battery, for 20 minutes at most: a longer time means a stuck reading, as the UPS does not last that long (#1812)
 
 ### Vehicle Telemetry
 

@@ -17,18 +17,26 @@ groups:
               to: 0
             datasourceUid: P3C6603E967DC8568
             model:
-              # A value while any meter reports, or while the UPS of routy is on
-              # battery. One query on purpose: Grafana takes a rule as "no data"
-              # as soon as one of its queries is empty, so a second query for
-              # the UPS would page whenever the UPS is not on battery. Other
-              # machines write their UPS here too, so the host filter must stay.
-              # The last WHERE is needed too: without it InfluxDB opens every
-              # shard since the first one, every minute.
+              # A value while any meter reports, or while the UPS of routy is in a
+              # power cut. One query on purpose: Grafana takes a rule as "no
+              # data" as soon as one of its queries is empty, so a second query
+              # for the UPS would page whenever the UPS is not on battery.
+              #
+              # A power cut is: on battery in the last 60 s, and on line at some
+              # time in the last 20 min. The UPS lasts 7-9 min, so a longer "on
+              # battery" is a stuck reading and must not silence this alert.
+              # Each of the two gives one row at most; "n" = 2 means both.
+              #
+              # Other machines write their UPS here too, so the host filters
+              # must stay. The last WHERE is needed too: without it InfluxDB
+              # opens every shard since the first one, every minute.
               query: >-
                 SELECT last("v") FROM
                 (SELECT last("v") AS "v" FROM "current_power" WHERE time >= now() - 90s),
-                (SELECT count("on_battery") AS "v" FROM "fleet_ups" WHERE "host" = 'routy' AND "on_battery" = true AND time >= now() - 60s)
-                WHERE time >= now() - 90s
+                (SELECT "n" AS "v" FROM (SELECT count("v") AS "n" FROM
+                (SELECT count("on_battery") AS "v" FROM "fleet_ups" WHERE "host" = 'routy' AND "on_battery" = true AND time >= now() - 60s),
+                (SELECT count("on_battery") AS "v" FROM "fleet_ups" WHERE "host" = 'routy' AND "on_battery" = false AND time >= now() - 20m)) WHERE "n" = 2)
+                WHERE time >= now() - 20m
               rawQuery: true
               resultFormat: time_series
               intervalMs: 1000
@@ -62,10 +70,14 @@ groups:
         # quiet (#1812). It pages for the cases that monitor cannot see: only
         # the meters stopped, or the UPS data is missing too.
         #
-        # Two limits. A power cut during a page for silent meters resolves the
-        # page, as "Mains lost" takes over. And each time the UPS goes on
-        # battery, `for` starts again, so the page comes 5-7 min after the last
-        # such moment.
+        # Limits:
+        # - A power cut during a page for silent meters resolves the page, as
+        #   "Mains lost" takes over.
+        # - Each time the UPS goes on battery, `for` starts again, so the page
+        #   comes 5-7 min after the last such moment.
+        # - The rule sees the cut, not the message of the UPS monitor. If that
+        #   message does not go out, this rule stays quiet too, for 20 min at
+        #   most.
         #
         # `current_power` has one writer, mqtt-influx, so a restart of that
         # writer (a deploy) looks the same (#1695). `for: 5m` lets a writer gap

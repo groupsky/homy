@@ -7,20 +7,23 @@
 #   a. all data flows: quiet;
 #   b. power cut (meters silent, UPS on battery): quiet, and no message at all
 #      is a "DATA SOURCE ISSUE" (DatasourceNoData, DatasourceError), while each
-#      rule that must catch a silent source still sends its own message;
+#      rule that must catch a silent source still sends its own message (not
+#      ioniq-tpms-coldstart-stale: it looks at days of data, not at a cut);
 #   c. only the meters are silent (UPS on line): pages;
 #   d. the meters come back: resolves;
 #   e. the meters are silent and there is no UPS data: pages;
 #   f. the meters are silent and the last "on battery" is old: pages;
 #   g. the meters are silent and only another machine's UPS is on battery: pages;
-#   h. the meters report while the UPS is on battery: quiet.
+#   h. the meters report while the UPS is on battery: quiet;
+#   i. the meters are silent and the UPS says "on battery" for more than 20
+#      minutes (a stuck reading): pages.
 #
 # Grafana gets every alert file of this repository, with these changes: every
 # webhook URL goes to `sink`, and the times are short (evaluation every 10s, a
 # `for` of 10s, messages grouped for seconds). TIMING=real keeps the real times
 # of the rules and runs only a, b and c; it takes about 15 minutes.
 #
-# Usage: run.sh [1|2|3|4]. The parts (b, c-d, e-f, g-h) do not depend on each
+# Usage: run.sh [1|2|3|4]. The parts (b, c-d, e-f, g-i) do not depend on each
 # other; without an argument all run at the same time, each with its own services.
 #
 # Needs docker (with compose), curl and jq. Run from anywhere.
@@ -159,8 +162,14 @@ is_normal() {
       | .health == "ok" and all(.alerts[]?; .state == "Normal")
         and (.lastEvaluation | sub("\\.[0-9]+"; "") | sub("[+-][0-9:]+$"; "Z") | fromdate) > now - 90'
 }
-# has_rows QUERY: the query gives at least one value in InfluxDB.
-has_rows() { [ -n "$(influx "$1")" ]; }
+# has_rows QUERY: the query gives at least one value in InfluxDB. The client
+# prints an error of the query on stdout; that ends the test.
+has_rows() {
+  local out
+  out=$(influx "$1") || fail "the InfluxDB client failed"
+  [[ "$out" != *ERR:* ]] || fail "the query failed: $out"
+  [ -n "$out" ]
+}
 METER_ROWS='SELECT last(v) FROM current_power WHERE time >= now() - 90s'
 UPS_ROWS="SELECT last(on_battery) FROM fleet_ups WHERE host = 'routy' AND on_battery = true AND time >= now() - 60s"
 
@@ -184,9 +193,13 @@ wait_for 60 "Grafana uses the contact points of this repository" has_receivers
 feed "$METERS" "$ON_LINE"
 wait_for 60 "a. Grafana evaluated the rule, and it is quiet" is_normal
 
+# ups_since LINE SECONDS: writes LINE as it was SECONDS ago.
+ups_since() { echo "$1 $(( $(date +%s) - $2 ))000000000" | write; }
+
 part1() {
   log "b. power cut: the meters are silent, the UPS is on battery"
   feed "$ON_BATTERY"
+  if [ "$TIMING" = short ]; then ups_since "$ON_LINE" 420; fi  # `feed` deleted the time before the cut
   if [ "$TIMING" = short ]; then ! has_rows "$METER_ROWS" || fail "b. an old meter point is still there"; fi
   stays_quiet "b. power cut" "$QUIET_FOR"
   # Only the UPS kept the rule quiet, and the rule's own query sees it.
@@ -226,7 +239,8 @@ part3() {
 
   log "f. the meters are silent and the last 'on battery' is 2 minutes old"
   feed
-  echo "$ON_BATTERY $(( $(date +%s) - 120 ))000000000" | write
+  ups_since "$ON_LINE" 420
+  ups_since "$ON_BATTERY" 120
   pages "f. old UPS data"
   resolves "f."
 }
@@ -241,6 +255,11 @@ part4() {
   feed "$METERS" "$ON_BATTERY"
   stays_quiet "h. meters report" 40
   has_rows "$METER_ROWS" && has_rows "$UPS_ROWS" || fail "h. one of the two sources has no points"
+
+  log "i. the meters are silent and the UPS is on battery for 21 minutes"
+  feed "$ON_BATTERY"
+  ups_since "$ON_LINE" 1260
+  pages "i. stuck on battery"
 }
 
 "part$PART"
