@@ -629,6 +629,29 @@ describe('siren', () => {
       expect(ownAlarms()).toBe(2)
     })
 
+    it('a new sound whose alarm fails again and again is tried until it is sent, or its time is over', async () => {
+      const online = fake.mqtt.publish.getMockImplementation()
+      const siren = create()
+      siren.play(SOUND)
+      await seconds(20)
+      let failures = 3
+      fake.mqtt.publish.mockImplementation(async (topic, payload) => {
+        if (payload.alarm && failures-- > 0) throw new Error('no')
+        return online(topic, payload)
+      })
+      fake.receive({ alarm: false })
+      await seconds(20)
+      expect(fake.siren.heard.at(-1)).toMatchObject({ melody: 6, volume: 'high' })
+      expect(fake.siren.state.alarm).toBe(true)
+      failures = Infinity
+      fake.receive({ alarm: false })
+      await seconds(60)
+      expect(siren.isActive()).toBe(false)
+      const count = ownAlarms()
+      await seconds(600)
+      expect(ownAlarms()).toBe(count)
+    })
+
     it('during the settings of the new sound it adds no second one', async () => {
       create().play(SOUND)
       await seconds(20)

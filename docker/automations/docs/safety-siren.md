@@ -205,12 +205,15 @@ reading is checked again too: it must be fresh and above the limit.
   sends all four messages again, with the time that is left as the duration.
   Not in the last 3 s of a sound.
 - **The siren does not report that it sounds** within 5 s: the bot sends
-  `{"alarm": true}` once more, and the wanted time counts from there. A report
+  `{"alarm": true}` once more, and the wanted time counts from there (only once
+  per sound). A report
   with a `last_seen` from before the command does not count.
   When the first `{"alarm": true}` could not be sent, the three settings go
   out again right before the second one, without gaps.
 - **`{"alarm": true}` could not be sent, two times**: the alert tries the whole
-  sound again. It does not count as one of the alert's sounds.
+  sound again. It does not count as one of the alert's sounds. When the sound was
+  already sent once and only a later `{"alarm": true}` fails, the bot tries every
+  5 s until it is sent or the time of the sound is over.
 - **The siren has not reported that it stopped** 3 s after the wanted end: the
   bot sends `{"alarm": false}`.
 - **The siren still reports a sound** 5 s after the bot sent `{"alarm": false}`,
@@ -233,8 +236,8 @@ replaces or ends the sound of a bot. Both bots then start their sound again
   test sound: a hall wall button stops it.
 - **What it sends.** All four messages again at once, with the time that is left
   as the duration, so it sounds about 3 s later. It does not wait for a report
-  of the siren. The sound does not end later than before, and it does not count
-  as one more sound of the alert.
+  of the siren. The sound may end about 3 s later than planned, and it does not
+  count as one more sound of the alert.
 - **One new sound.** A command that comes before the new `{"alarm": true}` adds no
   second one.
 - **No endless loop.** The first 3 times in one sound the bot answers at once.

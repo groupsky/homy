@@ -263,6 +263,9 @@ module.exports = ({
     }
     if (run.stoppedByOther) return
     if (again && !run.reportedSounded && !sent) return drop()
+    // The bot already counts this sound, so it will not try again. Tried here
+    // until it is sent or its time is over.
+    if (again && !sent && run.settings == null && !run.replayWaits) confirmLater(run)
     // When the siren stopped early while this message waited, new settings are
     // on their way. A report about them must not start them a second time.
     if (run.settings == null) run.alarmAt = Date.now()
