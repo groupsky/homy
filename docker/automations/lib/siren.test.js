@@ -287,6 +287,30 @@ describe('siren', () => {
       expect(fake.siren.heard.at(-1)).toMatchObject({ melody: 6, volume: 'high' })
     })
 
+    it('a publish that settles during a repeat does not start the settings twice', async () => {
+      use({ dropAlarms: 1, maxSec: 1 })
+      const online = fake.mqtt.publish.getMockImplementation()
+      let alarmCount = 0
+      fake.mqtt.publish.mockImplementation(async (topic, payload) => {
+        await online(topic, payload)
+        // The second alarm reaches the siren, but its publish settles late
+        if (payload.alarm === true && ++alarmCount === 2) await new Promise((resolve) => setTimeout(resolve, 1400))
+      })
+      create().play(SOUND)
+      await seconds(14)
+      expect(payloads().slice(5, 9).map((payload) => Object.keys(payload)[0])).toEqual(['volume', 'melody', 'duration', 'alarm'])
+      expect(onError).not.toHaveBeenCalled()
+    })
+
+    it('after somebody turned the sound off, their settings are not corrected', async () => {
+      use({ maxSec: 10 })
+      create().play(SOUND)
+      await other(13.5, { alarm: false })
+      fake.receive({ volume: 'low' })
+      await seconds(10)
+      expect(fake.siren.state.volume).toBe('low')
+    })
+
     it('once the alarm is sent, or without a sound, nothing is sent', async () => {
       const siren = create()
       fake.receive({ volume: 'low' })

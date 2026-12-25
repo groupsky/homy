@@ -212,7 +212,9 @@ module.exports = ({
     }
     if (run.stoppedByOther) return
     if (again && !run.reportedSounded && !sent) return drop()
-    run.alarmAt = Date.now()
+    // When the siren stopped early while this message waited, new settings are
+    // on their way. A report about them must not start them a second time.
+    if (run.settings == null) run.alarmAt = Date.now()
     // After the second message the siren maybe starts only now, so it gets the
     // whole time
     if (run.endAt == null || (again && !run.everConfirmed)) setEnd(run)
@@ -247,6 +249,8 @@ module.exports = ({
   // key does not put it back.
   // Nothing here touches the timer of the next step, so the alarm is never late.
   const checkSettings = (payload) => {
+    // Somebody turned the sound off, so their settings stay on the siren
+    if (current?.stoppedByOther) return
     for (const [key, setting] of current?.settings ?? []) {
       const value = payload?.[key]
       if (value === undefined) continue
