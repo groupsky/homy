@@ -12,7 +12,7 @@
  *
  * The ids below are every `SIPrefix(...)` unit in
  * `packages/grafana-data/src/valueFormats/categories.ts` as shipped in
- * `ghcr.io/groupsky/homy/grafana:9.5.21`, read out of the source maps in that
+ * `ghcr.io/groupsky/homy/grafana:13.4.0`, read out of the source maps in that
  * image's own `public/build` rather than from upstream source. If the Grafana
  * version changes, re-derive this list from the new image.
  *
@@ -29,20 +29,21 @@
  * longer pins this tag, because a version bump can add, rename or re-base a
  * unit and there is nothing else tying the list to the image it describes.
  */
-export const DERIVED_FROM_GRAFANA = '9.5.21';
+export const DERIVED_FROM_GRAFANA = '13.4.0';
 
 const SI_SCALING_UNIT_IDS: readonly string[] = [
-  'flops', 'mflops', 'gflops', 'tflops', 'pflops', 'eflops', 'zflops', 'yflops', 'decbytes',
-  'decbits', 'deckbytes', 'decmbytes', 'decgbytes', 'dectbytes', 'decpbytes', 'pps', 'Bps', 'bps',
-  'KBs', 'Kbits', 'MBs', 'Mbits', 'GBs', 'Gbits', 'TBs', 'Tbits', 'PBs', 'Pbits', 'watt', 'kwatt',
-  'megwatt', 'gwatt', 'mwatt', 'voltamp', 'kvoltamp', 'voltampreact', 'kvoltampreact', 'watth',
-  'watthperkg', 'kwatth', 'kwattm', 'amph', 'kamph', 'mamph', 'joule', 'ev', 'amp', 'kamp',
-  'mamp', 'volt', 'kvolt', 'mvolt', 'dBm', 'ohm', 'kohm', 'Mohm', 'farad', 'µfarad', 'nfarad',
-  'pfarad', 'ffarad', 'henry', 'mhenry', 'µhenry', 'lumens', 'forceNm', 'forcekNm', 'forceN',
-  'forcekN', 'Hs', 'KHs', 'MHs', 'GHs', 'THs', 'PHs', 'EHs', 'massmg', 'massg', 'masskg',
-  'lengthmm', 'lengthm', 'lengthkm', 'pressurembar', 'pressurebar', 'pressurekbar', 'pressurepa',
-  'radbq', 'radci', 'radgy', 'radrad', 'radsv', 'radmsv', 'radusv', 'radrem', 'radexpckg', 'radr',
-  'radsvh', 'radmsvh', 'radusvh', 'rothz', 'hertz', 'mlitre', 'litre',
+  'sishort', 'candela', 'flops', 'mflops', 'gflops', 'tflops', 'pflops', 'eflops', 'zflops',
+  'yflops', 'decbytes', 'decbits', 'deckbytes', 'decmbytes', 'decgbytes', 'dectbytes', 'decpbytes',
+  'pps', 'Bps', 'bps', 'KBs', 'Kbits', 'MBs', 'Mbits', 'GBs', 'Gbits', 'TBs', 'Tbits', 'PBs',
+  'Pbits', 'watt', 'kwatt', 'megwatt', 'gwatt', 'mwatt', 'Wm2', 'voltamp', 'kvoltamp',
+  'voltampreact', 'kvoltampreact', 'watth', 'watthperkg', 'kwatth', 'kwattm', 'mwatth', 'amph',
+  'kamph', 'mamph', 'joule', 'ev', 'amp', 'kamp', 'mamp', 'volt', 'kvolt', 'mvolt', 'mohm', 'ohm',
+  'kohm', 'Mohm', 'farad', 'µfarad', 'nfarad', 'pfarad', 'ffarad', 'henry', 'mhenry', 'µhenry',
+  'lumens', 'forceNm', 'forcekNm', 'forceN', 'forcekN', 'Hs', 'KHs', 'MHs', 'GHs', 'THs', 'PHs',
+  'EHs', 'massmg', 'massg', 'masskg', 'lengthmm', 'lengthm', 'lengthkm', 'pressurembar',
+  'pressurebar', 'pressurekbar', 'pressurepa', 'radbq', 'radci', 'radgy', 'radrad', 'radsv',
+  'radmsv', 'radusv', 'radrem', 'radexpckg', 'radr', 'radsvh', 'radmsvh', 'radusvh', 'rothz',
+  'rotkhz', 'rotmhz', 'rotghz', 'hertz', 'mlitre', 'litre',
 ];
 
 export const SI_SCALING_UNITS: ReadonlySet<string> = new Set(SI_SCALING_UNIT_IDS);

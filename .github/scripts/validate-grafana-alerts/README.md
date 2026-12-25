@@ -22,7 +22,8 @@ from the day it was written).
 
 ## Supported evaluator types
 
-Derived from Grafana 9.5.21 source, and deliberately **not** one flat list:
+Derived from Grafana 9.5.21 source, and deliberately **not** one flat list. All
+rules of this repository also evaluate in 13.4.0:
 
 | expression | source | accepts |
 |---|---|---|
@@ -74,7 +75,7 @@ text and the three healthy tiles beside it (issue #1481).
 
 `SI_SCALING_UNITS` in `src/lib/units.ts` is every `SIPrefix(...)` unit in
 `packages/grafana-data/src/valueFormats/categories.ts` as shipped in
-`ghcr.io/groupsky/homy/grafana:9.5.21`, read out of the source maps in that
+`ghcr.io/groupsky/homy/grafana:13.4.0`, read out of the source maps in that
 image's own `public/build`.
 
 That list is data about one image, so the pin is checked rather than merely

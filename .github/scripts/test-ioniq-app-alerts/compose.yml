@@ -33,7 +33,7 @@ services:
       - "require('http').createServer((q, s) => { console.log('REQUEST', q.method, q.url); s.end('ok') }).listen(8080)"
 
   grafana:
-    image: ghcr.io/groupsky/homy/grafana:9.5.21
+    image: ghcr.io/groupsky/homy/grafana:13.4.0
     depends_on: [influxdb, sink]
     environment:
       - GF_SECURITY_ADMIN_PASSWORD=admin

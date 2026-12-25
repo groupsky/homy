@@ -736,7 +736,9 @@ services:
     labels:
       # Database migrations do not run backwards (scripts/deploy.sh)
       homy.stateful: "true"
-    mem_limit: 512m
+    # Grafana 13 needs about 320 MB for itself, plus file cache for its
+    # database; at 512m it kept hitting the limit
+    mem_limit: 768m
     logging: *default-logging
 
   telegram-bridge:
