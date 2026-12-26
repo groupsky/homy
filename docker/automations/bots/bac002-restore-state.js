@@ -53,6 +53,11 @@ const timeOfDayWrong = ({ hours, minutes, _tz }) => {
  *   every contact is fresh and closed, because bac002-toggle-power switches the
  *   unit off while one is open, and the reading right after a contact closes
  *   may still show the contact bot's "off".
+ * - An "off" is not stored at once after a contact was open, or after the start
+ *   of this bot: the contact bot's "on" can be lost, and it then sends it again
+ *   for some minutes (#2121). So "off" counts only after a reading with closed
+ *   contacts said "on", or after `offSettleMs` of readings with closed contacts,
+ *   when the contact bot has given up.
  * - Restart: no reading for `silenceMs` up to `maxSilenceMs`, or the unit's
  *   clock goes wrong. A longer gap is the reader, the broker or this bot being
  *   down, when a person may have used the panel; a power loss that long resets
@@ -86,6 +91,13 @@ module.exports = (name, {
   maxSilenceMs = 2 * 60 * 1000,
   reloadMs = 30 * 1000,
   maxStateAgeMs = 24 * 60 * 60 * 1000,
+  // Longer than all tries of bac002-toggle-power: 10 tries, one at the first
+  // reading 30 s after the last one. Readings come at most silenceMs apart, or
+  // the time starts again.
+  offSettleMs = 8 * 60 * 1000,
+  // How long an "off" write gets to show in the readings, as confirmMs of
+  // bac002-toggle-power
+  confirmMs = 30 * 1000,
   maxInputAgeMs = DEFAULT_MAX_INPUT_AGE_MS,
   telegramWebhookUrl,
   httpPost
@@ -113,6 +125,14 @@ module.exports = (name, {
     let lastReadingAt = null
     let clockWasWrong = false
     let closedBefore = false
+    // Whether an "off" reading is a wish and not a contact bot's "off" that is
+    // still to be undone
+    let offCounts = false
+    // Start of the readings with closed contacts without a gap. By the clock,
+    // not by _tz, as the contact bot counts its tries.
+    let closedSince = null
+    // Time of an "off" write that no reading has shown yet
+    let offWriteAt = null
     let restartAt = null
     let restoreAfter = null
     // The value the unit showed for each field at the latest write, and the
@@ -131,10 +151,21 @@ module.exports = (name, {
       })
     })
 
+    mqtt.subscribe(writeTopic, ({ power }) => {
+      if (power != null) offWriteAt = power === 'off' ? Date.now() : null
+    })
+
+    // Called for normal readings with closed contacts only
+    const updateOffCounts = ({ power, _tz }) => {
+      // An "on" from just after an "off" write may be older than its effect
+      const onIsCurrent = offWriteAt == null || _tz - offWriteAt >= confirmMs
+      if ((power === 'on' && onIsCurrent) || Date.now() - closedSince >= offSettleMs) offCounts = true
+    }
+
     const store = (payload, powerIsWanted) => {
       for (const field of FIELDS) {
         if (!valid(field, payload[field])) continue
-        if (field === 'power' && !powerIsWanted) continue
+        if (field === 'power' && !(powerIsWanted && (payload.power === 'on' || offCounts))) continue
         persistedCache.wanted[field] = payload[field]
       }
       if (persistedCache.seenAt == null || payload._tz - persistedCache.seenAt >= SEEN_AT_STEP_MS) {
@@ -202,6 +233,10 @@ module.exports = (name, {
       const closed = contactsClosed()
       const powerIsWanted = closed && closedBefore
       closedBefore = closed
+      if (!closed) offCounts = false
+      if (!closed || gap > silenceMs) closedSince = null
+      if (closed) closedSince ??= Date.now()
+      if (payload.power === 'off') offWriteAt = null
 
       // A longer gap may hide a person's change at the panel, so a write-back
       // still waiting from before it is dropped.
@@ -223,6 +258,7 @@ module.exports = (name, {
         if (at >= restoreAfter) restore(payload)
         return
       }
+      if (powerIsWanted) updateOffCounts(payload)
       store(payload, powerIsWanted)
     })
   }
