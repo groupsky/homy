@@ -11,13 +11,14 @@ const path = require('path')
  */
 
 const CONFIG_PATH = path.join(__dirname, '__fixtures__', 'state-files-config.js')
-const BOTS = ['brokenState', 'brokenControl', 'healthy']
+const BOTS = ['brokenState', 'brokenControl', 'otherBrokenControl', 'healthy']
 const CUT_OFF = '{"default":{"enabled":true},"state":{"ena'
 
 describe('index.js with a broken state file', () => {
   let client
   let stateDir
   let errorSpy
+  let fetchSpy
   let originalEnv
 
   beforeEach(async () => {
@@ -33,6 +34,8 @@ describe('index.js with a broken state file', () => {
     client.endAsync = jest.fn(async () => {})
     jest.doMock('mqtt', () => ({ connect: jest.fn(() => client) }))
 
+    // telegram-bridge
+    fetchSpy = jest.spyOn(global, 'fetch').mockResolvedValue({ ok: true })
     errorSpy = jest.spyOn(console, 'error').mockImplementation(() => {})
     jest.spyOn(console, 'log').mockImplementation(() => {})
     jest.spyOn(console, 'warn').mockImplementation(() => {})
@@ -109,6 +112,60 @@ describe('index.js with a broken state file', () => {
     increment('brokenControl')
     expect(counts('brokenControl')).toEqual([])
     expect(statuses('brokenControl')).toEqual([false])
+
+    client.emit('message', 'homy/automation/brokenControl/control', Buffer.from('{"enabled":true}'))
+    await waitFor(() => statuses('brokenControl').includes(true))
+    increment('brokenControl')
+    expect(counts('brokenControl')).toEqual([2])
+    await stop()
+  })
+
+  const messages = () => fetchSpy.mock.calls.map(([, { body }]) => JSON.parse(body).message)
+  const breakControl = (...names) => Promise.all(names.map(name =>
+    fs.writeFile(path.join(stateDir, `${name}__control.json`), CUT_OFF)))
+  const restart = async () => {
+    await stop()
+    jest.resetModules()
+    client.removeAllListeners()
+    client.subscribe.mockClear()
+    await start()
+  }
+  const settle = () => new Promise(resolve => setTimeout(resolve, 50))
+
+  test('names all bots with a broken control file in one Telegram message, and only at that start', async () => {
+    await breakControl('brokenControl', 'otherBrokenControl')
+    // A broken state file does not switch a bot off
+    await fs.writeFile(path.join(stateDir, 'brokenState.json'), CUT_OFF)
+
+    await start()
+    await settle()
+    expect(messages()).toEqual([expect.stringContaining('was broken: brokenControl, otherBrokenControl.')])
+    expect(messages()[0]).toContain('homy/automation/NAME/control')
+
+    fetchSpy.mockClear()
+    await restart()
+    await settle()
+    expect(statuses('brokenControl').at(-1)).toBe(false)
+    expect(messages()).toEqual([])
+    await stop()
+  })
+
+  test('sends no message when the control files are good or missing', async () => {
+    await start()
+    await settle()
+    expect(messages()).toEqual([])
+    await stop()
+  })
+
+  test('goes on when the Telegram message cannot be sent', async () => {
+    fetchSpy.mockRejectedValue(new Error('connect ECONNREFUSED'))
+    await breakControl('brokenControl')
+
+    await start()
+    await settle()
+    expect(fetchSpy).toHaveBeenCalledTimes(1)
+    increment('healthy')
+    expect(counts('healthy')).toEqual([2])
 
     client.emit('message', 'homy/automation/brokenControl/control', Buffer.from('{"enabled":true}'))
     await waitFor(() => statuses('brokenControl').includes(true))
