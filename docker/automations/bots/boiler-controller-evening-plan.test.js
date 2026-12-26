@@ -1050,7 +1050,180 @@ describe('boiler-controller evening plan (#1985)', () => {
       const { version, default: defaultState, migrate } = require('./boiler-controller')('boilerController', CONFIG).persistedCache
       expect(version).toBe(2)
       const old = { controlMode: 'automatic', eveningBaths: { [MONDAY]: 2 }, eveningOverride: null, eveningRun: null }
-      expect(migrate({ version, defaultState, state: old })).toEqual({ ...old, planRun: null })
+      expect(migrate({ version, defaultState, state: old })).toEqual({ ...old, planRun: null, dayOpenDate: null, bottomRun: false })
+    })
+  })
+
+  describe('a restart keeps the open day window and a cold-bottom run (#2152)', () => {
+    // Every order of the given names
+    const orders = (names) => names.length < 2
+      ? [names]
+      : names.flatMap((name, i) => orders(names.filter((_, j) => j !== i)).map(rest => [name, ...rest]))
+    // The state file of a running bot, which is then stopped
+    const savedStateOf = (boiler) => {
+      const saved = JSON.parse(JSON.stringify(boiler.persistedCache))
+      jest.clearAllTimers()
+      return saved
+    }
+    // The first messages after a restart, 10 s apart, in the given order
+    const sendInOrder = (boiler, order, { top, bottom }) => {
+      const send = {
+        contactor: () => boiler.deliver(CONFIG.contactorStatusTopic, { state: true }),
+        top: () => boiler.top(top),
+        bottom: () => boiler.bottom(bottom)
+      }
+      for (const what of order) {
+        send[what]()
+        jest.advanceTimersByTime(10 * 1000)
+      }
+    }
+    const FIRST_MESSAGES = orders(['contactor', 'top', 'bottom'])
+
+    describe('the day window that opened during a comfort run', () => {
+      // 18:15: the comfort rule starts the element at 46 °C. The plan goes on with it.
+      const comfortRunInWindow = () => {
+        const boiler = startAt(at(MONDAY, '18:15'))
+        boiler.override(1)
+        boiler.temperatures({ top: 46, bottom: 30.5 })
+        expect(boiler.relay()).toMatchObject({ state: true, reason: 'comfort_heating_insufficient' })
+        boiler.run(41 * MIN, elapsed => ({
+          top: 46 + 4.2 * elapsed / (41 * MIN), bottom: 30.5 + 6.5 * elapsed / (41 * MIN)
+        }))
+        expect(boiler.status()).toMatchObject({ heaterState: true, reason: 'plan_day' })
+        expect(boiler.persistedCache.planRun).toBeNull()
+        return boiler
+      }
+
+      test('without a restart the plan goes on', () => {
+        const boiler = comfortRunInWindow()
+        boiler.run(5 * MIN, () => ({ top: 50.2, bottom: 37 }))
+        expect(boiler.relay()).toMatchObject({ state: true, reason: 'plan_day' })
+        expect(boiler.switches()).toBe(1)
+      })
+
+      test.each(FIRST_MESSAGES)('a restart sends no OFF: %s, %s, %s', (...order) => {
+        const persisted = savedStateOf(comfortRunInWindow())
+        const boiler = startAt(at(MONDAY, '18:57'), { persisted, contactor: null })
+        sendInOrder(boiler, order, { top: 50.2, bottom: 37 })
+        boiler.temperatures({ top: 50.2, bottom: 37 })
+        boiler.run(5 * MIN)
+        expect(boiler.offCommands()).toBe(0)
+        expect(boiler.relay()).toMatchObject({ state: true, reason: 'plan_day' })
+        // It still ends when nothing is missing
+        boiler.temperatures({ top: 52, bottom: 50 })
+        expect(boiler.relay().state).toBe(false)
+      })
+
+      test('the element is off after the restart: the window is not kept open', () => {
+        const persisted = savedStateOf(comfortRunInWindow())
+        expect(persisted.dayOpenDate).toBe(MONDAY)
+        const boiler = startAt(at(MONDAY, '18:57'), { persisted, contactor: false })
+        boiler.temperatures({ top: 50.2, bottom: 37 })
+        expect(boiler.persistedCache.dayOpenDate).toBeNull()
+        expect(boiler.switches()).toBe(0)
+      })
+
+      test('the window of an earlier date is not kept open', () => {
+        const persisted = savedStateOf(comfortRunInWindow())
+        const boiler = startAt(at('2031-11-25', '15:00'), { persisted, contactor: true })
+        boiler.temperatures({ top: 50.2, bottom: 45 })
+        expect(boiler.relay()).toMatchObject({ state: false, reason: 'temperature_sufficient' })
+      })
+
+      test('the night hold still ends the run after a restart', () => {
+        const persisted = savedStateOf(comfortRunInWindow())
+        const boiler = startAt(at(MONDAY, '21:01'), { persisted, contactor: true })
+        boiler.temperatures({ top: 50.2, bottom: 37 })
+        expect(boiler.relay()).toMatchObject({ state: false, reason: 'night_tariff_hold' })
+      })
+
+      test.each([5, {}, [], '2031-02-30'])('a broken saved date %j is dropped', (dayOpenDate) => {
+        const boiler = startAt(at(MONDAY, '15:00'), { persisted: { dayOpenDate }, contactor: true })
+        expect(boiler.persistedCache.dayOpenDate).toBeNull()
+      })
+    })
+
+    describe('a cold-bottom run', () => {
+      const EXAMPLES = [
+        ['in the night hold', '21:30', 48],
+        ['with the top over the plan limit', '12:00', 57]
+      ]
+      const coldBottomRunAt = (hhmm, top) => {
+        const boiler = startAt(at(MONDAY, hhmm))
+        boiler.override(0)
+        boiler.temperatures({ top, bottom: 28 })
+        expect(boiler.relay()).toMatchObject({ state: true, reason: 'emergency_heating_bottom_cold' })
+        return savedStateOf(boiler)
+      }
+      const restart = (persisted, contactor = true) =>
+        startAt(new Date(Date.now() + MIN).toISOString(), { persisted, contactor })
+
+      test.each(EXAMPLES.flatMap(example => FIRST_MESSAGES.map(order => [...example, order])))(
+        '%s (%s, top %d °C): a restart sends no OFF, order %j', (_, hhmm, top, order) => {
+          const boiler = restart(coldBottomRunAt(hhmm, top), null)
+          sendInOrder(boiler, order, { top, bottom: 28 })
+          expect(boiler.offCommands()).toBe(0)
+          expect(boiler.relay()).toMatchObject({ state: true, reason: 'emergency_heating_bottom_cold' })
+          // The run goes on to 33 °C, as without the restart
+          boiler.bottom(32.9)
+          expect(boiler.offCommands()).toBe(0)
+          boiler.bottom(33)
+          expect(boiler.relay().state).toBe(false)
+          expect(boiler.persistedCache.bottomRun).toBe(false)
+        })
+
+      test.each(EXAMPLES)('%s: the first bottom reading is warm: the element stops', (_, hhmm, top) => {
+        const boiler = restart(coldBottomRunAt(hhmm, top))
+        boiler.top(top)
+        expect(boiler.offCommands()).toBe(0)
+        boiler.bottom(35)
+        expect(boiler.relay().state).toBe(false)
+      })
+
+      test.each(EXAMPLES)('%s: the bottom reading never comes: the element stops after 10 min', (_, hhmm, top) => {
+        const boiler = restart(coldBottomRunAt(hhmm, top))
+        const from = Date.now()
+        while (boiler.relay()?.state !== false && Date.now() - from < HOUR) {
+          boiler.top(top)
+          jest.advanceTimersByTime(10 * 1000)
+        }
+        expect(Date.now() - from).toBeGreaterThanOrEqual(10 * MIN)
+        expect(Date.now() - from).toBeLessThanOrEqual(10 * MIN + 30 * 1000)
+        expect(boiler.relay()).toMatchObject({ state: false, reason: 'input_stale' })
+        expect(boiler.switches()).toBe(1)
+      })
+
+      test('the top limit of the automatic rules still stops it before the bottom reading', () => {
+        const boiler = restart(coldBottomRunAt('12:00', 57))
+        boiler.top(CONFIG.automaticTopStop)
+        expect(boiler.relay()).toMatchObject({ state: false, reason: 'top_at_limit' })
+      })
+
+      test('a run of another rule does not wait in the night hold', () => {
+        const first = startAt(at(MONDAY, '20:58'))
+        first.temperatures({ top: 46, bottom: 35 })
+        expect(first.relay()).toMatchObject({ state: true, reason: 'comfort_heating_insufficient' })
+        const boiler = startAt(at(MONDAY, '21:01'), { persisted: savedStateOf(first), contactor: true })
+        boiler.top(46)
+        expect(boiler.relay()).toMatchObject({ state: false, reason: 'night_tariff_hold' })
+      })
+
+      test('the element is off after the restart: no start without a bottom reading', () => {
+        const boiler = restart(coldBottomRunAt('12:00', 57), false)
+        boiler.top(57)
+        expect(boiler.persistedCache.bottomRun).toBe(false)
+        expect(boiler.switches()).toBe(0)
+      })
+    })
+
+    test('switching the bot off drops both', () => {
+      const bot = require('./boiler-controller')('boilerController', { ...CONFIG, verbose: false })
+      jest.useFakeTimers({ now: new Date(at(MONDAY, '18:57')) })
+      const persistedCache = { controlMode: 'automatic', dayOpenDate: MONDAY, bottomRun: true }
+      bot.start({ mqtt: { subscribe: () => {}, publish: () => {} }, persistedCache })
+      expect(persistedCache).toMatchObject({ dayOpenDate: MONDAY, bottomRun: true })
+      bot.onDisable()
+      expect(persistedCache).toMatchObject({ dayOpenDate: null, bottomRun: false })
     })
   })
 

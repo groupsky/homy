@@ -189,7 +189,12 @@ module.exports = (name, {
       // The evening plan's heating run in progress, kept so a restart does not
       // turn it into a comfort run (#2072): { window: 'plan_day' or
       // 'plan_night', date: the local date it started } or null
-      planRun: null
+      planRun: null,
+      // The local date the evening plan's day window opened on, or null, and
+      // whether the last command was ON for a cold bottom. Kept so a restart
+      // does not switch the running element off and on again (#2152).
+      dayOpenDate: null,
+      bottomRun: false
     },
     migrate: ({ version, defaultState, state }) => {
       return {
@@ -197,7 +202,9 @@ module.exports = (name, {
         eveningBaths: state.eveningBaths ?? defaultState.eveningBaths,
         eveningOverride: state.eveningOverride ?? defaultState.eveningOverride,
         eveningRun: state.eveningRun ?? defaultState.eveningRun,
-        planRun: state.planRun ?? defaultState.planRun
+        planRun: state.planRun ?? defaultState.planRun,
+        dayOpenDate: state.dayOpenDate ?? defaultState.dayOpenDate,
+        bottomRun: state.bottomRun ?? defaultState.bottomRun
       }
     }
   },
@@ -210,6 +217,8 @@ module.exports = (name, {
       for (const timer of timers) clearInterval(timer)
       persistedCache.externalOnSince = null
       setPlanRun(null)
+      setDayOpenDate(null)
+      setBottomRun(false)
       if (contactorState || heaterOn()) {
         // The next start must know this OFF, and an ON still on its way, as
         // the controller's own
@@ -448,6 +457,20 @@ module.exports = (name, {
     // the hold, so a plan that moves a little later does not stop and start
     // the element.
     let dayOpenDate = null
+    // The date from before a restart. It keeps the window open only while the
+    // element runs on; it never opens it for a stopped element.
+    let restoredDayOpenDate = null
+    const setDayOpenDate = (date) => {
+      dayOpenDate = date
+      restoredDayOpenDate = null
+      if (persistedCache.dayOpenDate !== date) persistedCache.dayOpenDate = date
+    }
+    const restoreDayOpenDate = () => {
+      const date = persistedCache.dayOpenDate
+      const valid = typeof date === 'string' && boilerPlan.dayNumber(date) !== null
+      setDayOpenDate(null)
+      if (valid) persistedCache.dayOpenDate = restoredDayOpenDate = date
+    }
     // The run the evening plan started, while the element runs, or null; see
     // persistedCache. While a day run goes on its day window is open, also
     // after a restart, so the restart does not stop it and start it later.
@@ -466,9 +489,18 @@ module.exports = (name, {
       if (periods.hold || periods.nightBoost) return false
       const clock = localAt(ms)
       if (dayOpenDate === clock.date) return true
+      if (restoredDayOpenDate === clock.date && heaterOn()) return true
       if (planRun?.window === 'plan_day' && planRun.date === clock.date && heaterOn()) return true
       const plan = planAt(ms)
       return plan !== null && plan.plannedStartMin !== null && clock.minutes >= plan.plannedStartMin
+    }
+
+    // Whether the last command was ON for a cold bottom, also from before a
+    // restart; see persistedCache
+    let bottomRun = false
+    const setBottomRun = (value) => {
+      bottomRun = value
+      if (persistedCache.bottomRun !== value) persistedCache.bottomRun = value
     }
 
     // Draw detection: the bottom readings of the last `drawWindowMinutes`.
@@ -723,7 +755,7 @@ module.exports = (name, {
       // A plan start that passed the load gate opens the day window for the
       // rest of the day: a plan that moves a little later on the next reading
       // must not stop the element it just started.
-      if (result.decision && result.reason === 'plan_day') dayOpenDate = localAt(Date.now()).date
+      if (result.decision && result.reason === 'plan_day') setDayOpenDate(localAt(Date.now()).date)
       // Only a run the plan starts is a plan run; a comfort run stays one
       if (result.decision && ['plan_day', 'plan_night'].includes(result.reason) && !heaterOn()) {
         setPlanRun({ window: result.reason, date: localAt(Date.now()).date })
@@ -734,6 +766,7 @@ module.exports = (name, {
     const decideAutomatic = () => {
       const now = Date.now()
       if (planRun && !heaterOn()) setPlanRun(null)
+      if (restoredDayOpenDate && !heaterOn()) setDayOpenDate(null)
 
       const heatWindow = heatWindowAt(now)
       if ((heatWindow?.reason ?? null) !== lastWindowReason) {
@@ -773,8 +806,15 @@ module.exports = (name, {
       }
 
       // A plan run near the limit must still stop at its own target.
-      const bottomRun = currentState.lastDecisionReason === 'emergency_heating_bottom_cold' && heaterOn()
-      if (temperatureBottom !== null && temperatureBottom < emergencyMin + (bottomRun ? hysteresis : 0)) {
+      const bottomRunOn = bottomRun && heaterOn()
+      // After a restart a cold-bottom run goes on until the first bottom
+      // reading, so the rules below do not stop it a moment before this rule
+      // starts it again (#2152). Without that reading the old-input rule above
+      // stops it maxInputAgeMs after the start; both top limits above still apply.
+      const bottomCold = temperatureBottom === null
+        ? bottomRunOn
+        : temperatureBottom < emergencyMin + (bottomRunOn ? hysteresis : 0)
+      if (bottomCold) {
         setPlanRun(null)
         return { decision: true, reason: 'emergency_heating_bottom_cold' }
       }
@@ -837,7 +877,7 @@ module.exports = (name, {
       // The day window stays open once the element really runs in it (not
       // when a start is only decided: a load gate may hold it back, and the
       // plan is checked again every tick until then).
-      if (heatWindow && heatWindow.reason === 'plan_day' && heaterOn()) dayOpenDate = localAt(now).date
+      if (heatWindow && heatWindow.reason === 'plan_day' && heaterOn()) setDayOpenDate(localAt(now).date)
       // After a restart a running element stays on, under the plan limit, until
       // the first top and bottom readings are here (and the boiler meter, at
       // most METER_WAIT_MS): with a part of them the rules could stop it and
@@ -1230,6 +1270,7 @@ module.exports = (name, {
       // Any OFF ends the plan run at once, also one from a mode or from someone
       // else: a restart before the next decision must not find it
       if (!decision && planRun) setPlanRun(null)
+      setBottomRun(decision && reason === 'emergency_heating_bottom_cold')
 
       // A contactor that still differs from the decision after a command had
       // time to come back gets the command again (a lost write).
@@ -1291,7 +1332,11 @@ module.exports = (name, {
 
     // Initialize from cache
     loadState()
-    if (planOn) restorePlanRun()
+    if (planOn) {
+      restorePlanRun()
+      restoreDayOpenDate()
+    }
+    setBottomRun(persistedCache.bottomRun === true)
 
     // Subscribe to temperature sensors
     mqtt.subscribe(temperatureTopTopic, (payload) => {
