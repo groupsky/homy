@@ -127,7 +127,8 @@ phase A, the element's phase, has no room for it (see [Load stagger](#load-stagg
    that ended with a hot top does not go on (#1976)
 6. `top < emergencyMin` → ON, `emergency_heating_top_cold`
 7. `bottom < emergencyMin` → ON, `emergency_heating_bottom_cold`.
-   A cold-bottom run continues until the bottom reaches `emergencyMin + hysteresis` (33 °C).
+   A cold-bottom run continues until the bottom reaches `emergencyMin + hysteresis` (33 °C), and after a
+   restart also until the first bottom reading; see "Restart" in [Evening plan](#evening-plan-1985).
 8. In the night tariff hold **and** `top >= nightTariff.floor` (plus `hysteresis` while the element is on):
    a draw was seen and the top is under the draw target → ON, `draw_heating` (#1976); else OFF,
    `night_tariff_hold`
@@ -213,9 +214,20 @@ missing. The day run of an earlier date does not go on.
 **Restart.** While the first readings after a restart are on their way (both temperatures, and in the
 evening the boiler meter for up to 2 min), a running element stays on below the plan limit, whatever
 rule started it, so a restart does not switch it off and on again. The reason is the plan window, or
-`restart_wait_readings` outside of one. The rules before step 13 still come first, so
-a cold-bottom run can still go off and on when the top reading comes before the bottom one; and a day
-window that the plan opened for a run of another rule is not kept (#2152). When one of the two temperatures does not come, the element
+`restart_wait_readings` outside of one. The rules before step 13 still come first.
+
+Two more things are kept in the persistent cache, so that a restart does not switch a running element off and
+on again (#2152):
+
+- `dayOpenDate`: the date the day window opened on. The window stays open after a restart on the same date
+  while the element runs on, also for a run that another rule started and the plan went on with. It ends with
+  that run, or at once when the element is off after the restart: then the plan opens the window again at its
+  planned start.
+- `bottomRun`: the last command was ON for a cold bottom. Such a run goes on (`emergency_heating_bottom_cold`)
+  until the first bottom reading, also in the night hold and with the top over the plan limit, and then to
+  33 °C as usual (rule 7). `maxSafe` and `automaticTopStop` still stop it at once.
+
+When one of the two temperatures does not come, the element
 stops 10 min after the restart (`input_stale`), also while the other one is fresh. When the retained
 readings are already over 10 min old, it stops at once. The same rule stops a run when one of them stops
 coming later: 10 min after its last reading, or sooner with the window.
@@ -449,7 +461,8 @@ Details:
 - **Hysteresis**: the top-up and the boost stop at the target and start again under
   `target - hysteresis` (52 °C), so the 0.1 K jitter of the reading does not switch the contactor.
   The first start in each window ignores that band: a top of 54 °C when the hold ends still gets
-  its boost. After a restart of the bot the window counts as just begun.
+  its boost. After a restart of the bot the window counts as just begun, except a plan day window that was
+  open before the restart and in which the element still runs (#2152).
 - **A draw beats the night hold** (#1976): large draws can come in the hold (21:00–22:15 in winter).
   Before #1976 a draw in the hold did not start the element until the top fell under the 40 °C floor,
   so the element could stay off for the whole hold while the top fell to about 20 °C. Now a draw in the
