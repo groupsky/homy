@@ -411,7 +411,6 @@ module.exports = function createIoniqTpms (name, config = {}) {
       }
 
       const derive = (payload) => {
-
         // Extract the raw wheel tuple in a fixed key order for stable dedupe.
         // Keys stay flat ("fl.psi") purely as an internal fingerprint shape.
         const raw = {}
