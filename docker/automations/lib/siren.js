@@ -123,9 +123,9 @@ module.exports = ({
   //   settings          the settings sent so far, only until `alarm: true`:
   //                     key -> { value, landed, overridden, repeats }
   //   failed            the last `alarm: true` was not sent
-  //   endAt             when the sound should end; null before the first alarm
-  //   latestEnd         after a restart: it ends then at the latest, on the clock of
-  //                     performance.now(), which nobody sets; else null
+  //   endAt             when the sound should end; null before the first alarm. Only
+  //                     saved for a restart, because this clock may be set
+  //   end               the same on the clock of performance.now(), which nobody sets
   //   confirmed         the siren reported `alarm: true` since the last one was sent
   //   everConfirmed     the same, since play()
   //   reportedSounded   onSounded was called
@@ -221,18 +221,20 @@ module.exports = ({
     else fn()
   }
 
-  // The time until the wanted end. endAt is on the clock of the day, which may be
-  // wrong after a restart and may be set right during the sound. So endAt stays
-  // as it is, and latestEnd limits the time.
-  const msLeft = ({ endAt, latestEnd }) =>
-    Math.min(endAt - Date.now(), latestEnd == null ? Infinity : latestEnd - performance.now())
-  const isOver = (run) => run.endAt != null && msLeft(run) <= 0
+  // The time until the wanted end, also right when somebody sets the clock during
+  // the sound
+  const msLeft = (run) => run.end - performance.now()
+  const isOver = (run) => run.end != null && msLeft(run) <= 0
 
   // The time of a sound counts from when its command was sent and not from the
   // call: while the broker is away the command waits for the reconnect, and an
   // `alarm: false` that waits behind it would silence it at once.
   const setEnd = (run, endAt = Date.now() + run.sound.durationSec * 1000) => {
     run.endAt = endAt
+    // The clock may be wrong after a restart, for example after a power cut, and
+    // then the saved end is too far away. More than the whole sound is never left.
+    const wholeMs = run.sound.durationSec > 0 ? run.sound.durationSec * 1000 : Infinity
+    run.end = performance.now() + Math.min(endAt - Date.now(), wholeMs)
     clearTimeout(endTimer)
     endTimer = setTimeout(() => {
       const quiet = run.confirmed && reportedAlarm === false
@@ -269,7 +271,7 @@ module.exports = ({
 
   // The time the siren is told to sound. The end is not known until the first
   // `alarm: true` was sent.
-  const remainingSec = (run) => run.endAt == null ? run.sound.durationSec : Math.ceil(msLeft(run) / 1000)
+  const remainingSec = (run) => run.end == null ? run.sound.durationSec : Math.ceil(msLeft(run) / 1000)
 
   const settingsOf = (sound, durationSec) => [['volume', sound.volume], ['melody', sound.melody], ['duration', durationSec]]
 
@@ -355,7 +357,7 @@ module.exports = ({
     publishAlarm(run, false)
   }
 
-  const isAlmostOver = (run) => run.endAt != null && msLeft(run) <= END_TOLERANCE_MS
+  const isAlmostOver = (run) => run.end != null && msLeft(run) <= END_TOLERANCE_MS
 
   // Somebody else's `alarm` replaced or stopped the sound, so it sounds again
   // for the rest of its time. It does not wait for a report of the siren.
@@ -449,7 +451,7 @@ module.exports = ({
     settings: null,
     failed: false,
     endAt: null,
-    latestEnd: null,
+    end: null,
     confirmed: false,
     everConfirmed: false,
     extended: false,
@@ -568,8 +570,9 @@ module.exports = ({
      * sound when somebody else replaces or stops it, or it stops early. It does
      * so too when the siren does not report within 5 s that it sounds, because
      * somebody else may have stopped it during the restart. Without `sound` it
-     * cannot, because its settings are not known. With `sound` it never lasts
-     * longer than the sound's own length, also when the clock is wrong.
+     * cannot, because its settings are not known. With `sound` it ends at
+     * the latest when the sound's own length has passed since this call, also when
+     * the clock is wrong.
      * @param {?number} endAt the last value of onSoundUntil
      * @param {?object} [sound] its last second value
      */
@@ -596,9 +599,6 @@ module.exports = ({
         fromBefore: !sound,
         stoppedByOther: !sound
       }
-      // The clock may be wrong, for example after a power cut, and then endAt is
-      // too far away
-      if (sound?.durationSec > 0) current.latestEnd = performance.now() + sound.durationSec * 1000
       setEnd(current, endAt)
       if (sound) confirmLater(current)
     },

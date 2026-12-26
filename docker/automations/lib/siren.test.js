@@ -999,27 +999,31 @@ describe('siren', () => {
         expect(fake.siren.state.alarm).not.toBe(true)
       })
 
-      it('the clock is set right 2 s later: a silent siren sounds again for the time that is left', async () => {
+      it.each([
+        [2, 'reports that it sounds', () => reports()],
+        [2, 'reports nothing', () => {}],
+        [7, 'reports nothing', () => {}],
+        [10, 'reports nothing', () => {}]
+      ])('the clock is set right %d s later, the siren %s: a stop works as long as it sounds', async (after, _, report) => {
+        const siren = await restart()
+        report()
+        await seconds(after)
+        jest.setSystemTime(Date.now() + HOUR_MS)
+        await seconds(55 - after)
+        expect(siren.isPlaying()).toBe(true)
+        await siren.silence()
+        expect(payloads().at(-1)).toEqual({ alarm: false })
+        expect(siren.isActive()).toBe(false)
+      })
+
+      it('the clock is set right 2 s later: a siren that was stopped sounds again', async () => {
         const siren = await restart()
         await seconds(2)
         jest.setSystemTime(Date.now() + HOUR_MS)
         await seconds(6.1)
         expect(ownAlarms()).toBe(1)
-        expect(fake.siren.heard.at(-1)).toEqual({ ...HEARD, duration: 35 })
-        expect(siren.isSounding()).toBe(true)
+        expect(fake.siren.heard.at(-1)).toEqual({ ...HEARD, duration: 55 })
         await seconds(60)
-        expect(siren.isActive()).toBe(false)
-      })
-
-      it('the clock is set right 2 s later: the bot still knows that it sounds, and stops it', async () => {
-        const siren = await restart()
-        reports()
-        await seconds(2)
-        jest.setSystemTime(Date.now() + HOUR_MS)
-        await seconds(20)
-        expect(siren.isPlaying()).toBe(true)
-        await siren.silence()
-        expect(payloads()).toEqual([{ alarm: false }])
         expect(siren.isActive()).toBe(false)
       })
     })
