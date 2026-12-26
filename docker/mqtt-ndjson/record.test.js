@@ -5,8 +5,6 @@ const {buildRecord, RAW_LENGTH} = require('./record')
 // inside the record it built.
 const payloadOf = (...args) => buildRecord(...args).record.payload
 
-// Adapted from docker/mqtt-mongo/__tests__/record.test.js: the same stamping and
-// wrapping, so during the overlap the two archives hold the same records.
 describe('buildRecord', () => {
   const now = new Date('2026-07-14T00:00:00.000Z')
 

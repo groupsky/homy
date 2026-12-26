@@ -99,7 +99,7 @@ Multiple interfaces for monitoring and control:
 - **Home Assistant**: Primary UI with device discovery and dashboards (UI only)
 - **Grafana**: Time-series visualization, energy monitoring, and alerting with Telegram notifications
 - **InfluxDB**: Time-series data storage for historical analysis
-- **MongoDB**: MQTT message logging and historical data storage (being retired, #1622)
+- **MongoDB**: raw readings from before the #1622 cut-over; nothing writes to it any more (being retired)
 - **Raw reading files**: every raw reading as daily NDJSON under `RAW_DATA_PATH`; a host-side job turns finished days into Parquet
 
 ## Service Architecture
@@ -115,7 +115,7 @@ Multiple interfaces for monitoring and control:
 ### Data Services  
 - **influxdb**: Time-series database for sensor data
 - **grafana**: Visualization, dashboards, and alerting with Telegram integration
-- **mongo**: MQTT message logging and historical data storage (being retired, #1622)
+- **mongo**: raw readings from before the #1622 cut-over; nothing writes to it any more (being retired)
 - **mongo-express**: Database administration interface
 
 ### Infrastructure Services
@@ -125,9 +125,8 @@ Multiple interfaces for monitoring and control:
 ### Data Pipeline Services
 - **mqtt-influx**: One container running every MQTT to InfluxDB bridge (`INSTANCES`)
   - **mqtt-influx-primary/secondary/tetriary**: Modbus sensor data
-- **mqtt-mongo-ioniq**: Lossless MQTT archive to MongoDB (Ioniq OBD stream); removed at the #1622 cut-over
-- **mqtt-ndjson-ioniq**: Lossless MQTT archive of the same stream to daily NDJSON files, its successor
-- **modbus-serial `ndjson` integration**: every modbus service writes each raw reading to daily NDJSON files too (`<RAW_DATA_PATH>/<stream>/YYYY-MM-DD.<service>.ndjson`); on a bus moved to ya-modbus, its adapter writes them
+- **mqtt-ndjson-ioniq**: MQTT archive of the Ioniq OBD stream to daily NDJSON files
+- **modbus-serial `ndjson` integration**: every modbus service writes each raw reading to daily NDJSON files (`<RAW_DATA_PATH>/<stream>/YYYY-MM-DD.<service>.ndjson`); on a bus moved to ya-modbus, its adapter writes them
 - **historian-***: Manual data migration utilities
 - **weather**: Outdoor weather (current, forecast, history) from the Open-Meteo web API to InfluxDB, and the current temperature retained on MQTT `homy/weather/current` for the living-room thermostat (`docker/weather/CLAUDE.md`)
 - **sunseeker-monitoring**: The lawn mower's vendor MQTT messages to `sunseeker_*` in InfluxDB, and its rain sensor state retained on the local MQTT `homy/mower/rain` for Home Assistant (`docker/sunseeker-monitoring/CLAUDE.md`)

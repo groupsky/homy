@@ -18,7 +18,7 @@ Multiple modbus-serial services run for different buses:
 ### Data Flow
 ```
 Modbus Device → Serial/TCP → Device Driver → integrations: InfluxDB direct write,
-                                             MQTT, MongoDB, daily NDJSON files
+                                             MQTT, daily NDJSON files
 ```
 
 ## InfluxDB Integration
@@ -176,15 +176,15 @@ JSON line, to a daily file:
 
     <RAW_DIR>/<stream>/YYYY-MM-DD.<service>.ndjson
 
-It replaces the `mongodb` integration (MongoDB is being retired, #1622). Until
-the cut-over both run, and they must hold the same readings. A host-side job
+It replaced the `mongodb` integration (MongoDB is being retired, #1622). No
+config uses `integrations/mongodb.js` any more. A host-side job
 turns finished days into Parquet; the service never compresses or deletes a file.
 
 Each config file sets it from three environment variables, all set per service
 in `docker-compose.yml`:
 
 - `RAW_DIR` — where `${RAW_DATA_PATH}` is mounted (`/data/raw`).
-- `COLLECTION` — the stream, the same name as the Mongo collection.
+- `COLLECTION` — the stream, the same name as the older Mongo collection.
 - `SERVICE_NAME` — the compose service name. `monitoring` and `solar` both write
   the `monitoring` stream; the service name keeps them in separate files, so
   every file has exactly one writer.
@@ -199,8 +199,9 @@ subdirectory of `DATA_PATH` on the same ZFS dataset (see `docs/DEPLOYMENT.md`,
 "Where state lives").
 
 **The line.** The same fields as the Mongo document, **without `_id`**. index.js
-hands the same object to every integration, and the `mongodb` integration's
-`insertOne` adds `_id` to it, so `ndjson.js` drops `_id` explicitly, in whatever
+hands the same object to every integration, and the unused `mongodb`
+integration's `insertOne` would add `_id` to it, so `ndjson.js`
+drops `_id` explicitly, in whatever
 order the integrations run, without changing the shared object. The day is the
 **UTC** day of the reading's `_tz`. A reading taken just before midnight but
 written just after goes to the previous day's file, so the host-side job must
@@ -208,8 +209,7 @@ leave a day alone for a short while after it ends. (Here the day is always the
 UTC day of `_tz`, as #1622 says: `_tz` is stamped by this process. Only
 `docker/mqtt-ndjson` narrows the rule, for `_tz` values a producer sent.)
 
-Where the line and the Mongo document can differ, which matters when the
-overlap compares contents and not just counts:
+Where the line and an older Mongo document of the same reading can differ:
 
 - JSON has no `NaN` or `Infinity`: a driver value like that is written as
   `null`, where MongoDB kept the number.
