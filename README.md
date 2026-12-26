@@ -111,7 +111,7 @@ this project, and that client cannot connect. Write the files again:
 
 ```bash
 docker compose exec vpn rm /config/wg_confs/wg0.conf
-docker compose restart vpn
+docker compose up -d --force-recreate vpn
 ```
 
 ### Security
