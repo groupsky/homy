@@ -1211,9 +1211,9 @@ Fork PRs have restricted capabilities for security:
 No job gets more rights for a fork, and the workflow must never use `pull_request_target`: it would run the fork's code
 with a token that can write (#2130).
 
-**Manual Fork PR Image Publishing:**
+**Manual run with an extra image tag:**
 
-Use `workflow_dispatch` with `publish_pr_images=true` to manually publish fork PR images:
+Use `workflow_dispatch` with `publish_pr_images=true` to push the images of a branch of this repository with an extra tag:
 
 ```yaml
 inputs:
