@@ -634,7 +634,7 @@ restore_previous_code() {
         update_submodules
         return 0
     fi
-    error "Could not put the code back to $PREV_HEAD: the running containers may read the config of $NEW_VERSION"
+    error "Could not put the code back to $PREV_HEAD: the running containers may read the config of another version"
     local blocked="Further deploys are blocked ($(basename "$DEPLOY_BLOCK_FILE"))."
     if ! block_deploys "the deploy stopped before restarting anything, and the code could not be put back to $PREV_HEAD" \
         "The running containers read their config from this checkout. Put it back:
@@ -642,13 +642,20 @@ restore_previous_code() {
   2. rm $DEPLOY_BLOCK_FILE"; then
         blocked="Further deploys are NOT blocked: $(basename "$DEPLOY_BLOCK_FILE") could not be written."
     fi
-    notify "CRITICAL: Deployment of $(format_version_short "$NEW_VERSION") stopped, and the code could NOT be put back to $(format_version_short "$PREV_HEAD"). Nothing was restarted, but the running containers may read the new config. $blocked"
+    notify "CRITICAL: Deployment of $(format_version_short "$NEW_VERSION") stopped, and the code could NOT be put back to $(format_version_short "$PREV_HEAD"). Nothing was restarted, but the running containers may read the config of another version. $blocked"
 }
 
 if [ -z "$IMAGE_TAG" ]; then
     if ! update_code; then
         error "Failed to update code to origin/master"
-        notify "Deployment failed: could not update code"
+        # The checkout of master may have worked before the pull failed: with the
+        # host on a detached commit, the running containers would then read the
+        # config of the local master (#2126)
+        if [ "$(git rev-parse HEAD 2>/dev/null)" != "$PREV_HEAD" ]; then
+            CODE_UPDATED=1
+        fi
+        restore_previous_code
+        notify "Deployment failed: could not update code. Nothing was restarted."
         exit 1
     fi
     CODE_UPDATED=1
@@ -1016,16 +1023,31 @@ provision_ha() {
 if [ "$GATE_RC" -eq 0 ]; then
     log "Deployment successful!"
 
-    # Save previous version before updating
+    # Save previous version before updating. A file that cannot be written (a
+    # full disk, a wrong owner) must not end the script here: the next deploy
+    # would compare with the wrong version, and nobody would know (#2126)
+    UNSAVED=()
     if [ "$CURRENT_VERSION" != "unknown" ]; then
-        save_previous_version "$CURRENT_VERSION"
-        log "Previous version saved: $CURRENT_VERSION"
+        if save_previous_version "$CURRENT_VERSION"; then
+            log "Previous version saved: $CURRENT_VERSION"
+        else
+            UNSAVED+=("$CURRENT_VERSION to $(basename "$PREVIOUS_VERSION_FILE")")
+        fi
     fi
 
-    save_deployed_version "$NEW_VERSION"
+    if ! save_deployed_version "$NEW_VERSION"; then
+        UNSAVED+=("$NEW_VERSION to $(basename "$VERSION_FILE")")
+    fi
     HA_PROVISION_NOTE=""
     provision_ha
     log "HA provision: $HA_PROVISION_NOTE"
+    if [ "${#UNSAVED[@]}" -gt 0 ]; then
+        UNSAVED_TEXT=$(printf '%s, and ' "${UNSAVED[@]}")
+        UNSAVED_TEXT="write ${UNSAVED_TEXT%, and }"
+        error "The deployment is done and healthy, but the version could not be recorded. By hand, before the next deploy: $UNSAVED_TEXT (in $PROJECT_DIR)"
+        notify "Deployment of $SHORT_NEW is done and healthy, but the version could not be recorded. By hand, before the next deploy: $UNSAVED_TEXT. (recreated: ${CHANGED[*]:-none}; snapshot: $SNAPSHOT_NOTE; $HA_PROVISION_NOTE)"
+        exit 1
+    fi
     notify "Deployment successful: $SHORT_NEW (recreated: ${CHANGED[*]:-none}; snapshot: $SNAPSHOT_NOTE; $HA_PROVISION_NOTE)"
     cleanup_old_logs "$DEPLOY_LOG_DIR" "deploy-*.log" 30
     log "Deployment complete."
