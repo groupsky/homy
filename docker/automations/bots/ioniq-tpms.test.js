@@ -1049,6 +1049,254 @@ describe('ioniq-tpms bot', () => {
     })
   })
 
+  describe('a drive with one silent sensor (issue #2151)', () => {
+    let httpPost
+    const NAMES = ['fl', 'fr', 'rl', 'rr']
+    const messages = () => httpPost.mock.calls.map((c) => c[1].message)
+
+    // The car and its app on the simulated clock: a speed reading every 30 s,
+    // and each minute a frame. `lastChange` is when each wheel last changed in
+    // this drive, as the app keeps it.
+    let car
+    const startBot = async (cache = makeCache(), overrides = {}) => {
+      mqtt = makeMqtt()
+      persistedCache = cache
+      bot = createIoniqTpms('ioniq-tpms', { ...config, httpPost, ...overrides })
+      await bot.start({ mqtt, persistedCache })
+    }
+    const sendFrame = async (changed, extra = {}) => {
+      const f = { _type: 'ioniq', group: 'tpms', state: 'active', ts: Date.now(), changed, ...extra }
+      for (const w of changed) {
+        car.lastChange[w] = Date.now()
+        car.psi[w] = car.psi[w] === 36 ? 36.2 : 36 // a new value each time
+      }
+      for (const w of NAMES) {
+        const at = car.lastChange[w]
+        f[w] = { psi: car.psi[w], c: car.temps[w], age_ms: at === undefined ? null : Date.now() - at }
+      }
+      f.all_seen = NAMES.every((w) => car.lastChange[w] !== undefined) ? 1 : 0
+      await mqtt._trigger(TPMS, f)
+    }
+    // `wheels`: who sends in each minute, a list or a function of the minute
+    const drive = async (minutes, wheels, { kph = 60 } = {}) => {
+      for (let m = 0; m < minutes; m++) {
+        for (let i = 0; i < 2; i++) {
+          await mqtt._trigger(SPEED, { speed_kph: kph })
+          await jest.advanceTimersByTimeAsync(30 * 1000)
+        }
+        await mqtt._trigger(SPEED, { speed_kph: kph })
+        await sendFrame(typeof wheels === 'function' ? wheels(m) : wheels)
+      }
+    }
+    // The app starts again at each park
+    const park = async (ms) => {
+      await mqtt._trigger(SPEED, { speed_kph: 0 })
+      car.lastChange = {}
+      await jest.advanceTimersByTimeAsync(ms)
+      await sendFrame([])
+    }
+
+    beforeEach(async () => {
+      jest.useFakeTimers()
+      httpPost = jest.fn().mockResolvedValue({ ok: true })
+      car = {
+        lastChange: {},
+        temps: { fl: 30, fr: 31, rl: 30, rr: 55 },
+        psi: { fl: 36, fr: 36, rl: 36, rr: 36 }
+      }
+      await startBot()
+    })
+    afterEach(() => { jest.useRealTimers() })
+
+    describe('hot wheel', () => {
+      it('compares the wheels that send after 10 min of driving, without the silent one', async () => {
+        // fl is hot; rr is silent and still shows 55 °C of an earlier drive
+        car.temps = { fl: 50, fr: 31, rl: 29, rr: 55 }
+        await drive(9, ['fl', 'fr', 'rl'])
+        expect(excessCount(mqtt)).toBe(0)
+        await drive(2, ['fl', 'fr', 'rl'])
+        expect(published(mqtt, 'tire_fl_temp_excess').value).toBe(20)
+        expect(published(mqtt, 'tire_fr_temp_excess').value).toBe(-8.5)
+        expect(published(mqtt, 'tire_rr_temp_excess')).toBeUndefined()
+      })
+
+      it('keeps a wheel with an old age out of the comparison', async () => {
+        // rl sends for the last time at minute 1, so its age passes the window
+        await drive(20, (m) => m < 2 ? ['fl', 'fr', 'rl'] : ['fl', 'fr'])
+        mqtt.publish.mockClear()
+        await drive(1, ['fl', 'fr'])
+        expect(published(mqtt, 'tire_fl_temp_excess').value).toBe(-1)
+        expect(published(mqtt, 'tire_rl_temp_excess')).toBeUndefined()
+      })
+
+      it('still compares the others when a sensor stops in the middle of a drive', async () => {
+        await drive(5, NAMES)
+        car.temps.fl = 50
+        await drive(12, ['fl', 'fr', 'rl'])
+        mqtt.publish.mockClear()
+        await drive(1, ['fl', 'fr', 'rl'])
+        expect(published(mqtt, 'tire_fl_temp_excess').value).toBe(19.5)
+        expect(published(mqtt, 'tire_rr_temp_excess')).toBeUndefined()
+      })
+
+      it('gives nothing when only one wheel sends', async () => {
+        await drive(30, ['fl'])
+        expect(excessCount(mqtt)).toBe(0)
+      })
+
+      it('waits the 10 min again in each drive', async () => {
+        await drive(15, ['fl', 'fr', 'rl'])
+        await park(HOUR)
+        mqtt.publish.mockClear()
+        await drive(9, ['fl', 'fr', 'rl'])
+        expect(excessCount(mqtt)).toBe(0)
+        await drive(2, ['fl', 'fr', 'rl'])
+        expect(excessCount(mqtt)).toBeGreaterThan(0)
+      })
+
+      it('compares nothing while the car stands, however long a wheel is silent', async () => {
+        await drive(60, ['fl', 'fr', 'rl'], { kph: 0 })
+        expect(excessCount(mqtt)).toBe(0)
+      })
+
+      it('takes the wheel back when it sends again', async () => {
+        await drive(15, ['fl', 'fr', 'rl'])
+        car.temps.rr = 32
+        await drive(1, NAMES)
+        expect(published(mqtt, 'tire_rr_temp_excess').value).toBe(1.67)
+      })
+    })
+
+    describe('report', () => {
+      it('sends one message after 60 min of driving, and no second one', async () => {
+        await drive(59, ['fl', 'fr', 'rl'])
+        expect(httpPost).not.toHaveBeenCalled()
+        await drive(120, ['fl', 'fr', 'rl'])
+        expect(httpPost).toHaveBeenCalledTimes(1)
+        expect(httpPost.mock.calls[0][1].source).toBe('ioniq-tpms')
+        expect(messages()[0]).toContain('RR (rear-right)')
+        expect(messages()[0]).not.toMatch(/FL|FR|RL/)
+      })
+
+      it('adds up short drives, and a restart neither forgets nor repeats', async () => {
+        for (let d = 0; d < 3; d++) {
+          await drive(15, ['fl', 'fr', 'rl'])
+          await park(8 * HOUR)
+        }
+        await startBot(JSON.parse(JSON.stringify(persistedCache)))
+        expect(httpPost).not.toHaveBeenCalled()
+        await drive(20, ['fl', 'fr', 'rl'])
+        expect(httpPost).toHaveBeenCalledTimes(1)
+        await startBot(JSON.parse(JSON.stringify(persistedCache)))
+        await drive(90, ['fl', 'fr', 'rl'])
+        expect(httpPost).toHaveBeenCalledTimes(1)
+      })
+
+      it('reports a sensor that stops in the middle of a drive', async () => {
+        await drive(5, NAMES)
+        await drive(62, ['fl', 'fr', 'rl'])
+        expect(httpPost).toHaveBeenCalledTimes(1)
+      })
+
+      it('puts two silent wheels in one message', async () => {
+        await drive(65, ['fl', 'fr'])
+        expect(httpPost).toHaveBeenCalledTimes(1)
+        expect(messages()[0]).toContain('RL (rear-left), RR (rear-right)')
+      })
+
+      it('reports again only after the wheel was heard and then silent again', async () => {
+        await drive(65, ['fl', 'fr', 'rl'])
+        await drive(1, NAMES)
+        await drive(55, ['fl', 'fr', 'rl'])
+        expect(httpPost).toHaveBeenCalledTimes(1)
+        await drive(10, ['fl', 'fr', 'rl'])
+        expect(httpPost).toHaveBeenCalledTimes(2)
+      })
+
+      it('tries again when the message could not be sent', async () => {
+        jest.spyOn(console, 'error').mockImplementation(() => {})
+        httpPost.mockRejectedValueOnce(new Error('down')).mockResolvedValueOnce({ ok: false, status: 502 })
+        await drive(70, ['fl', 'fr', 'rl'])
+        expect(httpPost).toHaveBeenCalledTimes(3)
+        console.error.mockRestore()
+      })
+
+      it.each([
+        ['a parked car', () => drive(180, ['fl', 'fr', 'rl'], { kph: 0 })],
+        ['no speed telemetry', async () => {
+          for (let m = 0; m < 180; m++) {
+            await jest.advanceTimersByTimeAsync(MIN)
+            await sendFrame(['fl', 'fr', 'rl'])
+          }
+        }],
+        ['a sensor that wakes 9 min late in each drive', async () => {
+          for (let d = 0; d < 20; d++) {
+            await drive(20, (m) => m < 9 ? ['fl', 'fr', 'rl'] : NAMES)
+            await park(8 * HOUR)
+          }
+        }],
+        ['drives that end before a late sensor wakes', async () => {
+          for (let d = 0; d < 20; d++) {
+            await drive(6, ['fl', 'fr', 'rl'])
+            await park(8 * HOUR)
+          }
+        }],
+        ['a wheel that lags 16 min all the time', () => drive(180, (m) => m % 16 === 0 ? NAMES : ['fl', 'fr', 'rl'])],
+        ['all wheels silent, then one after the other', async () => {
+          await drive(120, [])
+          await drive(1, ['fl'])
+          await drive(5, ['fl', 'fr', 'rl'])
+          await drive(1, NAMES)
+        }],
+        ['a drive without tyre frames, then one wheel after the other', async () => {
+          for (let i = 0; i < 240; i++) {
+            await mqtt._trigger(SPEED, { speed_kph: 60 })
+            await jest.advanceTimersByTimeAsync(30 * 1000)
+          }
+          await drive(5, ['fl', 'fr', 'rl'])
+          await drive(1, NAMES)
+        }],
+        ['speed readings hours apart', async () => {
+          for (let i = 0; i < 30; i++) {
+            await mqtt._trigger(SPEED, { speed_kph: 60 })
+            await jest.advanceTimersByTimeAsync(HOUR)
+            await sendFrame(['fl', 'fr', 'rl'])
+          }
+        }]
+      ])('sends nothing for %s', async (_, scenario) => {
+        await scenario()
+        expect(httpPost).not.toHaveBeenCalled()
+      })
+
+      it('sends nothing while the bot is off', async () => {
+        mqtt = makeMqtt()
+        await createIoniqTpms('ioniq-tpms', { ...config, httpPost })
+          .start({ mqtt, persistedCache: makeCache(), isEnabled: () => false })
+        await drive(70, ['fl', 'fr', 'rl'])
+        expect(httpPost).not.toHaveBeenCalled()
+      })
+
+      it('honours silentWheelMs and silentWheelReportMs', async () => {
+        await startBot(makeCache(), { silentWheelMs: 2 * MIN, silentWheelReportMs: 5 * MIN })
+        await drive(4, ['fl', 'fr', 'rl'])
+        expect(excessCount(mqtt)).toBeGreaterThan(0)
+        expect(httpPost).not.toHaveBeenCalled()
+        await drive(3, ['fl', 'fr', 'rl'])
+        expect(httpPost).toHaveBeenCalledTimes(1)
+      })
+
+      it('migrates a cache of version 3', () => {
+        const { version, default: defaultState, migrate } = bot.persistedCache
+        expect(version).toBe(4)
+        const state = migrate({ defaultState, state: { lastRaw: null, wheelChangedAt: { fl: 1 }, coldstartDay: { fl: 'x' } } })
+        expect(state).toEqual({
+          lastRaw: null, wheelChangedAt: { fl: 1 }, coldstartDay: { fl: 'x' }, silentMs: {}, silentReported: {}
+        })
+        expect(state.silentMs).not.toBe(defaultState.silentMs)
+      })
+    })
+  })
+
   describe('settings of 0 (issue #1417)', () => {
     const startWith = async (overrides) => {
       mqtt = makeMqtt()

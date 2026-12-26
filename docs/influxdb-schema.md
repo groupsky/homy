@@ -382,7 +382,8 @@ because it is the sensor that fails — issue #1472)
     substance by the #1479 compensation change: this is a difference between four wheels normalized
     the same way, so the reference temperature and most of the formula cancel.
   - `derived/tire_<w>_temp_excess` (`w` ∈ `fl`,`fr`,`rl`,`rr`) — `ioniq-tpms`: `value` = wheel
-    temperature minus the mean temperature of the other three wheels (°C). Grafana
+    temperature minus the mean temperature of the other wheels (°C). A wheel whose sensor is silent
+    for 10 min of driving is left out: it gets no point and does not count in the mean (#2151). Grafana
     `ioniq-tpms-<w>-temp-excess` alerts on `value > 8`.
   - `derived/cell_spread_mv` — a bot-produced `group` value (not from the logger): the
     `ioniq-cell-health` automations bot publishes field `value` = `(cell_max_v − cell_min_v) · 1000`

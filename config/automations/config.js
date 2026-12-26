@@ -716,6 +716,10 @@ module.exports = {
       // Overnight is far longer than 6 h; shortening this admits tyres that
       // have not yet equilibrated with ambient and reads them high.
       coldstartMinParkMs: 21600000,             // 6 h
+      // Silent sensor (issue #2151), in driving time without a new value of the
+      // wheel while other wheels send theirs.
+      silentWheelMs: 600000,                    // 10 min in one drive: compare the others without it
+      silentWheelReportMs: 3600000,             // 60 min over all drives: one Telegram message
     },
     ioniqCellHealth: {
       type: 'ioniq-cell-health',
