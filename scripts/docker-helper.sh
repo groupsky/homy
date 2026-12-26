@@ -88,7 +88,14 @@ supports_json_format() {
 # - DOCKER_COMPOSE_CMD is readonly
 # - Only set by detect_docker_compose() with hardcoded safe values
 # - Not user-controllable
+# `ps` only reads the state, so it gets a time limit (STATUS_TIMEOUT, seconds):
+# a docker that hangs there must not hold back the recovery and the notices after
+# it (#2143).
 dc_run() {
+    if [ "${1:-}" = ps ]; then
+        timeout -k 5 "${STATUS_TIMEOUT:-60}" $DOCKER_COMPOSE_CMD "$@"
+        return
+    fi
     $DOCKER_COMPOSE_CMD "$@"
 }
 
@@ -179,10 +186,11 @@ error() {
 }
 
 # tee into a log file for a pipeline whose status matters: with pipefail, a log
-# that cannot be written (a full disk) must not make a good command look failed
+# that cannot be written (a full disk) must not make a good command look failed.
+# -i: Ctrl-C reaches tee too, and without a reader the command would be cut off
 # Usage: command 2>&1 | tee_log <log file>
 tee_log() {
-    tee -a "$1" || true
+    tee -i -a "$1" || true
 }
 
 # Confirmation prompt with y/N response

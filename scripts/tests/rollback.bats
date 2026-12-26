@@ -256,6 +256,18 @@ EOF
     done
 }
 
+@test "rollback.sh: Ctrl-C does not cut off the stop, so the start after it reaches every container (#2143)" {
+    record_notices
+    # Ctrl-C reaches the whole process group of the terminal
+    echo 'kill -INT -- "-$ROLLBACK_PID"; sleep 1' > "$MOCK_DIR/stop.sh"
+    echo 'cp "$MOCK_DIR/containers.json" "$MOCK_DIR/before-start.json"' > "$MOCK_DIR/start.sh"
+    run setsid --wait bash -c 'export ROLLBACK_PID=$$; exec scripts/rollback.sh -y 2024_01_27_120000'
+    assert_failure
+    assert_equal "$(jq -r '.[0].State.Status' "$MOCK_DIR/before-start.json")" exited
+    assert_equal "$(container_status)" running
+    assert_one_critical "stopped while stopping the services"
+}
+
 @test "rollback.sh: a start that fails after an interrupted stop is reported (#2143)" {
     record_notices
     echo 'kill -TERM $ROLLBACK_PID' > "$MOCK_DIR/stop.sh"
@@ -273,7 +285,7 @@ EOF
         rollback
         assert_failure
         assert_equal "$(container_status)" running
-        assert_one_critical "the databases are restored, but the previous version was not started"
+        assert_one_critical "the previous version may be partly or fully started"
     done
 }
 
@@ -285,6 +297,15 @@ EOF
     assert_failure
     assert_equal "$(container_status)" running
     assert_one_critical "the databases are restored"
+}
+
+@test "rollback.sh: a signal after a failed up and a failed start still says that services may be down (#2143)" {
+    record_notices
+    touch "$MOCK_DIR/up.1.fail" "$MOCK_DIR/fail-start"
+    echo 'echo "kill -TERM \$ROLLBACK_PID" > "$MOCK_DIR/ps.sh"' > "$MOCK_DIR/up.1.sh"
+    rollback
+    assert_failure
+    assert_one_critical "services may be DOWN"
 }
 
 @test "rollback.sh: a signal while the last notice is sent does not cut it off or send another (#2143)" {
@@ -299,7 +320,6 @@ EOF
 @test "rollback.sh: a ps that hangs does not hold back the CRITICAL notice (#2143)" {
     record_notices
     touch "$MOCK_DIR/up.1.fail"
-    # only after the start: the health helpers use ps too
     echo 'echo "exec sleep 60" > "$MOCK_DIR/ps.sh"' > "$MOCK_DIR/start.sh"
     export STATUS_TIMEOUT=1
     SECONDS=0
@@ -307,4 +327,21 @@ EOF
     assert_failure
     [ "$SECONDS" -lt 30 ]
     assert_one_critical "the previous version did not start"
+}
+
+@test "rollback.sh: a ps that hangs in the health check or before the restore is reported (#2143)" {
+    export STATUS_TIMEOUT=1
+    record_notices
+    echo 'echo "exec sleep 60" > "$MOCK_DIR/ps.sh"' > "$MOCK_DIR/up.1.sh"
+    rollback
+    assert_failure
+    assert_one_critical "services unhealthy"
+
+    rm "$MOCK_DIR/notify.log"
+    echo "exec sleep 60" > "$MOCK_DIR/ps.sh"
+    rollback
+    assert_failure
+    run cat "$MOCK_DIR/notify.log"
+    assert_output --partial "CRITICAL: Rollback backup restoration failed"
+    assert_equal "$(container_status)" running
 }

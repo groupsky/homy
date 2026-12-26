@@ -121,15 +121,6 @@ final_notice() {
     notify "$1"
 }
 
-# The state of the containers, for the log. Docker may hang, and a notice comes
-# after this, so it has a time limit.
-# Usage: log_services_status [docker compose ps args...]
-STATUS_TIMEOUT="${STATUS_TIMEOUT:-60}"
-log_services_status() {
-    log "Services status:"
-    COMPOSE_TIMEOUT="$STATUS_TIMEOUT" dc_timeout ps "$@" 2>&1 | tee_log "$ROLLBACK_LOG" || true
-}
-
 # Load secrets for notifications (optional)
 load_notification_secrets
 
@@ -203,10 +194,13 @@ fi
 
 # Stop current services
 log "Stopping services..."
-# Before the stop: one that fails or is interrupted has stopped a part of them
+# Before the stop: one that fails or is interrupted has stopped a part of them.
+# dc_timeout runs it in its own process group, so Ctrl-C does not cut it off:
+# docker would go on stopping a slow container (influxdb) in the background, and
+# the start after it would skip that one as still running.
 mark_services_stopped
 EMERGENCY_NOTICE="CRITICAL: Rollback to $BACKUP_NAME stopped while stopping the services. Nothing was restored."
-dc_run stop
+dc_timeout stop
 
 # Restore database backup using restore.sh (services already stopped, don't start after)
 log "Restoring databases from backup: $BACKUP_NAME"
@@ -253,6 +247,7 @@ fi
 
 # Start services
 log "Starting services with previous version..."
+EMERGENCY_NOTICE="CRITICAL: Rollback to $BACKUP_NAME stopped while starting the previous version: the databases are restored, and the previous version may be partly or fully started. Check the services and $(basename "$VERSION_FILE")."
 if ! COMPOSE_FILE="$(compose_base_files)" dc_timeout up -d --no-build --pull never 2>&1 | tee_log "$ROLLBACK_LOG"; then
     error "Starting the previous version failed; starting the containers that exist"
     # The containers up did not reach are still stopped. `start` runs them on
@@ -267,8 +262,11 @@ if ! COMPOSE_FILE="$(compose_base_files)" dc_timeout up -d --no-build --pull nev
     fi
     # Tried already: keep the EXIT trap from starting them a second time
     mark_services_running
-    log_services_status -a
-    final_notice "CRITICAL: Rollback to $BACKUP_NAME FAILED - the databases are restored, but the previous version did not start. $START_NOTE"
+    # Held for the trap until it is sent: a signal may come during the ps
+    EMERGENCY_NOTICE="CRITICAL: Rollback to $BACKUP_NAME FAILED - the databases are restored, but the previous version did not start. $START_NOTE"
+    log "Services status:"
+    dc_run ps -a 2>&1 | tee_log "$ROLLBACK_LOG" || true
+    final_notice "$EMERGENCY_NOTICE"
     log "Manual intervention required. Check the services, then docs/DEPLOYMENT.md (rollback.sh)."
     exit 1
 fi
@@ -293,7 +291,8 @@ if wait_for_health; then
     final_notice "Rollback completed successfully to $BACKUP_NAME (version: $(format_version_short "$PREV_VERSION"))"
 else
     error "Rollback health check failed"
-    log_services_status
+    log "Services status:"
+    dc_run ps 2>&1 | tee_log "$ROLLBACK_LOG" || true
 
     final_notice "CRITICAL: Rollback to $BACKUP_NAME FAILED - services unhealthy"
 
