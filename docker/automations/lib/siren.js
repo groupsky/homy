@@ -123,7 +123,9 @@ module.exports = ({
   //   settings          the settings sent so far, only until `alarm: true`:
   //                     key -> { value, landed, overridden, repeats }
   //   failed            the last `alarm: true` was not sent
-  //   endAt             when the sound should end; null before the first alarm
+  //   endAt             when the sound should end; null before the first alarm. Only
+  //                     saved for a restart, because this clock may be set
+  //   end               the same on the clock of performance.now(), which nobody sets
   //   confirmed         the siren reported `alarm: true` since the last one was sent
   //   everConfirmed     the same, since play()
   //   reportedSounded   onSounded was called
@@ -219,18 +221,27 @@ module.exports = ({
     else fn()
   }
 
+  // The time until the wanted end, also right when somebody sets the clock during
+  // the sound
+  const msLeft = (run) => run.end - performance.now()
+  const isOver = (run) => run.end != null && msLeft(run) <= 0
+
   // The time of a sound counts from when its command was sent and not from the
   // call: while the broker is away the command waits for the reconnect, and an
   // `alarm: false` that waits behind it would silence it at once.
   const setEnd = (run, endAt = Date.now() + run.sound.durationSec * 1000) => {
     run.endAt = endAt
+    // The clock may be wrong after a restart, for example after a power cut, and
+    // then the saved end is too far away. More than the whole sound is never left.
+    const wholeMs = run.sound.durationSec > 0 ? run.sound.durationSec * 1000 : Infinity
+    run.end = performance.now() + Math.min(endAt - Date.now(), wholeMs)
     clearTimeout(endTimer)
     endTimer = setTimeout(() => {
       const quiet = run.confirmed && reportedAlarm === false
       finish()
       onSoundUntil?.(null)
       if (!quiet) sendStop()
-    }, endAt - Date.now() + END_TOLERANCE_MS)
+    }, msLeft(run) + END_TOLERANCE_MS)
   }
 
   // A bot that is disabled in the middle of the messages must not go on with
@@ -244,7 +255,7 @@ module.exports = ({
   const confirmLater = (run) => {
     clearTimeout(confirmTimer)
     confirmTimer = setTimeout(() => {
-      if ((run.confirmed && !run.failed && !run.replaced) || run.stoppedByOther || (run.endAt != null && Date.now() >= run.endAt)) return
+      if ((run.confirmed && !run.failed && !run.replaced) || run.stoppedByOther || isOver(run)) return
       if (dropWhenDisabled()) return
       // Not known what the siren did while the service was down
       if (run.resumed) sendSettings()
@@ -260,7 +271,7 @@ module.exports = ({
 
   // The time the siren is told to sound. The end is not known until the first
   // `alarm: true` was sent.
-  const remainingSec = (run) => run.endAt == null ? run.sound.durationSec : Math.ceil((run.endAt - Date.now()) / 1000)
+  const remainingSec = (run) => run.end == null ? run.sound.durationSec : Math.ceil(msLeft(run) / 1000)
 
   const settingsOf = (sound, durationSec) => [['volume', sound.volume], ['melody', sound.melody], ['duration', durationSec]]
 
@@ -333,7 +344,7 @@ module.exports = ({
     const settings = run.settings
     run.settings = null
     // A repeat after an early stop: its time may be over by now
-    if (run.alarmSent && (run.stoppedByOther || (run.endAt != null && Date.now() >= run.endAt))) return
+    if (run.alarmSent && (run.stoppedByOther || isOver(run))) return
     // The own message did not come back, or a repeat of it failed, so the
     // other value may still be on the siren. Not awaited, like every setting.
     for (const [key, { value, overridden }] of settings) {
@@ -346,7 +357,7 @@ module.exports = ({
     publishAlarm(run, false)
   }
 
-  const isAlmostOver = (run) => run.endAt != null && Date.now() >= run.endAt - END_TOLERANCE_MS
+  const isAlmostOver = (run) => run.end != null && msLeft(run) <= END_TOLERANCE_MS
 
   // Somebody else's `alarm` replaced or stopped the sound, so it sounds again
   // for the rest of its time. It does not wait for a report of the siren.
@@ -374,7 +385,7 @@ module.exports = ({
     const waitMs = goAt - Date.now()
     // The settings take some seconds too, so after such a wait almost nothing of
     // the sound would be left
-    const isTooLate = goAt >= run.endAt - 2 * END_TOLERANCE_MS
+    const isTooLate = waitMs >= msLeft(run) - 2 * END_TOLERANCE_MS
     if (waitMs <= 0 || isTooLate) return go()
     run.replayWaits = true
     replayTimer = setTimeout(go, waitMs)
@@ -440,6 +451,7 @@ module.exports = ({
     settings: null,
     failed: false,
     endAt: null,
+    end: null,
     confirmed: false,
     everConfirmed: false,
     extended: false,
@@ -531,7 +543,7 @@ module.exports = ({
     isActive: () => current != null,
 
     // True from play() until the wanted end of the sound
-    isSounding: () => current != null && (current.endAt == null || Date.now() < current.endAt),
+    isSounding: () => current != null && !isOver(current),
 
     // The same, but false after somebody else turned the siren off and the sound
     // does not start again
@@ -558,7 +570,9 @@ module.exports = ({
      * sound when somebody else replaces or stops it, or it stops early. It does
      * so too when the siren does not report within 5 s that it sounds, because
      * somebody else may have stopped it during the restart. Without `sound` it
-     * cannot, because its settings are not known.
+     * cannot, because its settings are not known. With `sound` it ends at
+     * the latest when the sound's own length has passed since this call, also when
+     * the clock is wrong.
      * @param {?number} endAt the last value of onSoundUntil
      * @param {?object} [sound] its last second value
      */

@@ -261,6 +261,9 @@ replaces or ends the sound of a bot. Both bots then start their sound again
   when the siren reports after the restart that it is quiet, or does not report
   within 5 s that it sounds: somebody may have stopped it in the meantime. The
   front-door bot does not do this for a step from before the restart.
+  When the clock is wrong after the restart (for example 1 hour early after a power
+  cut), the sound ends at the latest when its own length has passed since the
+  restart (#2155). Setting the clock right during a sound changes nothing.
 - **A safety sound still goes first.** A door sound that it replaced does not
   start again.
 
