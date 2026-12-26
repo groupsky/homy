@@ -1168,6 +1168,21 @@ describe('boiler-controller evening plan (#1985)', () => {
         expect(boiler.persistedCache.dayOpenDate).toBe(MONDAY)
       })
 
+      test('a window from before is not a new one: no start near the limit after the run', () => {
+        const persisted = savedStateOf(comfortRunInWindow())
+        persisted.bottomRun = true
+        const boiler = startAt(at(MONDAY, '19:10'), { persisted, contactor: true })
+        boiler.override(6)
+        boiler.temperatures({ top: 54.5, bottom: 32 })
+        // Solar takes over as the cold-bottom run ends
+        boiler.deliver(CONFIG.solarTemperatureTopic, { state: 61 })
+        boiler.deliver(CONFIG.solarCirculationTopic, { state: true })
+        boiler.temperatures({ top: 54.5, bottom: 33 })
+        expect(boiler.relay()).toMatchObject({ state: false, reason: 'solar_priority_available' })
+        boiler.deliver(CONFIG.solarCirculationTopic, { state: false })
+        expect(boiler.relay()).toMatchObject({ state: false, reason: 'plan_day_reached' })
+      })
+
       test('the window of an earlier date is not kept open', () => {
         const persisted = savedStateOf(comfortRunInWindow())
         const boiler = startAt(at('2031-11-25', '15:00'), { persisted, contactor: true })

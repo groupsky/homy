@@ -779,12 +779,14 @@ module.exports = (name, {
       if (planRun && !heaterOn()) setPlanRun(null)
       // The planned start is reached while a run from before a restart goes on:
       // the window stays open after that run too, whatever rule decides below
-      if (restoredDayOpenDate === localAt(now).date && planDayOpen(now, periodsAt(now))) keepDayOpen(now)
+      const runsFromBefore = restoredDayOpenDate === localAt(now).date && planDayOpen(now, periodsAt(now))
+      if (runsFromBefore) keepDayOpen(now)
 
       const heatWindow = heatWindowAt(now)
       if ((heatWindow?.reason ?? null) !== lastWindowReason) {
         lastWindowReason = heatWindow?.reason ?? null
-        windowArmed = Boolean(heatWindow)
+        // The element already started in a window from before a restart
+        windowArmed = Boolean(heatWindow) && !(runsFromBefore && heatWindow.reason === 'plan_day')
       }
       // Reaching the target ends the first-start exception, whatever rule
       // decides below.

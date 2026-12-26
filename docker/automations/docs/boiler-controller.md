@@ -461,7 +461,8 @@ Details:
 - **Hysteresis**: the top-up and the boost stop at the target and start again under
   `target - hysteresis` (52 °C), so the 0.1 K jitter of the reading does not switch the contactor.
   The first start in each window ignores that band: a top of 54 °C when the hold ends still gets
-  its boost. After a restart of the bot the window counts as just begun.
+  its boost. After a restart of the bot the window counts as just begun, except a plan day window that was
+  open before the restart and in which the element still runs (#2152).
 - **A draw beats the night hold** (#1976): large draws can come in the hold (21:00–22:15 in winter).
   Before #1976 a draw in the hold did not start the element until the top fell under the 40 °C floor,
   so the element could stay off for the whole hold while the top fell to about 20 °C. Now a draw in the
