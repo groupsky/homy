@@ -19,6 +19,15 @@ The bot type `bac002-toggle-power` switches a room thermostat off while a window
 
 After the room reported `on`, a manual "off" is left alone. A manual "off" in the seconds before that report looks the same as a lost write, so the bot sends "on" again. The same is true for 30 s after an "off" of the bot that was lost, when the window closed in that time. It is also true after a restart between the "on" and the report, for the first 30 s after the start or until the room reads `on` after them.
 
+## The restore bot
+
+`bac002-restore-state` reads the same thermostat and writes its wanted settings back after a restart. It must not take the "off" of this bot for a wish. So after a window was open, or after a start of the service, it stores "off" as the wanted power only:
+
+- after a reading with closed contacts said `on`, or
+- after 8 min of readings with closed contacts (`offSettleMs`), which is longer than all tries of this bot. A stop in the readings starts this time again.
+
+A room that a person switched off before the window was open stays "off": that was already stored. A manual "off" that comes after the close but before the room reported `on` is stored only after the 8 min. When the unit restarts in that time, the room is switched on again.
+
 ## Old contact data
 
 The bot switches only while every contact reported in the last 10 min (`maxInputAgeMs`, #1743). It sends one Telegram message when the contact data stops and one when it is back.

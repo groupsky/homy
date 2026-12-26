@@ -1,0 +1,202 @@
+const { afterEach, beforeEach, describe, expect, it, jest } = require('@jest/globals')
+
+// bac002-toggle-power and bac002-restore-state on the same thermostat, contact
+// and broker (#2121). The restore bot must not take the contact bot's "off" for
+// the wanted power while the contact bot still tries to switch the room on.
+
+const BAC = '/modbus/test/thermostat'
+const READING = `${BAC}/reading`
+const WRITE = `${BAC}/write`
+const CONTACT = '/modbus/test/contacts/reading'
+const weekDays = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat']
+const START = new Date(2026, 9, 14, 15, 0, 0).getTime()
+const SECOND = 1000
+const MINUTE = 60 * SECOND
+
+describe('bac002-toggle-power with bac002-restore-state on one thermostat', () => {
+  let subscribers
+  let writes
+  let unit
+  let windowOpen
+  let clock
+  // Tells whether the unit gets a write
+  let takesWrite
+  let restoreCache
+  let toggleCache
+
+  // A broker that hands every message to every subscriber, at once
+  const mqtt = {
+    subscribe: (topic, callback) => { (subscribers[topic] ??= []).push(callback) },
+    publish: (topic, payload) => { for (const callback of subscribers[topic] ?? []) callback(payload) }
+  }
+
+  // `ms` with one message a second from the contacts, and one from the
+  // thermostat unless `silent`
+  const run = (ms, { silent = false } = {}) => {
+    for (const end = clock + ms; clock < end; clock += SECOND) {
+      jest.setSystemTime(clock)
+      mqtt.publish(CONTACT, { open: windowOpen, _tz: clock })
+      if (silent) continue
+      const time = new Date(clock)
+      mqtt.publish(READING, {
+        weekDay: weekDays[time.getDay()],
+        hours: time.getHours(),
+        minutes: time.getMinutes(),
+        currentTemp: 20,
+        lock: 'unlock',
+        ...unit,
+        _tz: clock
+      })
+    }
+  }
+  const powerWrites = () => writes.map(({ power }) => power)
+
+  const startBots = (order = ['toggle', 'restore']) => {
+    subscribers = {}
+    mqtt.subscribe(WRITE, (payload) => {
+      writes.push(payload)
+      if (takesWrite(payload)) unit = { ...unit, ...payload }
+    })
+    const config = {
+      bacTopic: BAC,
+      switches: [{ topic: CONTACT, isOpen: ({ open }) => open }],
+      httpPost: jest.fn().mockResolvedValue({ ok: true })
+    }
+    const start = {
+      toggle: () => {
+        const bot = require('./bac002-toggle-power')('toggle', config)
+        toggleCache ??= structuredClone(bot.persistedCache.default)
+        bot.start({ mqtt, persistedCache: toggleCache, isEnabled: () => true })
+      },
+      restore: () => {
+        const bot = require('./bac002-restore-state')('restore', config)
+        restoreCache ??= structuredClone(bot.persistedCache.default)
+        bot.start({ mqtt, persistedCache: restoreCache })
+      }
+    }
+    for (const name of order) start[name]()
+  }
+
+  // The window is open for a minute, so the contact bot switches the room off
+  const openWindow = () => {
+    windowOpen = true
+    run(MINUTE)
+    windowOpen = false
+  }
+
+  beforeEach(() => {
+    jest.useFakeTimers({ now: START })
+    jest.spyOn(console, 'log').mockImplementation(() => {})
+    jest.spyOn(console, 'error').mockImplementation(() => {})
+    writes = []
+    clock = START
+    windowOpen = false
+    takesWrite = () => true
+    unit = { power: 'on', mode: 'heating', fanSetting: 'auto', targetTemp: 21.5 }
+    restoreCache = undefined
+    toggleCache = undefined
+  })
+
+  afterEach(() => {
+    jest.useRealTimers()
+  })
+
+  describe.each([[['toggle', 'restore']], [['restore', 'toggle']]])('started in the order %j', (order) => {
+    beforeEach(() => {
+      startBots(order)
+      run(MINUTE)
+    })
+
+    it('keeps the room on when the first "on" was lost and the readings stop for 23 s', () => {
+      openWindow()
+      expect(unit.power).toBe('off')
+
+      let lost = 0
+      takesWrite = ({ power }) => !(power === 'on' && lost++ === 0)
+      run(7 * SECOND)
+      expect(unit.power).toBe('off')
+      run(23 * SECOND, { silent: true })
+      run(5 * MINUTE)
+
+      expect(unit.power).toBe('on')
+      expect(powerWrites()).toEqual(['off', 'on', 'on'])
+    })
+
+    it('does not store "off" while the contact bot still tries', () => {
+      openWindow()
+      takesWrite = ({ power }) => power !== 'on'
+      run(4 * MINUTE)
+      expect(restoreCache.wanted.power).toBe('on')
+    })
+
+    it('does not take an "on" reading from before the "off" for the room being on again', () => {
+      // The "off" shows only 3 s after it was sent, and the window is closed by then
+      windowOpen = true
+      takesWrite = () => false
+      while (!writes.length) run(SECOND)
+      windowOpen = false
+      run(3 * SECOND)
+      unit.power = 'off'
+      run(MINUTE)
+
+      expect(restoreCache.wanted.power).toBe('on')
+    })
+
+    it('puts "off" back after a restart when a person had switched the room off before the window was open', () => {
+      unit.power = 'off'
+      run(MINUTE)
+      openWindow()
+      run(MINUTE)
+
+      // The unit restarts and loads "on" from its panel
+      run(30 * SECOND, { silent: true })
+      unit.power = 'on'
+      run(2 * MINUTE)
+
+      expect(unit.power).toBe('off')
+      expect(powerWrites()).toEqual(['off'])
+    })
+
+    it('stores a manual "off" at once after the room reported "on" with a closed window', () => {
+      openWindow()
+      run(5 * SECOND)
+      expect(unit.power).toBe('on')
+
+      unit.power = 'off'
+      run(SECOND)
+      expect(restoreCache.wanted.power).toBe('off')
+    })
+
+    it('stores "off" some minutes after the contact bot gave up', () => {
+      openWindow()
+      takesWrite = ({ power }) => power !== 'on'
+      run(5 * MINUTE + 5 * SECOND)
+      expect(powerWrites().filter((power) => power === 'on')).toHaveLength(10)
+      expect(toggleCache.wasOn).toBe(false)
+      expect(restoreCache.wanted.power).toBe('on')
+
+      run(3 * MINUTE)
+      expect(restoreCache.wanted.power).toBe('off')
+    })
+
+    it('starts the wait again when the readings stop, because the contact bot goes on with its tries after it', () => {
+      openWindow()
+      takesWrite = ({ power }) => power !== 'on'
+      run(MINUTE)
+      run(9 * MINUTE, { silent: true })
+      run(MINUTE)
+      expect(restoreCache.wanted.power).toBe('on')
+    })
+
+    it('keeps "on" when both bots start again while the contact bot still tries', () => {
+      openWindow()
+      takesWrite = ({ power }) => power !== 'on'
+      run(MINUTE)
+
+      startBots(order)
+      run(MINUTE)
+      expect(restoreCache.wanted.power).toBe('on')
+      expect(toggleCache.wasOn).toBe(true)
+    })
+  })
+})
