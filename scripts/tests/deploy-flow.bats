@@ -927,6 +927,91 @@ fail_checkout_of_old() {
     [ ! -e "$PROJECT_DIR/.deploy-blocked" ]
 }
 
+# The host is on a detached commit (OLD), the local master is an older NEW, and
+# the pull fails: only the checkout of master moves HEAD
+fail_pull_after_checkout_of_master() {
+    sed -i -e "s|^    \*\"pull origin master\"\*).*|    *\"pull origin master\"*) echo 'fatal: mock pull' >\&2; exit 1 ;;|" \
+           -e "s|^    \*\"checkout master\"\*) ;;|    *\"checkout master\"*) echo $NEW > \"\$MOCK_DIR/head\" ;;|" "$MOCK_BIN/git"
+}
+
+@test "deploy.sh: a code pull that fails after the checkout of master puts the code back (#2126)" {
+    fail_pull_after_checkout_of_master
+
+    run deploy
+    assert_failure
+    assert_output --partial "Failed to update code to origin/master"
+    assert_equal "$(cat "$MOCK_DIR/head")" "$OLD"
+    assert_equal "$(up_count)" "0"
+    [ ! -e "$PROJECT_DIR/.deploy-blocked" ]
+    run cat "$MOCK_DIR/notify.log"
+    assert_output "Deployment failed: could not update code. Nothing was restarted."
+}
+
+@test "deploy.sh: a failed code pull that cannot be undone blocks the next deploy (#2126)" {
+    fail_pull_after_checkout_of_master
+    fail_checkout_of_old
+
+    run deploy
+    assert_failure
+    assert_equal "$(cat "$MOCK_DIR/head")" "$NEW"
+    run cat "$PROJECT_DIR/.deploy-blocked"
+    assert_output --partial "the code could not be put back to $OLD"
+    run cat "$MOCK_DIR/notify.log"
+    assert_output --partial "CRITICAL"
+    assert_output --partial "could not update code"
+}
+
+@test "deploy.sh: a failed code pull that moved nothing leaves the code alone (#2126)" {
+    sed -i "s|^    \*\"pull origin master\"\*).*|    *\"pull origin master\"*) exit 1 ;;|" "$MOCK_BIN/git"
+
+    run deploy
+    assert_failure
+    refute_output --partial "Putting the code back"
+    run grep "checkout $OLD" "$GIT_CALLS"
+    assert_failure
+}
+
+@test "deploy.sh: a deployed version that cannot be recorded is reported after a good deploy (#2126)" {
+    export VERSION_FILE="$TEST_DIR/no-such-dir/.deployed-version"
+
+    run deploy
+    assert_failure
+    refute_output --partial "Deployment complete"
+    run cat "$MOCK_DIR/notify.log"
+    assert_output --partial "done and healthy, but the version could not be recorded"
+    assert_output --partial "write $NEW to .deployed-version."
+    refute_output --partial "Deployment successful"
+    refute_output --partial "Rolling"
+}
+
+# atomic_write renames a file next to the target; the version files are refused.
+# With an argument, a shell command to run at that moment.
+fail_version_files() {
+    printf '#!/bin/bash\ncase "${@: -1}" in *-version) %s exit 1 ;; esac\nexec %s "$@"\n' "${1:+$1;}" "$(command -p -v mv)" > "$MOCK_BIN/mv"
+    chmod +x "$MOCK_BIN/mv"
+}
+
+@test "deploy.sh: version files that cannot be recorded do not stop ha-provision or the notice (#2126)" {
+    fail_version_files
+
+    run deploy
+    assert_failure
+    assert_equal "$(cat "$VERSION_FILE")" "$OLD"
+    run cat "$MOCK_DIR/notify.log"
+    assert_output --partial "write $OLD to .previous-version, and $NEW to .deployed-version."
+    assert_output --partial "HA up to date with provision.json"
+}
+
+@test "deploy.sh: a full disk (version files and log) after a good deploy still sends the notice (#2126)" {
+    fail_version_files 'ln -sf /dev/full "$PROJECT_DIR"/logs/deploy-*.log'
+
+    run deploy
+    assert_failure
+    run cat "$MOCK_DIR/notify.log"
+    assert_output --partial "$NEW to .deployed-version."
+    assert_output --partial "HA up to date with provision.json"
+}
+
 @test "deploy.sh: a block file that cannot be written is reported, and the deploy still says why it stopped (#2067)" {
     touch "$MOCK_DIR/zfs/fail-snapshot"
     fail_checkout_of_old

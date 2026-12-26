@@ -1177,8 +1177,9 @@ atomic_write() {
         return 1
     fi
 
-    # Move temp file to final location with error handling
-    if ! mv "$temp_file" "$filename" 2>/dev/null; then
+    # Move temp file to final location with error handling. -f: on a terminal, mv
+    # would ask before it replaces a file of another owner, and wait for ever
+    if ! mv -f "$temp_file" "$filename" 2>/dev/null; then
         rm -f "$temp_file" 2>/dev/null || true
         error "Failed to update $filename (permissions? directory missing?)"
         return 1
