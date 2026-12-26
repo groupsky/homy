@@ -1244,6 +1244,8 @@ list_backups() {
 # Setup emergency restart trap for service recovery
 # Usage: setup_emergency_restart
 # Call this early in scripts that stop services
+# While EMERGENCY_NOTICE is set, the end of the script sends it, followed by the
+# result of the start: a signal or an unexpected error must not end it silently.
 setup_emergency_restart() {
     cleanup() {
         local exit_code="$1"
@@ -1255,8 +1257,15 @@ setup_emergency_restart() {
         if [ "${SERVICES_STOPPED:-0}" -eq 1 ]; then
             log "Script interrupted! Attempting to restart services..."
             # start, not up: up would recreate containers from other images
-            dc_timeout start || true
+            local started="The existing containers were started again; check the services."
+            if ! dc_timeout start; then
+                error "Not every existing container could be started"
+                started="Starting the existing containers failed too: services may be DOWN."
+            fi
             log "Emergency restart attempted. Check service status!"
+        fi
+        if [ -n "${EMERGENCY_NOTICE:-}" ]; then
+            notify "$EMERGENCY_NOTICE${started:+ $started}"
         fi
         exit $exit_code
     }

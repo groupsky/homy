@@ -12,6 +12,7 @@
 #   up.N.sh             script run by the N-th `compose up` (after up.N.jq)
 #   up.N.fail           the N-th `compose up` exits 1 (after applying up.N.jq)
 #   start.sh            script run by every `compose start`, before it starts
+#   stop.sh, ps.sh      the same for `compose stop` and `compose ps`
 #   inspect-budget      `docker inspect` succeeds this many more times, then fails
 #   inspect.jq          jq filter applied to what `docker inspect` returns,
 #                       with $now = the fake clock (file clock)
@@ -99,6 +100,9 @@ if [ "$1" = "compose" ]; then
             echo "mock: pulled"
             ;;
         ps)
+            if [ -f "$MOCK_DIR/ps.sh" ]; then
+                bash "$MOCK_DIR/ps.sh"
+            fi
             all=0
             svc=""
             for a in "$@"; do
@@ -128,8 +132,8 @@ if [ "$1" = "compose" ]; then
             fi
             ;;
         stop|start)
-            if [ "$sub" = start ] && [ -f "$MOCK_DIR/start.sh" ]; then
-                bash "$MOCK_DIR/start.sh"
+            if [ -f "$MOCK_DIR/$sub.sh" ]; then
+                bash "$MOCK_DIR/$sub.sh"
             fi
             [ "$sub" = stop ] && [ -e "$MOCK_DIR/stop-noop" ] && exit 0
             want=$([ "$sub" = stop ] && echo exited || echo running)
