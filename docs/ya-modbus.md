@@ -51,6 +51,9 @@ serial port ── bridge (port holder) ── ya-modbus/<device>/data ── ad
   handles readings and commands. The exit code is 0 after `SIGTERM`, and 1
   after a lost connection or when not all points were sent. Without
   `INFLUXDB_*` it exits at once.
+  While InfluxDB is away, a failed write is tried again for up to one hour and
+  up to 32000 points wait in memory (`influxdb.js`), so a restart of InfluxDB
+  loses none. A stop of the adapter in that time does lose them.
 
 ### Commands
 

@@ -5,7 +5,7 @@
 import mqtt from 'mqtt';
 import { InfluxDB, Point } from '@influxdata/influxdb-client';
 import { SunseekerMessageParser } from './message-parser.js';
-import { MQTT, HEALTH_CHECK, FLOAT_FIELDS } from './constants.js';
+import { MQTT, INFLUX_WRITE, HEALTH_CHECK, FLOAT_FIELDS } from './constants.js';
 import { validateConfig, generateClientId, isTimestampRecent, createError } from './utils.js';
 import { logger } from './logger.js';
 import { createLocalPublisher } from './local-publisher.js';
@@ -222,7 +222,7 @@ export class SunseekerMqttInfluxService {
     logger.database(`Connecting to InfluxDB: ${url}`);
 
     this.influxDB = new InfluxDB({ url, token });
-    this.writeApi = this.influxDB.getWriteApi(org, bucket);
+    this.writeApi = this.influxDB.getWriteApi(org, bucket, 'ns', INFLUX_WRITE);
 
     // Configure write API
     this.writeApi.useDefaultTags({ service: 'sunseeker-mqtt-influx' });
