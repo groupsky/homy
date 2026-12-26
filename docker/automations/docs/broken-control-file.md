@@ -6,9 +6,10 @@ have said "off", so the service then switches the bot off and saves that (#2095)
 The bot stays off, also after a restart, until someone enables it.
 
 At the start that finds the broken file, the service sends one Telegram message
-with the names of these bots (#2142). When the message cannot be sent, it tries
-again every 30 s for 10 min, or until the service stops. A later start finds the saved "off" and sends
-nothing. The broken file is kept as `<bot>__control.json.corrupt`.
+with the names of these bots (#2142). When the message cannot be sent, it
+tries again 30 s after each failed try, 20 tries in all, or until the service
+stops. The message may then come late: a bot in it may be on again. A later start
+finds the saved "off" and sends nothing. The broken file is kept as `<bot>__control.json.corrupt`.
 
 ## Enable the bot again
 

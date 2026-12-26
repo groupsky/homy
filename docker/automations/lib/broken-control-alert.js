@@ -1,7 +1,7 @@
 const telegramAlert = require('./telegram-alert')
 
 // After a power cut the bridge or the internet may come back later than this
-// service, so a failed message is sent again: for 10 min, then the log is all.
+// service, so a failed message is sent again, 30 s after each failed try. After 20 tries the log is all.
 const RETRY_MS = 30 * 1000
 const MAX_TRIES = 20
 
@@ -15,8 +15,11 @@ const MAX_TRIES = 20
 module.exports = (names, { httpPost, retryMs = RETRY_MS, maxTries = MAX_TRIES } = {}) => {
   if (names.length === 0) return
   const alert = telegramAlert({ httpPost })
-  const message = `⚠️ These automations are off, because their saved on/off file was broken: ${names.join(', ')}. ` +
-    'They stay off until someone enables them: send {"enabled": true} to homy/automation/NAME/control. ' +
+  // Says what happened at the start, so it is still true when a late try gets
+  // through and someone has enabled a bot by then.
+  const message = '⚠️ When the service started, it switched these automations off, ' +
+    `because their saved on/off file was broken: ${names.join(', ')}. ` +
+    'Each stays off until someone enables it: send {"enabled": true} to homy/automation/NAME/control. ' +
     'See docker/automations/docs/broken-control-file.md.'
 
   const send = async (tries) => {

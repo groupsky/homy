@@ -141,6 +141,8 @@ describe('index.js with a broken state file', () => {
     await settle()
     expect(messages()).toEqual([expect.stringContaining('was broken: brokenControl, otherBrokenControl.')])
     expect(messages()[0]).toContain('homy/automation/NAME/control')
+    // True also for a late try, after someone has enabled one of them
+    expect(messages()[0]).toContain('When the service started, it switched these automations off')
 
     fetchSpy.mockClear()
     await restart()
