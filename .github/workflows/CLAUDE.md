@@ -1283,8 +1283,8 @@ to_retag = allComposeServices.filter((s) => !to_build.includes(s));
 | Input | Type | Default | Description |
 |-------|------|---------|-------------|
 | `force_rebuild` | boolean | false | Bypass change detection, rebuild all |
-| `publish_pr_images` | boolean | false | Publish fork PR images (requires write access) |
-| `pr_number` | string | '' | PR number for fork PR publishing |
+| `publish_pr_images` | boolean | false | Push the images of the branch with an extra tag (requires write access) |
+| `pr_number` | string | '' | PR number for the extra tag `pr-<number>` |
 
 ### Troubleshooting Guide
 
