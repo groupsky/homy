@@ -116,7 +116,7 @@ setup_emergency_restart
 # ignored from here on: it must not cut the notice off.
 # Usage: final_notice "message"
 final_notice() {
-    trap '' INT TERM
+    trap '' INT TERM HUP
     EMERGENCY_NOTICE=""
     notify "$1"
 }

@@ -245,7 +245,7 @@ EOF
 }
 
 @test "rollback.sh: a signal during the stop starts the containers again and is reported (#2143)" {
-    for signal in INT TERM; do
+    for signal in INT TERM HUP; do
         rm -rf "$MOCK_DIR/notify.log"
         record_notices
         echo "kill -$signal \$ROLLBACK_PID" > "$MOCK_DIR/stop.sh"
@@ -278,7 +278,7 @@ EOF
 }
 
 @test "rollback.sh: a signal during up sends one CRITICAL notice (#2143)" {
-    for signal in INT TERM; do
+    for signal in INT TERM HUP; do
         rm -rf "$MOCK_DIR/notify.log" "$MOCK_DIR/up-count"
         record_notices
         echo "kill -$signal \$ROLLBACK_PID" > "$MOCK_DIR/up.1.sh"

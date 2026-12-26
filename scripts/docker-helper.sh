@@ -1261,7 +1261,7 @@ setup_emergency_restart() {
         # (Ctrl-C pressed twice) is ignored: its default action would end the
         # script in the middle of the start. dc_timeout limits the wait.
         trap - EXIT
-        trap '' INT TERM
+        trap '' INT TERM HUP
         if [ "${SERVICES_STOPPED:-0}" -eq 1 ]; then
             log "Script interrupted! Attempting to restart services..."
             # start, not up: up would recreate containers from other images
@@ -1282,6 +1282,8 @@ setup_emergency_restart() {
     # $? is the status of the last command, not of the signal
     trap 'cleanup 130' INT
     trap 'cleanup 143' TERM
+    # A lost ssh connection
+    trap 'cleanup 129' HUP
 }
 
 # Mark services as stopped (for emergency restart)
