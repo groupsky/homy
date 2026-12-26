@@ -30,11 +30,22 @@ const mapObject = (prefix, entry, point, skip=[]) => {
   }
 }
 
-const MAX_RETRIES = 5
+// How long the client keeps trying to write a point, and the lines that wait for
+// a retry, as in docker/mqtt-influx/tracked-write-api.js: InfluxDB needs about
+// 2 minutes to start, so this covers a restart and a longer outage. The time ends
+// the retries, not their number, so MAX_RETRIES is a number that is never reached.
+const MAX_RETRY_TIME_MS = 60 * 60 * 1000
+const MAX_RETRIES = 1e9
+// The memory limit: the client drops the oldest lines above it, down to 70 percent
+// of the limit. It holds one hour at 8 lines per second. Measured with a full buffer
+// in a 256 MB container (2026-12-26): the process takes about 90 MB with 240-byte
+// lines (a thermostat) and about 190 MB with 2300-byte lines (an SDM630, the longest
+// reading).
+const MAX_BUFFER_LINES = 32000
 
 // Tells whether the client keeps the lines of a failed write for a retry. It
-// repeats the client's own rule: no retry when the client is closed, when the
-// retries are used up (attempt counts from 1), or for an HTTP error below 429.
+// repeats the client's own rule: no retry when the client is closed, when the time
+// or the retries are used up (attempt counts from 1), or for an HTTP error below 429.
 // Not retried, but not lost: InfluxDB 1.x "hinted handoff queue not empty",
 // which the client counts as a success.
 const outcome = (error, attempt, closed) => {
@@ -75,6 +86,8 @@ module.exports = ({
       defaultTags: tags,
       writeSuccess: (lines) => { delivered += lines.length; notify() },
       maxRetries: MAX_RETRIES,
+      maxRetryTime: MAX_RETRY_TIME_MS,
+      maxBufferLines: MAX_BUFFER_LINES,
       writeFailed: (error, lines, attempt) => {
         // Called before the client decides about a retry. A line that will not
         // be retried is lost; the client never reports it again.
