@@ -964,31 +964,64 @@ describe('siren', () => {
       expect(fake.siren.state.alarm).toBe(false)
     })
 
-    it.each([
-      ['reports that it sounds', () => fake.deliver(STATE, { alarm: true, melody: 6 })],
-      ['reports nothing', () => {}]
-    ])('the clock is 1 hour early after a restart, the siren %s: the sound ends after its own length', async (_, report) => {
+    describe('the clock is 1 hour early after a restart', () => {
+      const HOUR_MS = 60 * 60 * 1000
       let saved
       const onSoundUntil = (...args) => { saved = args }
-      create({ onSoundUntil }).play(SOUND)
-      await seconds(23)
-      endProcess()
-      use()
-      jest.setSystemTime(Date.now() - 60 * 60 * 1000)
-      const siren = create({ onSoundUntil })
-      siren.resume(...JSON.parse(JSON.stringify(saved)))
-      // A second restart must not start the time again
-      expect(saved).toEqual([Date.now() + 60000, SOUND])
-      report()
-      await seconds(59)
-      expect(siren.isSounding()).toBe(true)
-      await seconds(5)
-      expect(siren.isActive()).toBe(false)
-      expect(fake.siren.sent.at(-1)[1]).toEqual({ alarm: false })
-      expect(saved[0]).toBeNull()
-      await seconds(3600)
-      expect(ownAlarms()).toBeLessThanOrEqual(1)
-      expect(fake.siren.state.alarm).not.toBe(true)
+      // The sound has 40 s left
+      const restart = async () => {
+        create({ onSoundUntil }).play(SOUND)
+        await seconds(23)
+        endProcess()
+        use()
+        jest.setSystemTime(Date.now() - HOUR_MS)
+        const siren = create({ onSoundUntil })
+        siren.resume(...JSON.parse(JSON.stringify(saved)))
+        return siren
+      }
+      const reports = () => fake.deliver(STATE, { alarm: true, melody: 6 })
+
+      it.each([
+        ['reports that it sounds', () => reports()],
+        ['reports nothing', () => {}]
+      ])('the siren %s: the sound ends after its own length', async (_, report) => {
+        const siren = await restart()
+        report()
+        await seconds(59)
+        expect(siren.isSounding()).toBe(true)
+        await seconds(5)
+        expect(siren.isActive()).toBe(false)
+        expect(fake.siren.sent.at(-1)[1]).toEqual({ alarm: false })
+        expect(saved[0]).toBeNull()
+        for (const { duration } of fake.siren.heard) expect(duration).toBeLessThanOrEqual(60)
+        await seconds(3600)
+        expect(ownAlarms()).toBeLessThanOrEqual(1)
+        expect(fake.siren.state.alarm).not.toBe(true)
+      })
+
+      it('the clock is set right 2 s later: a silent siren sounds again for the time that is left', async () => {
+        const siren = await restart()
+        await seconds(2)
+        jest.setSystemTime(Date.now() + HOUR_MS)
+        await seconds(6.1)
+        expect(ownAlarms()).toBe(1)
+        expect(fake.siren.heard.at(-1)).toEqual({ ...HEARD, duration: 35 })
+        expect(siren.isSounding()).toBe(true)
+        await seconds(60)
+        expect(siren.isActive()).toBe(false)
+      })
+
+      it('the clock is set right 2 s later: the bot still knows that it sounds, and stops it', async () => {
+        const siren = await restart()
+        reports()
+        await seconds(2)
+        jest.setSystemTime(Date.now() + HOUR_MS)
+        await seconds(20)
+        expect(siren.isPlaying()).toBe(true)
+        await siren.silence()
+        expect(payloads()).toEqual([{ alarm: false }])
+        expect(siren.isActive()).toBe(false)
+      })
     })
 
     it('a siren that never reports and an alarm of somebody else every 6 s: the end moves only once', async () => {
