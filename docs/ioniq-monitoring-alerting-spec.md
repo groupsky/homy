@@ -147,6 +147,9 @@ The bot publishes each normalized cold pressure in **both units** — `derived/t
 | Per-wheel temp | brake drag / bearing | wheel `> others_mean + 8 °C`, ≥2 samples, active | warning | — | **Bot** → `derived/tire_<w>_temp_excess` |
 | Over-inflation cold pressure | hard ride/over-pressure | `>2.90 bar` (42 psi) | info | — | **Bot**/Grafana |
 | TPMS freshness | no data from all wheels / stopped bot (one dead sensor does not trip it) | fewer than 4 cold-start points (all four wheels together) in 14 days, or no data | warning | 48 h | Grafana rule `ioniq-tpms-coldstart-stale` |
+| One silent sensor | dead sensor or its battery | no new value of the wheel in 60 min of driving (added up over drives, at least 10 min of them in the current drive) while other wheels send theirs | info | — | **Bot** `ioniq-tpms` → telegram-bridge, one message until the wheel is heard again |
+
+**A silent sensor and the hot tyre signal** (issue #2151). `tire_<w>_temp_excess` normally needs all four wheels: the car app's `all_seen` must be `1` and the ages must be inside one 10-minute window. When a wheel sends no new value for 10 min of driving, the bot leaves it out and compares the other wheels whose values are inside one window; at least two are needed. Driving time comes from the speed readings and starts again at each park for this rule. While the car stands, or when there are no speed readings, nothing is left out and nothing is reported. The limits come from 30 days of frames (#1417): while moving, the last changes of the wheels were up to 11.5 min apart (p95), and the longest gap in a drive without a comparison was 15.4 min. One healthy wheel can thus be quiet for up to about 25 min; the report waits more than twice that.
 
 ### 4.4 Faults (DTC)
 
@@ -193,7 +196,7 @@ All bots follow the repo pattern (`module.exports = (name, config) => ({ persist
 | `ioniq-12v-ldc` | new | `…/bms/2101` | `ldc_ok` (0/1), `aux12v_drop` | Rolling window of `aux_12v`,`ignition`,`hv_kw`; flag LDC-not-charging under the low-load rule; compute drop rate. |
 | `ioniq-charge-guard` | new | `…/bms/2101`, `…/bcm` (charge_connector), `…/obc` | `soc_at_park`, `charge_stalled`, `charge_reduced_rate` | State-edge SoC capture; stalled = relay on + low power (reuse `timeout-emit` semantics); reduced-rate classifier. |
 | `ioniq-dtc` | new (thin) | `ioniq/parsed/dtc/#` | `dtc_count` (+ `codes`) | `codes.length`; pass code list through for the message. Could be a `mqtt-transform` config rather than bespoke code. |
-| `ioniq-tpms` | new | `ioniq/parsed/tpms`, `…/ambient` | `tire_<w>_bar_coldstart`, `tire_<w>_psi_cold` + `tire_<w>_bar_cold`, `tire_spread_psi` + `tire_spread_bar`, `tire_<w>_temp_excess` | Publish the raw first fresh frame after a ≥6 h park, once per local day per wheel (the alerting signal); gas-law normalize to 15 °C for trend and spread; publish psi and bar; dedupe non-active/frozen; cross-wheel outliers. |
+| `ioniq-tpms` | new | `ioniq/parsed/tpms`, `…/ambient` | `tire_<w>_bar_coldstart`, `tire_<w>_psi_cold` + `tire_<w>_bar_cold`, `tire_spread_psi` + `tire_spread_bar`, `tire_<w>_temp_excess` | Publish the raw first fresh frame after a ≥6 h park, once per local day per wheel (the alerting signal); gas-law normalize to 15 °C for trend and spread; publish psi and bar; dedupe non-active/frozen; cross-wheel outliers; leave a silent sensor out of the comparison and report it once. |
 
 Wire them in `config/automations/config.js` alongside existing bots. Where a generic bot fits (`timeout-emit` for charge-stalled, `stateful-counter`/`mqtt-transform` for DTC), prefer configuration over new code.
 

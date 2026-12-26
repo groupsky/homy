@@ -41,17 +41,24 @@
 //     mutual window, so a mixed stale/fresh set never gets compared. The car
 //     app sends the age of each wheel's value and whether every wheel was heard
 //     in this drive (`<wheel>.age_ms`, `all_seen`, issue #1417); for a message
-//     without them the bot works it out from the times the values changed;
+//     without them the bot works it out from the times the values changed. A
+//     sensor that stays silent while the car drives is left out, so that a dead
+//     one does not stop the signal of the other wheels (issue #2151);
 //   - motion: a dragging brake or failing bearing only heats a wheel while it
 //     rolls, so the comparison is meaningless (and misleading) at standstill.
 //
 // The same staggered wake-up is what makes the coldstart signal work: each
 // wheel is judged on its own last-changed timestamp, so FR can publish its
 // coldstart at 05:17 while RL and FL are still replaying yesterday's values.
+//
+// A wheel that sends no new value for an hour of driving, while others do, is
+// reported once to Telegram (issue #2151).
 
 const stringify = require('fast-json-stable-stringify')
+const telegramAlert = require('../lib/telegram-alert')
 
 const WHEELS = ['fl', 'fr', 'rl', 'rr']
+const WHEEL_NAMES = { fl: 'front-left', fr: 'front-right', rl: 'rear-left', rr: 'rear-right' }
 const REF_TEMP_C = 15 // cold reference temperature for the normalized series
 const PSI_PER_BAR = 14.5038 // exact value 14.50377; the truncation is 1.8e-6 relative
 const AMBIENT_MAX_AGE_MS = 30 * 60 * 1000 // ambient older than this is not a reasonable reference
@@ -122,6 +129,25 @@ const SPEED_MOVING_KPH = 3 // above this = actually rolling (rejects standstill 
 const MOTION_MAX_AGE_MS = 30 * 60 * 1000 // motion older than this no longer explains wheel heat
 const SPEED_MAX_AGE_MS = 60 * 60 * 1000 // beyond this we no longer know whether the car is moving
 
+// A wheel with no new value for this much driving is silent: the other wheels
+// are then compared without it. In the slowest measured wake-up the last wheel
+// came about 6 min after the first (2026-07-25), so a healthy sensor that wakes
+// late is normally heard before. Leaving one out too early does no harm: only
+// wheels with fresh values are compared.
+const SILENT_WHEEL_MS = 10 * 60 * 1000
+
+// A wheel with no new value for this much driving, over one or more drives, is
+// reported. In 30 days of frames (issue #1417) the last changes of the wheels were
+// up to 11.5 min apart while moving (p95), and the longest gap in a drive without
+// a comparison was 15.4 min. One healthy wheel can thus be quiet for up to about
+// 25 min (that gap plus the freshness window), so do not go much below 60 min.
+const SILENT_WHEEL_REPORT_MS = 60 * 60 * 1000
+
+// Longest time between two speed readings, or between two new wheel values, that
+// counts as driving. The car sends at least one reading a minute while awake. A
+// longer gap says nothing about the time in between.
+const DRIVE_GAP_MAX_MS = 5 * 60 * 1000
+
 const isFiniteNum = (x) => typeof x === 'number' && Number.isFinite(x)
 const round2 = (x) => Math.round(x * 100) / 100
 const round3 = (x) => Math.round(x * 1000) / 1000
@@ -166,11 +192,13 @@ module.exports = function createIoniqTpms (name, config = {}) {
   const motionMaxAgeMs = config.motionMaxAgeMs ?? MOTION_MAX_AGE_MS
   const speedMaxAgeMs = config.speedMaxAgeMs ?? SPEED_MAX_AGE_MS
   const coldstartMinParkMs = config.coldstartMinParkMs ?? COLDSTART_MIN_PARK_MS
+  const silentWheelMs = config.silentWheelMs ?? SILENT_WHEEL_MS
+  const silentWheelReportMs = config.silentWheelReportMs ?? SILENT_WHEEL_REPORT_MS
   const log = (...args) => { if (config.verbose) console.log(`[${name}]`, ...args) }
 
   return {
     persistedCache: {
-      version: 3,
+      version: 4,
       // `lastRaw` holds the last processed raw wheel tuple so a frozen (repeated)
       // reading is skipped. `wheelChangedAt` maps each wheel to the frame
       // timestamp at which its own values last changed — the freshness gate needs
@@ -183,7 +211,9 @@ module.exports = function createIoniqTpms (name, config = {}) {
       // `coldstartDay` maps each wheel to the local calendar day on which its
       // coldstart reading was last published, so only the first qualifying wake
       // of a day emits one.
-      default: { lastRaw: null, wheelChangedAt: {}, coldstartDay: {} },
+      // `silentMs` maps each wheel to the driving time since its last new value,
+      // over all drives; `silentReported` marks the wheels already reported.
+      default: { lastRaw: null, wheelChangedAt: {}, coldstartDay: {}, silentMs: {}, silentReported: {} },
       migrate: ({ defaultState, state }) => {
         // v1 -> v2: no per-wheel timestamps existed. Start empty and keep the
         // carried-over `lastRaw`, so temp_excess stays suppressed until every
@@ -200,11 +230,17 @@ module.exports = function createIoniqTpms (name, config = {}) {
         if (!state.coldstartDay || typeof state.coldstartDay !== 'object') {
           state.coldstartDay = { ...defaultState.coldstartDay }
         }
+        // v3 -> v4: silent sensors were not tracked. The count starts at 0.
+        for (const key of ['silentMs', 'silentReported']) {
+          if (!state[key] || typeof state[key] !== 'object') state[key] = { ...defaultState[key] }
+        }
         return state
       }
     },
 
-    start: async ({ mqtt, persistedCache }) => {
+    start: async ({ mqtt, persistedCache, isEnabled }) => {
+      const sendTelegram = telegramAlert({ url: config.telegramWebhookUrl, httpPost: config.httpPost, isEnabled })
+
       // Latest ambient temperature, used as a per-wheel fallback when a wheel's
       // own temperature is missing. Not persisted — it refills on the next sample.
       // ambientAtMs bounds how long a cached reading stays usable: the car may not
@@ -227,6 +263,70 @@ module.exports = function createIoniqTpms (name, config = {}) {
       }
       if (!persistedCache.coldstartDay || typeof persistedCache.coldstartDay !== 'object') {
         persistedCache.coldstartDay = {}
+      }
+      for (const key of ['silentMs', 'silentReported']) {
+        if (!persistedCache[key] || typeof persistedCache[key] !== 'object') persistedCache[key] = {}
+      }
+
+      // Silent sensors (issue #2151). Not persisted: after a restart the wait of
+      // `silentWheelMs` starts again, which only delays the signal.
+      let drivenMs = 0 // driving time since the bot started
+      let speedWasMoving = false // the last speed reading was above the threshold
+      let drivenAtLastChange = 0 // `drivenMs` when any wheel last changed
+      let silentInDriveMs = {} // per wheel, as `silentMs` but for this drive only
+      let agesInDrive = new Set() // wheels that have had an age in this drive
+
+      // Counts the driving time during which each wheel sent no new value. Time
+      // is added only when some wheel changes, so it is always time in which the
+      // others were heard: a missing tpms feed or a frozen frame adds nothing.
+      // It uses the time of arrival, like the motion gate. Frames that were
+      // buffered in the car and arrive together count too little, never too much.
+      // Without speed readings nothing is counted.
+      const trackSilence = (payload) => {
+        if (payload.all_seen === undefined) return // an older app
+        const hasAge = (w) => isFiniteNum(wheelOf(payload, w).age_ms)
+
+        // The ages start again at each park: an age that is gone is a new drive.
+        if ([...agesInDrive].some((w) => !hasAge(w))) {
+          agesInDrive = new Set()
+          silentInDriveMs = {}
+          drivenAtLastChange = drivenMs
+        }
+        for (const w of WHEELS) if (hasAge(w)) agesInDrive.add(w)
+
+        const changed = Array.isArray(payload.changed) ? WHEELS.filter((w) => payload.changed.includes(w)) : []
+        if (changed.length === 0) return
+        const step = Math.min(drivenMs - drivenAtLastChange, DRIVE_GAP_MAX_MS)
+        drivenAtLastChange = drivenMs
+        for (const w of WHEELS) {
+          if (changed.includes(w)) {
+            silentInDriveMs[w] = 0
+            persistedCache.silentMs[w] = 0
+            persistedCache.silentReported[w] = false
+          } else {
+            silentInDriveMs[w] = (silentInDriveMs[w] || 0) + step
+            persistedCache.silentMs[w] = (persistedCache.silentMs[w] || 0) + step
+          }
+        }
+      }
+      const isSilent = (w) => (silentInDriveMs[w] || 0) >= silentWheelMs
+
+      // Reports each silent wheel once, until it is heard again. It must also be
+      // silent in this drive: many short drives, each over before a sensor that
+      // wakes late is heard, are no fault.
+      const reportSilence = async () => {
+        const wheels = WHEELS.filter((w) => isSilent(w) &&
+          persistedCache.silentMs[w] >= silentWheelReportMs && !persistedCache.silentReported[w])
+        if (wheels.length === 0) return
+        // Marked before the send, so a second frame during it sends nothing
+        for (const w of wheels) persistedCache.silentReported[w] = true
+        const names = wheels.map((w) => `${w.toUpperCase()} (${WHEEL_NAMES[w]})`).join(', ')
+        const minutes = Math.round(silentWheelReportMs / 60000)
+        const sent = await sendTelegram(name, `🚗 <b>Tyre sensor silent</b>: ${names}\n` +
+          `No new value in ${minutes} min of driving, while other wheels sent theirs. ` +
+          'Low pressure or a hot wheel there gives no alert. Check the sensor.')
+        // Not sent: try again at the next frame
+        if (!sent) for (const w of wheels) persistedCache.silentReported[w] = false
       }
 
       // Motion gate. Returns true when the cross-wheel temperature comparison is
@@ -254,8 +354,13 @@ module.exports = function createIoniqTpms (name, config = {}) {
       // every wheel has changed in this drive, and `<wheel>.age_ms` is the time
       // since that wheel's values last changed (null until the first change).
       // Both start again at each park, so a value latched before the park never
-      // passes, also with an empty cache. The cost: `all_seen` stays 0 while one
-      // sensor is silent, so a dead sensor stops temp_excess for all wheels.
+      // passes, also with an empty cache.
+      //
+      // `all_seen` stays 0 while one sensor is silent, and the age of a sensor
+      // that stops in a drive only grows. Once a wheel is silent for
+      // `silentWheelMs` of driving, the wheels whose ages are inside one window,
+      // counted from the newest value, are therefore compared without the others
+      // (issue #2151).
       //
       // A message without `all_seen` is from an older app: the last-changed
       // times kept here must then all fall inside one window. A wheel with no
@@ -265,12 +370,20 @@ module.exports = function createIoniqTpms (name, config = {}) {
       // and new temperatures passes and can give a false temp_excess. Only the
       // motion gate can stop that. The alert rule's `for:` cannot: it reads
       // last() over 6 h, so one high value that stays the last one still fires.
-      const mutuallyFresh = (wheels, payload) => {
-        if (payload.all_seen !== undefined) {
-          if (payload.all_seen !== 1) return false
-          return withinWindow(wheels.map((w) => wheelOf(payload, w).age_ms))
+      //
+      // Returns the wheels to compare; an empty list when there is nothing to
+      // compare.
+      const comparableWheels = (wheels, payload) => {
+        if (payload.all_seen === undefined) {
+          return withinWindow(wheels.map((w) => persistedCache.wheelChangedAt[w])) ? wheels : []
         }
-        return withinWindow(wheels.map((w) => persistedCache.wheelChangedAt[w]))
+        const age = (w) => wheelOf(payload, w).age_ms
+        if (WHEELS.some(isSilent)) {
+          const heard = wheels.filter((w) => isFiniteNum(age(w)))
+          const newest = Math.min(...heard.map(age))
+          return heard.filter((w) => age(w) - newest <= wheelFreshnessWindowMs)
+        }
+        return payload.all_seen === 1 && withinWindow(wheels.map(age)) ? wheels : []
       }
       const withinWindow = (times) => times.every(isFiniteNum) &&
         (Math.max(...times) - Math.min(...times)) <= wheelFreshnessWindowMs
@@ -290,8 +403,15 @@ module.exports = function createIoniqTpms (name, config = {}) {
       }
 
       const onTpms = (payload) => {
-        if (!payload || payload.state !== 'active') return
+        if (!payload) return
+        // Before the checks below: a parked or a repeated frame also tells which
+        // wheels are silent.
+        trackSilence(payload)
+        if (payload.state === 'active') derive(payload)
+        return reportSilence()
+      }
 
+      const derive = (payload) => {
         // Extract the raw wheel tuple in a fixed key order for stable dedupe.
         // Keys stay flat ("fl.psi") purely as an internal fingerprint shape.
         const raw = {}
@@ -445,8 +565,8 @@ module.exports = function createIoniqTpms (name, config = {}) {
         // dead. Only measured temps participate — no ambient fallback here.
         // Gated on both wheel-set freshness and recent motion — see the file
         // header and the gate helpers for why.
-        const tempWheels = WHEELS.filter((w) => ownTemp[w] !== undefined)
-        if (!mutuallyFresh(tempWheels, payload)) {
+        const tempWheels = comparableWheels(WHEELS.filter((w) => ownTemp[w] !== undefined), payload)
+        if (tempWheels.length === 0) {
           log('temp_excess suppressed: wheels not mutually fresh', persistedCache.wheelChangedAt)
           return
         }
@@ -471,8 +591,12 @@ module.exports = function createIoniqTpms (name, config = {}) {
       })
       const onSpeed = (payload) => {
         if (!payload || !isFiniteNum(payload.speed_kph)) return
-        lastSpeedAtMs = Date.now()
-        if (payload.speed_kph > speedMovingKph) lastMotionAtMs = lastSpeedAtMs
+        const now = Date.now()
+        const gap = now - lastSpeedAtMs
+        if (speedWasMoving && gap > 0 && gap <= DRIVE_GAP_MAX_MS) drivenMs += gap
+        speedWasMoving = payload.speed_kph > speedMovingKph
+        lastSpeedAtMs = now
+        if (speedWasMoving) lastMotionAtMs = now
         log('speed', payload.speed_kph)
       }
       for (const topic of speedTopics) {
