@@ -232,8 +232,9 @@ describe('a pull request from a fork', () => {
     expect(pushing).toContain('push-built-images');
     for (const name of pushing) {
       const condition = jobs[name]!.if!.replace(/\s+/g, ' ');
-      const forPullRequests = condition.includes("github.event_name == 'pull_request'");
-      expect([name, !forPullRequests || condition.includes('head.repo.full_name == github.repository')]).toEqual([name, true]);
+      const onlyOwnCode =
+        condition.includes('head.repo.full_name == github.repository') || condition.includes("github.ref == 'refs/heads/master'");
+      expect([name, onlyOwnCode]).toEqual([name, true]);
     }
   });
 });

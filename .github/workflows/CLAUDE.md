@@ -1201,8 +1201,10 @@ Fork PRs have restricted capabilities for security:
 2. Stage 2 is skipped
 3. Stage 3 builds with the base images from GHCR, but with `--load` instead of `--push`: GitHub gives a fork's PR a
    read-only token. It fails when an image does not build. It keeps the images that Stage 4 tests (services with a
-   `HEALTHCHECK`, and `automations`, `broker` and `features`) as artifacts `built-image-<image>` for one day
-4. Stage 4 runs all tests. The health check and the lights test load the images from these artifacts, not from GHCR
+   `HEALTHCHECK`, and `automations`, `broker` and `features`) as artifacts `built-image-<image>` for one day; after
+   that day use "Re-run all jobs", because "Re-run failed jobs" no longer finds them
+4. Stage 4 runs all tests. The health check and the lights test load the images from these artifacts, not from GHCR.
+   As in every PR, the lights test takes an image that this run did not build from GHCR (`:latest`)
 5. Stage 5 is skipped, so nothing is pushed, tagged or signed
 6. Stage 6 reports results; skipped stages do not make it red
 
