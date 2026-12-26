@@ -324,7 +324,7 @@ module.exports = function createIoniqTpms (name, config = {}) {
         const sent = await sendTelegram(name, `🚗 <b>Tyre sensor silent</b>: ${names}\n` +
           `No new value in ${minutes} min of driving, while other wheels sent theirs. ` +
           'Low pressure or a hot wheel there gives no alert. Check the sensor.')
-        // Not sent: try again at the next new value of a wheel
+        // Not sent: try again at the next frame
         if (!sent) for (const w of wheels) persistedCache.silentReported[w] = false
       }
 
@@ -401,13 +401,13 @@ module.exports = function createIoniqTpms (name, config = {}) {
         })
       }
 
-      const onTpms = async (payload) => {
+      const onTpms = (payload) => {
         if (!payload) return
         // Before the checks below: a parked or a repeated frame also tells which
         // wheels are silent.
         trackSilence(payload)
         if (payload.state === 'active') derive(payload)
-        await reportSilence()
+        return reportSilence()
       }
 
       const derive = (payload) => {

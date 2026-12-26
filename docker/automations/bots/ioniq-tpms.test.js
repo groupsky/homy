@@ -1154,6 +1154,14 @@ describe('ioniq-tpms bot', () => {
         expect(excessCount(mqtt)).toBeGreaterThan(0)
       })
 
+      it('does not count the driving at the end of the last drive', async () => {
+        await drive(3, ['fl', 'fr', 'rl'])
+        await drive(4, []) // no wheel changes before the park
+        await park(HOUR)
+        await drive(9, ['fl', 'fr', 'rl'])
+        expect(excessCount(mqtt)).toBe(0)
+      })
+
       it('compares nothing while the car stands, however long a wheel is silent', async () => {
         await drive(60, ['fl', 'fr', 'rl'], { kph: 0 })
         expect(excessCount(mqtt)).toBe(0)
@@ -1211,6 +1219,13 @@ describe('ioniq-tpms bot', () => {
         expect(httpPost).toHaveBeenCalledTimes(1)
         await drive(10, ['fl', 'fr', 'rl'])
         expect(httpPost).toHaveBeenCalledTimes(2)
+      })
+
+      it('counts a value that comes in a parked frame', async () => {
+        await drive(50, ['fl', 'fr', 'rl'])
+        await sendFrame(['rr'], { state: 'parked' })
+        await drive(50, ['fl', 'fr', 'rl'])
+        expect(httpPost).not.toHaveBeenCalled()
       })
 
       it('tries again when the message could not be sent', async () => {
