@@ -137,9 +137,10 @@ const SPEED_MAX_AGE_MS = 60 * 60 * 1000 // beyond this we no longer know whether
 const SILENT_WHEEL_MS = 10 * 60 * 1000
 
 // A wheel with no new value for this much driving, over one or more drives, is
-// reported. While driving, the wheels refresh up to 11.5 min apart (p95), and the
-// longest gap in a drive was 15.4 min (30 days of frames, issue #1417). 60 min is
-// about four times that.
+// reported. In 30 days of frames (issue #1417) the last changes of the wheels were
+// up to 11.5 min apart while moving (p95), and the longest gap in a drive without
+// a comparison was 15.4 min. One healthy wheel can thus be quiet for up to about
+// 25 min (that gap plus the freshness window), so do not go much below 60 min.
 const SILENT_WHEEL_REPORT_MS = 60 * 60 * 1000
 
 // Longest time between two speed readings, or between two new wheel values, that
