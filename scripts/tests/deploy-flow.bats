@@ -984,16 +984,31 @@ fail_pull_after_checkout_of_master() {
     refute_output --partial "Rolling"
 }
 
-@test "deploy.sh: version files that cannot be recorded do not stop ha-provision or the notice (#2126)" {
-    # atomic_write renames a file next to the target; the new names are refused
-    printf '#!/bin/bash\ncase "${@: -1}" in *-version) exit 1 ;; esac\nexec %s "$@"\n' "$(command -p -v mv)" > "$MOCK_BIN/mv"
+# atomic_write renames a file next to the target; the version files are refused.
+# With an argument, a shell command to run at that moment.
+fail_version_files() {
+    printf '#!/bin/bash\ncase "${@: -1}" in *-version) %s exit 1 ;; esac\nexec %s "$@"\n' "${1:+$1;}" "$(command -p -v mv)" > "$MOCK_BIN/mv"
     chmod +x "$MOCK_BIN/mv"
+}
+
+@test "deploy.sh: version files that cannot be recorded do not stop ha-provision or the notice (#2126)" {
+    fail_version_files
 
     run deploy
     assert_failure
     assert_equal "$(cat "$VERSION_FILE")" "$OLD"
     run cat "$MOCK_DIR/notify.log"
     assert_output --partial "write $OLD to .previous-version, and $NEW to .deployed-version."
+    assert_output --partial "HA up to date with provision.json"
+}
+
+@test "deploy.sh: a full disk (version files and log) after a good deploy still sends the notice (#2126)" {
+    fail_version_files 'ln -sf /dev/full "$PROJECT_DIR"/logs/deploy-*.log'
+
+    run deploy
+    assert_failure
+    run cat "$MOCK_DIR/notify.log"
+    assert_output --partial "$NEW to .deployed-version."
     assert_output --partial "HA up to date with provision.json"
 }
 

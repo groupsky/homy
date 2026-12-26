@@ -971,7 +971,7 @@ provision_ha() {
     fi
     if [ "$changed" -eq 1 ]; then
         log "provision.json changed: applying it to HA (scripts/ha-provision)..."
-        if ! ha_provision | tee -a "$LOG_FILE"; then
+        if ! ha_provision | tee_log "$LOG_FILE"; then
             mark_provision_pending
             error "ha-provision failed. HA is running; run it by hand: $HA_PROVISION_TEXT; after a good run, delete $HA_PROVISION_PENDING_FILE"
             HA_PROVISION_NOTE="ha-provision FAILED, run it by hand (scripts/ha-provision/README.md); the apply is still pending"
@@ -983,7 +983,7 @@ provision_ha() {
         # trusts that address (#1820). Its failure needs no marker: it runs
         # again on the next deploy anyway.
         log "Checking HA's proxy trust (ha-provision --http-only)..."
-        if ! ha_provision --http-only | tee -a "$LOG_FILE"; then
+        if ! ha_provision --http-only | tee_log "$LOG_FILE"; then
             error "ha-provision --http-only failed. HA is running; run it by hand: $HA_PROVISION_TEXT --http-only"
             HA_PROVISION_NOTE="ha-provision FAILED to set HA's proxy trust, run it by hand (scripts/ha-provision/README.md)"
             return 0
@@ -991,13 +991,13 @@ provision_ha() {
     fi
     log "Checking HA against provision.json (ha-provision --dry-run)..."
     if ! out=$(ha_provision --dry-run); then
-        printf '%s\n' "$out" | tee -a "$LOG_FILE"
+        printf '%s\n' "$out" | tee_log "$LOG_FILE"
         error "The ha-provision dry run failed. HA is running; check it by hand: $HA_PROVISION_TEXT --dry-run"
         HA_PROVISION_NOTE="ha-provision dry run FAILED, check it by hand (scripts/ha-provision/README.md)"
         [ "$changed" -eq 1 ] && mark_provision_pending
         return 0
     fi
-    printf '%s\n' "$out" | tee -a "$LOG_FILE"
+    printf '%s\n' "$out" | tee_log "$LOG_FILE"
     if grep -qv ': up to date$' <<<"$out"; then
         if [ "$changed" -eq 1 ]; then
             mark_provision_pending
