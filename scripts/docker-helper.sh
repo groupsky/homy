@@ -88,7 +88,14 @@ supports_json_format() {
 # - DOCKER_COMPOSE_CMD is readonly
 # - Only set by detect_docker_compose() with hardcoded safe values
 # - Not user-controllable
+# `ps` only reads the state, so it gets a time limit (STATUS_TIMEOUT, seconds):
+# a docker that hangs there must not hold back the recovery and the notices after
+# it (#2143).
 dc_run() {
+    if [ "${1:-}" = ps ]; then
+        timeout -k 5 "${STATUS_TIMEOUT:-60}" $DOCKER_COMPOSE_CMD "$@"
+        return
+    fi
     $DOCKER_COMPOSE_CMD "$@"
 }
 
@@ -179,10 +186,11 @@ error() {
 }
 
 # tee into a log file for a pipeline whose status matters: with pipefail, a log
-# that cannot be written (a full disk) must not make a good command look failed
+# that cannot be written (a full disk) must not make a good command look failed.
+# -i: Ctrl-C reaches tee too, and without a reader the command would be cut off
 # Usage: command 2>&1 | tee_log <log file>
 tee_log() {
-    tee -a "$1" || true
+    tee -i -a "$1" || true
 }
 
 # Confirmation prompt with y/N response
@@ -1244,6 +1252,8 @@ list_backups() {
 # Setup emergency restart trap for service recovery
 # Usage: setup_emergency_restart
 # Call this early in scripts that stop services
+# While EMERGENCY_NOTICE is set, the end of the script sends it, followed by the
+# result of the start: a signal or an unexpected error must not end it silently.
 setup_emergency_restart() {
     cleanup() {
         local exit_code="$1"
@@ -1251,12 +1261,19 @@ setup_emergency_restart() {
         # (Ctrl-C pressed twice) is ignored: its default action would end the
         # script in the middle of the start. dc_timeout limits the wait.
         trap - EXIT
-        trap '' INT TERM
+        trap '' INT TERM HUP
         if [ "${SERVICES_STOPPED:-0}" -eq 1 ]; then
             log "Script interrupted! Attempting to restart services..."
             # start, not up: up would recreate containers from other images
-            dc_timeout start || true
+            local started="The existing containers were started again; check the services."
+            if ! dc_timeout start; then
+                error "Not every existing container could be started"
+                started="Starting the existing containers failed too: services may be DOWN."
+            fi
             log "Emergency restart attempted. Check service status!"
+        fi
+        if [ -n "${EMERGENCY_NOTICE:-}" ]; then
+            notify "$EMERGENCY_NOTICE${started:+ $started}"
         fi
         exit $exit_code
     }
@@ -1265,6 +1282,8 @@ setup_emergency_restart() {
     # $? is the status of the last command, not of the signal
     trap 'cleanup 130' INT
     trap 'cleanup 143' TERM
+    # A lost ssh connection
+    trap 'cleanup 129' HUP
 }
 
 # Mark services as stopped (for emergency restart)
