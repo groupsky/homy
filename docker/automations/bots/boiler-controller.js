@@ -1270,6 +1270,8 @@ module.exports = (name, {
       // Any OFF ends the plan run at once, also one from a mode or from someone
       // else: a restart before the next decision must not find it
       if (!decision && planRun) setPlanRun(null)
+      // The same for the day window of before a restart
+      if (!decision && restoredDayOpenDate) setDayOpenDate(null)
       setBottomRun(decision && reason === 'emergency_heating_bottom_cold')
 
       // A contactor that still differs from the decision after a command had

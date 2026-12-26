@@ -1123,6 +1123,17 @@ describe('boiler-controller evening plan (#1985)', () => {
         expect(boiler.switches()).toBe(0)
       })
 
+      test('a restart in manual_off: a later run does not get the window from before', () => {
+        const first = comfortRunInWindow()
+        first.deliver(CONFIG.controlModeTopic, 'manual_off')
+        const boiler = startAt(at(MONDAY, '18:57'), { persisted: savedStateOf(first), contactor: false })
+        boiler.temperatures({ top: 50.2, bottom: 37 })
+        boiler.deliver(CONFIG.controlModeTopic, 'manual_on')
+        expect(boiler.relay().state).toBe(true)
+        boiler.deliver(CONFIG.controlModeTopic, 'automatic')
+        expect(boiler.relay()).toMatchObject({ state: false, reason: 'temperature_sufficient' })
+      })
+
       test('the window of an earlier date is not kept open', () => {
         const persisted = savedStateOf(comfortRunInWindow())
         const boiler = startAt(at('2031-11-25', '15:00'), { persisted, contactor: true })
