@@ -1473,7 +1473,7 @@ gh workflow run ci-unified.yml \
   -f force_rebuild=true
 ```
 
-**Publish Fork PR Images:**
+**Push the images of a branch with an extra tag:**
 
 Requires repository write access:
 
