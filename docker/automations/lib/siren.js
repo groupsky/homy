@@ -558,7 +558,8 @@ module.exports = ({
      * sound when somebody else replaces or stops it, or it stops early. It does
      * so too when the siren does not report within 5 s that it sounds, because
      * somebody else may have stopped it during the restart. Without `sound` it
-     * cannot, because its settings are not known.
+     * cannot, because its settings are not known. With `sound` it never lasts
+     * longer than the sound's own length, also when the clock is wrong.
      * @param {?number} endAt the last value of onSoundUntil
      * @param {?object} [sound] its last second value
      */
@@ -570,6 +571,10 @@ module.exports = ({
         if (!others().some((other) => other.isActive())) sendStop()
         return
       }
+      // No more time than the whole sound is left. A later end means that the
+      // clock is wrong, for example after a power cut.
+      const latestEndAt = sound?.durationSec > 0 ? Date.now() + sound.durationSec * 1000 : endAt
+      const isTooLate = endAt > latestEndAt
       finish()
       for (const other of others()) other.giveWay()
       current = {
@@ -585,7 +590,9 @@ module.exports = ({
         fromBefore: !sound,
         stoppedByOther: !sound
       }
-      setEnd(current, endAt)
+      setEnd(current, Math.min(endAt, latestEndAt))
+      // Saved, so the next restart does not start the whole time again
+      if (isTooLate) onSoundUntil?.(latestEndAt, sound)
       if (sound) confirmLater(current)
     },
 

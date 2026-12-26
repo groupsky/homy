@@ -964,6 +964,51 @@ describe('siren', () => {
       expect(fake.siren.state.alarm).toBe(false)
     })
 
+    it.each([
+      ['reports that it sounds', () => fake.deliver(STATE, { alarm: true, melody: 6 })],
+      ['reports nothing', () => {}]
+    ])('the clock is 1 hour early after a restart, the siren %s: the sound ends after its own length', async (_, report) => {
+      let saved
+      const onSoundUntil = (...args) => { saved = args }
+      create({ onSoundUntil }).play(SOUND)
+      await seconds(23)
+      endProcess()
+      use()
+      jest.setSystemTime(Date.now() - 60 * 60 * 1000)
+      const siren = create({ onSoundUntil })
+      siren.resume(...JSON.parse(JSON.stringify(saved)))
+      // A second restart must not start the time again
+      expect(saved).toEqual([Date.now() + 60000, SOUND])
+      report()
+      await seconds(59)
+      expect(siren.isSounding()).toBe(true)
+      await seconds(5)
+      expect(siren.isActive()).toBe(false)
+      expect(fake.siren.sent.at(-1)[1]).toEqual({ alarm: false })
+      expect(saved[0]).toBeNull()
+      await seconds(3600)
+      expect(ownAlarms()).toBeLessThanOrEqual(1)
+      expect(fake.siren.state.alarm).not.toBe(true)
+    })
+
+    it('a siren that never reports and an alarm of somebody else every 6 s: the end moves only once', async () => {
+      use({ silent: true })
+      const ends = new Set()
+      const siren = create({ onSoundUntil: (endAt) => { if (endAt != null) ends.add(endAt) } })
+      const startedAt = Date.now()
+      siren.play(SOUND)
+      let activeSec = 0
+      for (; siren.isActive() && activeSec < 600; activeSec++) {
+        if (activeSec > 0 && activeSec % 6 === 0) fake.receive({ alarm: true })
+        await seconds(1)
+      }
+      expect(ends.size).toBe(2)
+      // 3 s for the settings, 60 s of sound that start again once within that
+      // time, and 3 s of tolerance
+      expect(activeSec).toBeLessThanOrEqual(126)
+      expect(Math.max(...ends)).toBeLessThanOrEqual(startedAt + 123000)
+    })
+
     it('a sound that the siren reports after a restart is left alone', async () => {
       const siren = create()
       siren.resume(Date.now() + 40000, SOUND)
