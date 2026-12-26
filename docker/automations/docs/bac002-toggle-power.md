@@ -26,7 +26,7 @@ After the room reported `on`, a manual "off" is left alone. A manual "off" in th
 - after a reading with closed contacts said `on`, or
 - after 8 min of readings with closed contacts (`offSettleMs`), which is longer than all tries of this bot. A stop in the readings starts this time again.
 
-A room that a person switched off before the window was open stays "off": that was already stored. A manual "off" that comes after the close but before the room reported `on` is stored only after the 8 min. When the unit restarts in that time, the room is switched on again.
+A room that a person switched off before the window was open stays "off": that was already stored. A manual "off" while a window or door is open, or after the close but before the room reported `on`, is stored only after the 8 min. When the unit restarts in that time, the room is switched on again.
 
 ## Old contact data
 
