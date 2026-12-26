@@ -1192,16 +1192,22 @@ Fork PRs have restricted capabilities for security:
 | Push to GHCR | ✅ Yes | ❌ No |
 | Base image preparation | ✅ Yes | ❌ No* |
 
-\* Fork PRs must have all base images already in GHCR
+\* A new base image, or a new version of one, must first come from a PR of this repository. Without it, Stage 1 stops with
+"Fork PR is missing required base images in GHCR".
 
 **Fork PR Workflow:**
 
-1. Fork PR opens → Stage 1 detects changes
-2. Stage 2 skipped (no `packages:write` permission)
-3. Stage 3 builds using existing GHCR base images
-4. Stage 4 runs all tests
-5. Stage 5 skipped (no push permission)
-6. Stage 6 reports results
+1. Fork PR opens → Stage 1 detects changes and sets the output `is_fork`
+2. Stage 2 is skipped
+3. Stage 3 builds with the base images from GHCR, but with `--load` instead of `--push`: GitHub gives a fork's PR a
+   read-only token. It fails when an image does not build. It keeps the images that Stage 4 tests (services with a
+   `HEALTHCHECK`, and `automations`, `broker` and `features`) as artifacts `built-image-<image>` for one day
+4. Stage 4 runs all tests. The health check and the lights test load the images from these artifacts, not from GHCR
+5. Stage 5 is skipped, so nothing is pushed, tagged or signed
+6. Stage 6 reports results; skipped stages do not make it red
+
+No job gets more rights for a fork, and the workflow must never use `pull_request_target`: it would run the fork's code
+with a token that can write (#2130).
 
 **Manual Fork PR Image Publishing:**
 
@@ -1213,7 +1219,8 @@ inputs:
   pr_number: "123"
 ```
 
-This requires repository write access and validates fork PR status.
+This requires repository write access. It does not fetch the fork's code: it builds the branch given with `--ref`, and
+`pr_number` only names the extra tag `pr-<number>`.
 
 ### Change Detection Logic
 
@@ -1291,7 +1298,7 @@ Error: ghcr.io/groupsky/homy/node:18.20.8-alpine not found
 1. Check if base image exists in `base-images/` directory
 2. If yes, Stage 2 should have built it - check Stage 2 logs
 3. If no, add to `base-images/` and commit
-4. For fork PRs: Maintainer must run workflow_dispatch to prepare base images
+4. For fork PRs: a new base image must first be merged from a PR of this repository
 
 **Problem: "Stage 3 cannot pull a base image"**
 
@@ -1422,9 +1429,9 @@ Container still in 'starting' state after 35s
 2. Make changes
 3. Open PR
 4. Workflow:
-   - Builds images (if base images exist in GHCR)
-   - Runs tests
-   - No GHCR push (security boundary)
+   - Builds the changed images (if base images exist in GHCR), without a push to GHCR (security boundary)
+   - Runs the tests on these images, which go from job to job as artifacts
+   - "Workflow Summary" is green when the images build and the tests pass
 5. Maintainer reviews and merges
 6. Master build publishes images
 
