@@ -101,10 +101,18 @@ docker compose up -d vpn
 
 The files for each client are then in `data/wireguard/peer_<name>/`. They hold
 private keys, so keep them secret. Use `peer_<name>.conf`, or scan the QR code
-in `peer_<name>.png` (also in the log).
+in `peer_<name>.png`.
 
 To add a client later, add its name to `VPN_PEERS` and run the command again.
 This writes all client files again, with the same keys.
+
+If a client file has no `PresharedKey` line, it may be from an older version of
+this project, and that client cannot connect. Write the files again:
+
+```bash
+docker compose exec vpn rm /config/wg_confs/wg0.conf
+docker compose restart vpn
+```
 
 ### Security
 

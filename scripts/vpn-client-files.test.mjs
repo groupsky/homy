@@ -41,13 +41,19 @@ before(() => {
     'run', '--rm', '--network', 'none', '--entrypoint', 'bash',
     ...templates.flatMap(({ source, target, read_only: ro }) => ['-v', `${source}:${target}${ro ? ':ro' : ''}`]),
     '-e', 'SERVERURL=vpn.example.com', '-e', 'INTERNAL_SUBNET=192.0.2.0', '-e', 'ALLOWEDIPS=192.0.2.0/24',
-    '-e', 'PEERS=phone,my-laptop,old', '-e', 'LOG_CONFS=false',
+    '-e', 'PEERS=phone,my-laptop,old', '-e', `LOG_CONFS=${vpn.environment.LOG_CONFS ?? ''}`,
     IMAGE, '-c', `
       # A client from before preshared keys: it has a key pair only
       mkdir -p /config/peer_old
       wg genkey | tee /config/peer_old/privatekey-peer_old | wg pubkey > /config/peer_old/publickey-peer_old
       bash ${CONFS} 2>&1
       cd /config
+      # As README.md says for client files without the line
+      cp peer_phone/peer_phone.conf /tmp/good.conf
+      sed -i /PresharedKey/d peer_phone/peer_phone.conf
+      rm wg_confs/wg0.conf
+      bash ${CONFS} > /dev/null 2>&1
+      cmp /tmp/good.conf peer_phone/peer_phone.conf && echo 'written again'
       for f in ${FILES.join(' ')}; do echo "${mark}$f"; cat "$f"; done`
   ])
   const [first, ...rest] = text.split(mark)
@@ -75,6 +81,15 @@ test('a client without a preshared key file has none on both sides', () => {
   assert.doesNotMatch(clientFile('old'), /PresharedKey/)
   assert.ok(value(serverPeer('old'), 'PublicKey'))
   assert.doesNotMatch(serverPeer('old'), /PresharedKey/)
+})
+
+test('the client files can be written again with the same keys and address', () => {
+  assert.match(output, /^written again$/m)
+})
+
+test('the log has no QR code, which holds the keys of a client', () => {
+  assert.match(output, /conf and QR code png saved/)
+  assert.doesNotMatch(output, /█|▀|▄/)
 })
 
 test('the script does not try to change the read-only template', () => {
