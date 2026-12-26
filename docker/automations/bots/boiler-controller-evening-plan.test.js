@@ -1134,6 +1134,40 @@ describe('boiler-controller evening plan (#1985)', () => {
         expect(boiler.relay()).toMatchObject({ state: false, reason: 'temperature_sufficient' })
       })
 
+      test('a restart in manual_on with the element off: a later run does not get the window from before', () => {
+        const persisted = savedStateOf(comfortRunInWindow())
+        Object.assign(persisted, { controlMode: 'manual_on', manualOverrideExpires: Date.now() + HOUR })
+        const boiler = startAt(at(MONDAY, '18:57'), { persisted, contactor: false })
+        boiler.temperatures({ top: 50.2, bottom: 37 })
+        expect(boiler.relay().state).toBe(true)
+        boiler.deliver(CONFIG.controlModeTopic, 'automatic')
+        expect(boiler.relay()).toMatchObject({ state: false, reason: 'temperature_sufficient' })
+      })
+
+      test.each(FIRST_MESSAGES)('the window from before ends with the run: %s, %s, %s', (...order) => {
+        const persisted = savedStateOf(comfortRunInWindow())
+        const boiler = startAt(at(MONDAY, '18:55'), { persisted, contactor: null })
+        sendInOrder(boiler, order, { top: 52, bottom: 45 })
+        expect(boiler.relay().state).toBe(false)
+        expect(boiler.persistedCache.dayOpenDate).toBeNull()
+        // Hot water is missing again, but the planned start is not reached
+        boiler.temperatures({ top: 50.2, bottom: 37 })
+        expect(boiler.relay().state).toBe(false)
+      })
+
+      test('the planned start is reached during a cold-bottom run from before: the window stays open after it', () => {
+        const persisted = savedStateOf(comfortRunInWindow())
+        persisted.bottomRun = true
+        const boiler = startAt(at(MONDAY, '19:10'), { persisted, contactor: true })
+        boiler.temperatures({ top: 50.2, bottom: 32 })
+        expect(boiler.relay()).toMatchObject({ state: true, reason: 'emergency_heating_bottom_cold' })
+        // Now nothing is missing, so the plan alone has no start
+        boiler.override(0)
+        boiler.temperatures({ top: 55, bottom: 33 })
+        expect(boiler.relay()).toMatchObject({ state: false, reason: 'plan_day_reached' })
+        expect(boiler.persistedCache.dayOpenDate).toBe(MONDAY)
+      })
+
       test('the window of an earlier date is not kept open', () => {
         const persisted = savedStateOf(comfortRunInWindow())
         const boiler = startAt(at('2031-11-25', '15:00'), { persisted, contactor: true })

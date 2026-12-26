@@ -458,7 +458,8 @@ module.exports = (name, {
     // the element.
     let dayOpenDate = null
     // The date from before a restart. It keeps the window open only while the
-    // element runs on; it never opens it for a stopped element.
+    // element runs on, and ends with that run: after it the plan opens the
+    // window again at its planned start.
     let restoredDayOpenDate = null
     const setDayOpenDate = (date) => {
       dayOpenDate = date
@@ -490,9 +491,19 @@ module.exports = (name, {
       const clock = localAt(ms)
       if (dayOpenDate === clock.date) return true
       if (restoredDayOpenDate === clock.date && heaterOn()) return true
+      return planOpensDay(ms, clock)
+    }
+    // Whether the day window opens now by a plan run or by the planned start
+    const planOpensDay = (ms, clock) => {
       if (planRun?.window === 'plan_day' && planRun.date === clock.date && heaterOn()) return true
       const plan = planAt(ms)
       return plan !== null && plan.plannedStartMin !== null && clock.minutes >= plan.plannedStartMin
+    }
+    // Keeps the window open for the rest of the day, but not when only the
+    // date from before a restart holds it open
+    const keepDayOpen = (ms) => {
+      const clock = localAt(ms)
+      if (restoredDayOpenDate !== clock.date || planOpensDay(ms, clock)) setDayOpenDate(clock.date)
     }
 
     // Whether the last command was ON for a cold bottom, also from before a
@@ -755,7 +766,7 @@ module.exports = (name, {
       // A plan start that passed the load gate opens the day window for the
       // rest of the day: a plan that moves a little later on the next reading
       // must not stop the element it just started.
-      if (result.decision && result.reason === 'plan_day') setDayOpenDate(localAt(Date.now()).date)
+      if (result.decision && result.reason === 'plan_day') keepDayOpen(Date.now())
       // Only a run the plan starts is a plan run; a comfort run stays one
       if (result.decision && ['plan_day', 'plan_night'].includes(result.reason) && !heaterOn()) {
         setPlanRun({ window: result.reason, date: localAt(Date.now()).date })
@@ -766,7 +777,9 @@ module.exports = (name, {
     const decideAutomatic = () => {
       const now = Date.now()
       if (planRun && !heaterOn()) setPlanRun(null)
-      if (restoredDayOpenDate && !heaterOn()) setDayOpenDate(null)
+      // The planned start is reached while a run from before a restart goes on:
+      // the window stays open after that run too, whatever rule decides below
+      if (restoredDayOpenDate === localAt(now).date && planDayOpen(now, periodsAt(now))) keepDayOpen(now)
 
       const heatWindow = heatWindowAt(now)
       if ((heatWindow?.reason ?? null) !== lastWindowReason) {
@@ -877,7 +890,7 @@ module.exports = (name, {
       // The day window stays open once the element really runs in it (not
       // when a start is only decided: a load gate may hold it back, and the
       // plan is checked again every tick until then).
-      if (heatWindow && heatWindow.reason === 'plan_day' && heaterOn()) setDayOpenDate(localAt(now).date)
+      if (heatWindow && heatWindow.reason === 'plan_day' && heaterOn()) keepDayOpen(now)
       // After a restart a running element stays on, under the plan limit, until
       // the first top and bottom readings are here (and the boiler meter, at
       // most METER_WAIT_MS): with a part of them the rules could stop it and
@@ -1266,11 +1279,13 @@ module.exports = (name, {
 
     const updateHeaterState = () => {
       if (waitingForContactor()) return
+      // The run from before a restart is over, whatever the mode
+      if (restoredDayOpenDate && !heaterOn()) setDayOpenDate(null)
       const { decision, reason } = makeDecision()
       // Any OFF ends the plan run at once, also one from a mode or from someone
       // else: a restart before the next decision must not find it
       if (!decision && planRun) setPlanRun(null)
-      // The same for the day window of before a restart
+      // The same for the day window from before a restart
       if (!decision && restoredDayOpenDate) setDayOpenDate(null)
       setBottomRun(decision && reason === 'emergency_heating_bottom_cold')
 

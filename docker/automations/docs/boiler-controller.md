@@ -220,8 +220,9 @@ Two more things are kept in the persistent cache, so that a restart does not swi
 on again (#2152):
 
 - `dayOpenDate`: the date the day window opened on. The window stays open after a restart on the same date
-  while the element runs on, also for a run that another rule started and the plan went on with. When the
-  element is off after the restart, the window is not kept open: the plan opens it again at its planned start.
+  while the element runs on, also for a run that another rule started and the plan went on with. It ends with
+  that run, or at once when the element is off after the restart: then the plan opens the window again at its
+  planned start.
 - `bottomRun`: the last command was ON for a cold bottom. Such a run goes on (`emergency_heating_bottom_cold`)
   until the first bottom reading, also in the night hold and with the top over the plan limit, and then to
   33 °C as usual (rule 7). `maxSafe` and `automaticTopStop` still stop it at once.
