@@ -11,7 +11,7 @@ on:
         type: boolean
         default: false
       publish_pr_images:
-        description: 'Publish PR images to GHCR (fork PRs only)'
+        description: 'Push the images of this branch also with the tag pr-<pr_number>'
         type: boolean
         default: false
       pr_number:
