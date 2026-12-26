@@ -45,6 +45,7 @@ const playground = {
 
 const contentProcessors = require('./lib/content-processors')
 const { payloadPreview } = require('./lib/payload-preview')
+const reportBrokenControl = require('./lib/broken-control-alert')
 
 playground.gates.mqtt.setMaxListeners(1000)
 const mqttSubscriptions = {}
@@ -110,6 +111,10 @@ playground.gates.mqtt.on('message', (msgTopic, payload, packet) => {
   }
 })
 
+// One entry per bot: whether its saved on/off file was broken. Every bot adds its
+// entry before its first wait, so the list is complete after the loop below.
+const controlLoads = []
+
 playground.bots.forEach(async bot => {
   console.log(`[${bot.config.type}] starting ${bot.name}`)
 
@@ -118,14 +123,17 @@ playground.bots.forEach(async bot => {
   const defaultControlState = {
     enabled: typeof bot.config.enabled === 'boolean' ? bot.config.enabled : true
   }
-  const controlState = await playground.gates.state.createBotState(
+  let brokenControl = false
+  const loadControl = playground.gates.state.createBotState(
     controlStateKey,
     defaultControlState,
     1, // version
     null, // no migration needed
     // The file may have said "off": stay off until someone enables the bot
-    { brokenState: { enabled: false } }
+    { brokenState: { enabled: false }, onBroken: () => { brokenControl = true } }
   )
+  controlLoads.push(loadControl.then(() => ({ name: bot.name, broken: brokenControl })))
+  const controlState = await loadControl
 
   // Use reactive state for enabled
   bot.enabled = controlState.enabled
@@ -281,6 +289,12 @@ playground.bots.forEach(async bot => {
 
   if (bot.enabled || !bot.hooks.restartOnEnable) bot.hooks.start(startParams)
   initialized = true
+})
+
+// Not awaited: the bots do not depend on it. A bot whose file could not be read at
+// all is not in the list.
+Promise.allSettled(controlLoads).then((loads) => {
+  reportBrokenControl(loads.filter(({ value }) => value?.broken).map(({ value }) => value.name))
 })
 
 process.on('SIGTERM', async () => {

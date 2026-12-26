@@ -65,7 +65,7 @@ class StateManager {
 
   // `brokenData` replaces a file that is not valid JSON. Without it the bot
   // starts with its default state.
-  async _loadFromDisk(botName, brokenData = null) {
+  async _loadFromDisk(botName, brokenData = null, onBroken = () => {}) {
     if (!this.enabled) {
       return null
     }
@@ -84,6 +84,7 @@ class StateManager {
     } catch (error) {
       // One broken file must not stop the service, and with it all other bots.
       await this._setAsideCorrupt(botName, statePath, error, brokenData)
+      onBroken()
       return brokenData
     }
   }
@@ -196,23 +197,23 @@ class StateManager {
     this.writeTimeouts.set(botName, timeoutId)
   }
 
-  async _ensureCached(botName, brokenData) {
+  async _ensureCached(botName, brokenData, onBroken) {
     if (!this.cache.has(botName)) {
-      const diskState = await this._loadFromDisk(botName, brokenData)
+      const diskState = await this._loadFromDisk(botName, brokenData, onBroken)
       this.cache.set(botName, diskState)
     }
   }
 
   // `brokenState` is used and saved instead of the default state when the state
-  // file is not valid JSON.
-  async createBotState(botName, defaultState = {}, version = 1, migrate = null, { brokenState } = {}) {
+  // file is not valid JSON. `onBroken` is called then.
+  async createBotState(botName, defaultState = {}, version = 1, migrate = null, { brokenState, onBroken } = {}) {
     const cacheKey = `${botName}-${version}-${stringify(defaultState)}`
 
     if (this.reactiveStates.has(cacheKey)) {
       return this.reactiveStates.get(cacheKey)
     }
 
-    await this._ensureCached(botName, brokenState && { version, default: defaultState, state: brokenState })
+    await this._ensureCached(botName, brokenState && { version, default: defaultState, state: brokenState }, onBroken)
     const cachedData = this.cache.get(botName)
     const userState = handleStateMigration(botName, cachedData, version, defaultState, migrate)
 
