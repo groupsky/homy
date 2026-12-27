@@ -1162,6 +1162,17 @@ describe('ioniq-tpms bot', () => {
         expect(excessCount(mqtt)).toBe(0)
       })
 
+      it('compares no old values when the only new one has no temperature', async () => {
+        await drive(5, NAMES)
+        car.temps = { fl: 50, fr: 31, rl: 29, rr: undefined }
+        await drive(1, NAMES)
+        await drive(20, ['rr'])
+        mqtt.publish.mockClear()
+        await drive(1, ['rr'])
+        expect(car.lastChange.fl).toBeLessThan(Date.now() - 20 * MIN)
+        expect(excessCount(mqtt)).toBe(0)
+      })
+
       it('compares nothing while the car stands, however long a wheel is silent', async () => {
         await drive(60, ['fl', 'fr', 'rl'], { kph: 0 })
         expect(excessCount(mqtt)).toBe(0)
@@ -1228,6 +1239,51 @@ describe('ioniq-tpms bot', () => {
         expect(httpPost).not.toHaveBeenCalled()
       })
 
+      it('counts a value whose frame was lost, from the age of the wheel', async () => {
+        await drive(55, ['fl', 'fr', 'rl'])
+        car.lastChange.rr = Date.now() // the frame with rr in `changed` never came
+        await drive(50, ['fl', 'fr', 'rl'])
+        expect(httpPost).not.toHaveBeenCalled()
+        await drive(15, ['fl', 'fr', 'rl'])
+        expect(httpPost).toHaveBeenCalledTimes(1)
+      })
+
+      it('reports again after a value whose frame was lost', async () => {
+        await drive(65, ['fl', 'fr', 'rl'])
+        car.lastChange.rr = Date.now()
+        await drive(55, ['fl', 'fr', 'rl'])
+        expect(httpPost).toHaveBeenCalledTimes(1)
+        await drive(10, ['fl', 'fr', 'rl'])
+        expect(httpPost).toHaveBeenCalledTimes(2)
+      })
+
+      it('sends the report again when the bot restarts during the send', async () => {
+        httpPost.mockReturnValueOnce(new Promise(() => {}))
+        const trigger = mqtt._trigger
+        mqtt._trigger = async (...args) => { trigger(...args) } // do not wait for the send
+        await drive(62, ['fl', 'fr', 'rl'])
+        expect(httpPost).toHaveBeenCalledTimes(1)
+        await startBot(JSON.parse(JSON.stringify(persistedCache)))
+        await drive(15, ['fl', 'fr', 'rl'])
+        expect(httpPost).toHaveBeenCalledTimes(2)
+      })
+
+      it('sends one message when more frames come during the send', async () => {
+        let accept
+        httpPost.mockReturnValueOnce(new Promise((resolve) => { accept = resolve }))
+        await drive(59, ['fl', 'fr', 'rl'])
+        const sends = []
+        const trigger = mqtt._trigger
+        mqtt._trigger = async (...args) => { sends.push(trigger(...args)) } // do not wait for the send
+        await drive(10, ['fl', 'fr', 'rl'])
+        expect(httpPost).toHaveBeenCalledTimes(1)
+        accept({ ok: true })
+        await Promise.all(sends)
+        await drive(10, ['fl', 'fr', 'rl'])
+        expect(httpPost).toHaveBeenCalledTimes(1)
+        expect(persistedCache.silentReported.rr).toBe(true)
+      })
+
       it('tries again when the message could not be sent', async () => {
         jest.spyOn(console, 'error').mockImplementation(() => {})
         httpPost.mockRejectedValueOnce(new Error('down')).mockResolvedValueOnce({ ok: false, status: 502 })
@@ -1254,6 +1310,15 @@ describe('ioniq-tpms bot', () => {
           for (let d = 0; d < 20; d++) {
             await drive(6, ['fl', 'fr', 'rl'])
             await park(8 * HOUR)
+          }
+        }],
+        ['drives that end before a late sensor wakes, when the parked frame is lost', async () => {
+          for (let d = 0; d < 20; d++) {
+            await drive(6, ['fl', 'fr', 'rl'])
+            await mqtt._trigger(SPEED, { speed_kph: 0 })
+            await jest.advanceTimersByTimeAsync(8 * HOUR)
+            const seen = Date.now()
+            car.lastChange = { fl: seen, fr: seen, rl: seen }
           }
         }],
         ['a wheel that lags 16 min all the time', () => drive(180, (m) => m % 16 === 0 ? NAMES : ['fl', 'fr', 'rl'])],

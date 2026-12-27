@@ -148,6 +148,10 @@ const SILENT_WHEEL_REPORT_MS = 60 * 60 * 1000
 // longer gap says nothing about the time in between.
 const DRIVE_GAP_MAX_MS = 5 * 60 * 1000
 
+// This long without movement starts a new drive for the silent sensor rules. The
+// app's ages normally tell that, but the frame that shows it can be lost.
+const NEW_DRIVE_GAP_MS = 30 * 60 * 1000
+
 const isFiniteNum = (x) => typeof x === 'number' && Number.isFinite(x)
 const round2 = (x) => Math.round(x * 100) / 100
 const round3 = (x) => Math.round(x * 1000) / 1000
@@ -275,6 +279,16 @@ module.exports = function createIoniqTpms (name, config = {}) {
       let drivenAtLastChange = 0 // `drivenMs` when any wheel last changed
       let silentInDriveMs = {} // per wheel, as `silentMs` but for this drive only
       let agesInDrive = new Set() // wheels that have had an age in this drive
+      const reporting = new Set() // wheels whose report is being sent
+
+      const startNewDrive = () => {
+        agesInDrive = new Set()
+        silentInDriveMs = {}
+        drivenAtLastChange = drivenMs
+      }
+      const startNewDriveAfterGap = () => {
+        if (lastMotionAtMs !== null && Date.now() - lastMotionAtMs > NEW_DRIVE_GAP_MS) startNewDrive()
+      }
 
       // Counts the driving time during which each wheel sent no new value. Time
       // is added only when some wheel changes, so it is always time in which the
@@ -284,29 +298,39 @@ module.exports = function createIoniqTpms (name, config = {}) {
       // Without speed readings nothing is counted.
       const trackSilence = (payload) => {
         if (payload.all_seen === undefined) return // an older app
-        const hasAge = (w) => isFiniteNum(wheelOf(payload, w).age_ms)
+        const ageOf = (w) => wheelOf(payload, w).age_ms
+        const hasAge = (w) => isFiniteNum(ageOf(w))
+        startNewDriveAfterGap()
 
         // The ages start again at each park: an age that is gone is a new drive.
-        if ([...agesInDrive].some((w) => !hasAge(w))) {
-          agesInDrive = new Set()
-          silentInDriveMs = {}
-          drivenAtLastChange = drivenMs
-        }
+        if ([...agesInDrive].some((w) => !hasAge(w))) startNewDrive()
         for (const w of WHEELS) if (hasAge(w)) agesInDrive.add(w)
 
         const changed = Array.isArray(payload.changed) ? WHEELS.filter((w) => payload.changed.includes(w)) : []
-        if (changed.length === 0) return
-        const step = Math.min(drivenMs - drivenAtLastChange, DRIVE_GAP_MAX_MS)
-        drivenAtLastChange = drivenMs
-        for (const w of WHEELS) {
-          if (changed.includes(w)) {
-            silentInDriveMs[w] = 0
-            persistedCache.silentMs[w] = 0
-            persistedCache.silentReported[w] = false
-          } else {
-            silentInDriveMs[w] = (silentInDriveMs[w] || 0) + step
-            persistedCache.silentMs[w] = (persistedCache.silentMs[w] || 0) + step
+        if (changed.length > 0) {
+          const step = Math.min(drivenMs - drivenAtLastChange, DRIVE_GAP_MAX_MS)
+          drivenAtLastChange = drivenMs
+          for (const w of WHEELS) {
+            if (changed.includes(w)) {
+              silentInDriveMs[w] = 0
+              persistedCache.silentMs[w] = 0
+              persistedCache.silentReported[w] = false
+            } else {
+              silentInDriveMs[w] = (silentInDriveMs[w] || 0) + step
+              persistedCache.silentMs[w] = (persistedCache.silentMs[w] || 0) + step
+            }
           }
+        }
+
+        // `changed` is only in one frame, and that frame can be lost. The age
+        // still shows the value: a wheel cannot have been silent for longer than
+        // its age.
+        for (const w of WHEELS) {
+          if (!hasAge(w)) continue
+          const age = Math.max(0, ageOf(w))
+          silentInDriveMs[w] = Math.min(silentInDriveMs[w] || 0, age)
+          persistedCache.silentMs[w] = Math.min(persistedCache.silentMs[w] || 0, age)
+          if (age < silentWheelReportMs) persistedCache.silentReported[w] = false
         }
       }
       const isSilent = (w) => (silentInDriveMs[w] || 0) >= silentWheelMs
@@ -316,17 +340,23 @@ module.exports = function createIoniqTpms (name, config = {}) {
       // wakes late is heard, are no fault.
       const reportSilence = async () => {
         const wheels = WHEELS.filter((w) => isSilent(w) &&
-          persistedCache.silentMs[w] >= silentWheelReportMs && !persistedCache.silentReported[w])
+          persistedCache.silentMs[w] >= silentWheelReportMs &&
+          !persistedCache.silentReported[w] && !reporting.has(w))
         if (wheels.length === 0) return
-        // Marked before the send, so a second frame during it sends nothing
-        for (const w of wheels) persistedCache.silentReported[w] = true
+        // A second frame during the send sends nothing. This is only in memory: a
+        // restart during the send must not lose the report.
+        for (const w of wheels) reporting.add(w)
         const names = wheels.map((w) => `${w.toUpperCase()} (${WHEEL_NAMES[w]})`).join(', ')
         const minutes = Math.round(silentWheelReportMs / 60000)
         const sent = await sendTelegram(name, `🚗 <b>Tyre sensor silent</b>: ${names}\n` +
           `No new value in ${minutes} min of driving, while other wheels sent theirs. ` +
           'Low pressure or a hot wheel there gives no alert. Check the sensor.')
-        // Not sent: try again at the next frame
-        if (!sent) for (const w of wheels) persistedCache.silentReported[w] = false
+        for (const w of wheels) {
+          reporting.delete(w)
+          // Not sent: try again at the next frame. Heard during the send: the
+          // next silence is a new one.
+          if (sent && persistedCache.silentMs[w] >= silentWheelReportMs) persistedCache.silentReported[w] = true
+        }
       }
 
       // Motion gate. Returns true when the cross-wheel temperature comparison is
@@ -379,9 +409,9 @@ module.exports = function createIoniqTpms (name, config = {}) {
         }
         const age = (w) => wheelOf(payload, w).age_ms
         if (WHEELS.some(isSilent)) {
-          const heard = wheels.filter((w) => isFiniteNum(age(w)))
-          const newest = Math.min(...heard.map(age))
-          return heard.filter((w) => age(w) - newest <= wheelFreshnessWindowMs)
+          // The newest value may be of a wheel that sends no temperature
+          const newest = Math.min(...WHEELS.map(age).filter(isFiniteNum))
+          return wheels.filter((w) => isFiniteNum(age(w)) && age(w) - newest <= wheelFreshnessWindowMs)
         }
         return payload.all_seen === 1 && withinWindow(wheels.map(age)) ? wheels : []
       }
@@ -592,6 +622,7 @@ module.exports = function createIoniqTpms (name, config = {}) {
       const onSpeed = (payload) => {
         if (!payload || !isFiniteNum(payload.speed_kph)) return
         const now = Date.now()
+        startNewDriveAfterGap()
         const gap = now - lastSpeedAtMs
         if (speedWasMoving && gap > 0 && gap <= DRIVE_GAP_MAX_MS) drivenMs += gap
         speedWasMoving = payload.speed_kph > speedMovingKph
