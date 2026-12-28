@@ -24,6 +24,8 @@ describe('bac002-toggle-power with bac002-restore-state on one thermostat', () =
   let restoreCache
   let toggleCache
   let restoreBot
+  // index.js gives a bot that is switched off no messages
+  let restoreOff
 
   // A broker that hands every message to every subscriber, at once
   const mqtt = {
@@ -35,7 +37,9 @@ describe('bac002-toggle-power with bac002-restore-state on one thermostat', () =
   // thermostat unless `silent`
   // index.js marks every write of a bot; one without the mark is a person's
   const botMqtt = (name) => ({
-    subscribe: (topic, callback) => mqtt.subscribe(topic, callback),
+    subscribe: (topic, callback) => mqtt.subscribe(topic, (payload) => {
+      if (name !== 'restore' || !restoreOff) callback(payload)
+    }),
     publish: (topic, payload) => mqtt.publish(topic, { ...payload, _bot: { name } })
   })
 
@@ -99,6 +103,7 @@ describe('bac002-toggle-power with bac002-restore-state on one thermostat', () =
     writes = []
     clock = START
     windowOpen = false
+    restoreOff = false
     takesWrite = () => true
     unit = { power: 'on', mode: 'heating', fanSetting: 'auto', targetTemp: 21.5 }
     restoreCache = undefined
@@ -715,6 +720,26 @@ describe('bac002-toggle-power with bac002-restore-state on one thermostat', () =
         expect(restoreCache.heldPower).toBe(true)
         restoreBot.onDisable()
         run(MINUTE)
+        closeWindow()
+        expect(unit.power).toBe('off')
+      })
+
+      it('does not take the time it was switched off for a restart of the unit', () => {
+        run(20 * SECOND, { silent: true })
+        unit = { ...unit, power: 'off', targetTemp: 18 }
+        run(5 * SECOND)
+        windowOpen = true
+        run(2 * MINUTE)
+        expect(restoreCache.heldPower).toBe(true)
+        restoreBot.onDisable()
+        restoreOff = true
+        run(30 * SECOND)
+        // The bot does not see this person's "off"
+        mqtt.publish(WRITE, { power: 'off' })
+        run(30 * SECOND)
+        restoreOff = false
+        run(MINUTE)
+        expect(restoreCache.heldPower).toBeUndefined()
         closeWindow()
         expect(unit.power).toBe('off')
       })
