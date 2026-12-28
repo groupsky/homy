@@ -1050,7 +1050,7 @@ describe('boiler-controller evening plan (#1985)', () => {
       const { version, default: defaultState, migrate } = require('./boiler-controller')('boilerController', CONFIG).persistedCache
       expect(version).toBe(2)
       const old = { controlMode: 'automatic', eveningBaths: { [MONDAY]: 2 }, eveningOverride: null, eveningRun: null }
-      expect(migrate({ version, defaultState, state: old })).toEqual({ ...old, planRun: null, dayOpenDate: null, bottomRun: false })
+      expect(migrate({ version, defaultState, state: old })).toEqual({ ...old, planRun: null, dayOpenDate: null, bottomRun: false, draw: null })
     })
   })
 
@@ -1284,6 +1284,218 @@ describe('boiler-controller evening plan (#1985)', () => {
       expect(persistedCache).toMatchObject({ dayOpenDate: MONDAY, bottomRun: true })
       bot.onDisable()
       expect(persistedCache).toMatchObject({ dayOpenDate: null, bottomRun: false })
+    })
+  })
+
+  describe('a restart keeps a boost and a draw run (#2173)', () => {
+    const orders = (names) => names.length < 2
+      ? [names]
+      : names.flatMap((name, i) => orders(names.filter((_, j) => j !== i)).map(rest => [name, ...rest]))
+    // The time of the stop, as clearAllTimers sets the fake clock back
+    let stoppedAt
+    const savedStateOf = (boiler) => {
+      stoppedAt = Date.now()
+      const saved = JSON.parse(JSON.stringify(boiler.persistedCache))
+      jest.clearAllTimers()
+      return saved
+    }
+    // The first messages after a restart, 10 s apart, in the given order
+    const sendInOrder = (boiler, order, { top, bottom, mode }) => {
+      const send = {
+        contactor: () => boiler.deliver(CONFIG.contactorStatusTopic, { state: true }),
+        top: () => boiler.top(top),
+        bottom: () => boiler.bottom(bottom),
+        mode: () => boiler.deliver(CONFIG.controlModeTopic, mode)
+      }
+      for (const what of order) {
+        send[what]()
+        jest.advanceTimersByTime(10 * 1000)
+      }
+    }
+    const later = (ms) => new Date(stoppedAt + ms).toISOString()
+
+    describe('boost', () => {
+      // In the night hold, where the automatic rules would not heat
+      const savedBoost = () => {
+        const boiler = startAt(at(MONDAY, '21:20'))
+        boiler.temperatures({ top: 52, bottom: 40 })
+        boiler.deliver(CONFIG.controlModeTopic, 'boost')
+        expect(boiler.relay()).toMatchObject({ state: true, reason: 'manual_boost' })
+        return savedStateOf(boiler)
+      }
+      const restart = (contactor = true) => {
+        const persisted = savedBoost()
+        return startAt(later(MIN), { persisted, contactor })
+      }
+
+      test.each([
+        ...orders(['contactor', 'top', 'bottom']),
+        ...orders(['contactor', 'top', 'bottom', 'mode'])
+      ].map(order => [order]))('a restart sends no OFF, order %j', (order) => {
+        const boiler = restart(null)
+        sendInOrder(boiler, order, { top: 52, bottom: 40, mode: 'boost' })
+        boiler.temperatures({ top: 52, bottom: 40 })
+        boiler.run(5 * MIN)
+        expect(boiler.offCommands()).toBe(0)
+        expect(boiler.status()).toMatchObject({ heaterState: true, reason: 'manual_boost', controlMode: 'boost' })
+        // It still ends at its limit
+        boiler.bottom(CONFIG.boostBottomTarget ?? 60)
+        expect(boiler.relay().state).toBe(false)
+        expect(boiler.status().controlMode).toBe('automatic')
+      })
+
+      test('no command at all goes out before both readings are here', () => {
+        const boiler = restart()
+        jest.advanceTimersByTime(MIN)
+        boiler.bottom(40)
+        jest.advanceTimersByTime(MIN)
+        expect(boiler.relay()).toBeUndefined()
+        expect(boiler.status()).toMatchObject({ heaterState: true, decision: true, reason: 'manual_boost' })
+      })
+
+      test('an element that was off gets no ON before both readings', () => {
+        const boiler = restart(false)
+        boiler.top(52)
+        jest.advanceTimersByTime(MIN)
+        expect(boiler.switches()).toBe(0)
+        expect(boiler.status()).toMatchObject({ heaterState: false, reason: 'input_missing' })
+        boiler.bottom(40)
+        expect(boiler.relay()).toMatchObject({ state: true, reason: 'manual_boost' })
+      })
+
+      test.each([['top', 70], ['top', 85], ['bottom', 60]])('the first reading is at a limit (%s %d °C): the element stops at once', (input, value) => {
+        const boiler = restart()
+        boiler[input](value)
+        expect(boiler.relay()).toMatchObject({ state: false })
+        expect(boiler.switches()).toBe(1)
+      })
+
+      test.each([['top', 52], ['bottom', 40], [null, null]])('only the %s comes: the element stops after 10 min', (input, value) => {
+        const boiler = restart()
+        const from = Date.now()
+        while (boiler.relay()?.state !== false && Date.now() - from < HOUR) {
+          if (input) boiler[input](value)
+          jest.advanceTimersByTime(10 * 1000)
+        }
+        expect(Date.now() - from).toBeGreaterThanOrEqual(10 * MIN)
+        expect(Date.now() - from).toBeLessThanOrEqual(10 * MIN + 30 * 1000)
+        expect(boiler.relay()).toMatchObject({ state: false, reason: 'input_stale' })
+      })
+
+      test('a boost that ran out during the stop is not kept on', () => {
+        const persisted = savedBoost()
+        const boiler = startAt(at('2031-11-25', '15:00'), { persisted, contactor: true })
+        boiler.temperatures({ top: 52, bottom: 40 })
+        expect(boiler.status().controlMode).toBe('automatic')
+        expect(boiler.relay()).toMatchObject({ state: false })
+      })
+    })
+
+    describe('a draw run', () => {
+      // A fall of the bottom starts the element: [name, time, top, bottom]
+      const EXAMPLES = [
+        ['in the night hold', '21:20', 48, 40],
+        ['in the night zone with nothing missing', '23:00', 52, 48],
+        ['in the open day window', '19:20', 52, 45],
+        ['in the middle of the day', '12:00', 48, 45]
+      ]
+      const savedDraw = (hhmm, top, bottom) => {
+        const boiler = startAt(at(MONDAY, hhmm))
+        boiler.override(hhmm === '19:20' ? 6 : 0)
+        // The day window opens and the element is off: solar heats
+        boiler.deliver(CONFIG.solarTemperatureTopic, { state: 70 })
+        boiler.deliver(CONFIG.solarCirculationTopic, { state: true })
+        boiler.temperatures({ top, bottom: bottom + 4 })
+        jest.advanceTimersByTime(MIN)
+        boiler.bottom(bottom)
+        boiler.deliver(CONFIG.solarCirculationTopic, { state: false })
+        expect(boiler.relay()).toMatchObject({ state: true, reason: 'draw_heating' })
+        jest.advanceTimersByTime(MIN)
+        return savedStateOf(boiler)
+      }
+      const TARGET = { '21:20': 50, '23:00': 55, '19:20': 55, '12:00': 50 }
+
+      test.each(EXAMPLES.flatMap(example => orders(['contactor', 'top', 'bottom']).map(order => [...example, order])))(
+        '%s (%s, top %d, bottom %d): the run goes on to its target, order %j', (_, hhmm, top, bottom, order) => {
+          const persisted = savedDraw(hhmm, top, bottom)
+          const boiler = startAt(later(MIN), { persisted, contactor: null })
+          sendInOrder(boiler, order, { top, bottom })
+          boiler.run(5 * MIN, () => ({ top, bottom }))
+          expect(boiler.offCommands()).toBe(0)
+          expect(boiler.status()).toMatchObject({ heaterState: true, reason: 'draw_heating' })
+          boiler.temperatures({ top: TARGET[hhmm] - 0.1, bottom })
+          expect(boiler.offCommands()).toBe(0)
+          boiler.temperatures({ top: TARGET[hhmm], bottom })
+          expect(boiler.persistedCache.draw).toBeNull()
+        })
+
+      test('a run of over 30 min is kept: the draw is as old as the last run of the bot', () => {
+        const first = startAt(at(MONDAY, '12:00'))
+        first.override(0)
+        first.temperatures({ top: 46.5, bottom: 49 })
+        first.temperatures({ top: 48, bottom: 45 })
+        first.run(50 * MIN)
+        expect(first.status()).toMatchObject({ heaterState: true, reason: 'draw_heating' })
+        const persisted = savedStateOf(first)
+        const boiler = startAt(later(5 * MIN), { persisted, contactor: true })
+        boiler.temperatures({ top: 48, bottom: 45 })
+        expect(boiler.status()).toMatchObject({ heaterState: true, reason: 'draw_heating' })
+      })
+
+      test.each([[29, true], [32, false]])('a stop of %d min: the draw is kept: %s', (stopMin, kept) => {
+        const persisted = savedDraw('21:20', 48, 40)
+        const boiler = startAt(later(stopMin * MIN), { persisted, contactor: true })
+        boiler.temperatures({ top: 48, bottom: 40 })
+        expect(boiler.status().heaterState).toBe(kept)
+        expect(boiler.persistedCache.draw !== null).toBe(kept)
+      })
+
+      test.each(['manual_off', 'manual_on', 'vacation_3d', 'boost'])('%s forgets it, also over a restart', (mode) => {
+        const persisted = savedDraw('21:20', 48, 40)
+        const first = startAt(later(MIN), { persisted, contactor: true })
+        first.temperatures({ top: 48, bottom: 40 })
+        first.deliver(CONFIG.controlModeTopic, mode)
+        expect(first.persistedCache.draw).toBeNull()
+      })
+
+      test('a manual mode that arrives after the first readings forgets it', () => {
+        const persisted = savedDraw('21:20', 48, 40)
+        const boiler = startAt(later(MIN), { persisted, contactor: null })
+        sendInOrder(boiler, ['contactor', 'top', 'bottom', 'mode'], { top: 48, bottom: 40, mode: 'manual_off' })
+        expect(boiler.relay()).toMatchObject({ state: false })
+        boiler.deliver(CONFIG.controlModeTopic, 'automatic')
+        expect(boiler.status()).toMatchObject({ heaterState: false, reason: 'night_tariff_hold' })
+      })
+
+      test('a reading that never comes stops it after 10 min', () => {
+        const persisted = savedDraw('21:20', 48, 40)
+        const boiler = startAt(later(MIN), { persisted, contactor: true })
+        const from = Date.now()
+        while (boiler.relay()?.state !== false && Date.now() - from < HOUR) {
+          boiler.top(48)
+          jest.advanceTimersByTime(10 * 1000)
+        }
+        expect(Date.now() - from).toBeLessThanOrEqual(10 * MIN + 30 * 1000)
+        expect(boiler.relay()).toMatchObject({ state: false, reason: 'input_stale' })
+      })
+
+      test.each([5, 'x', [], {}, { seenAt: 'x', aliveAt: 1 }, { seenAt: 8e15, aliveAt: 8e15 }])('a broken saved draw %j is dropped', (draw) => {
+        const boiler = startAt(at(MONDAY, '21:20'), { persisted: { draw }, contactor: true })
+        boiler.temperatures({ top: 48, bottom: 40 })
+        expect(boiler.persistedCache.draw).toBeNull()
+        expect(boiler.relay()).toMatchObject({ state: false, reason: 'night_tariff_hold' })
+      })
+
+      test('switching the bot off drops it', () => {
+        jest.useFakeTimers({ now: new Date(at(MONDAY, '21:20')) })
+        const bot = require('./boiler-controller')('boilerController', { ...CONFIG, verbose: false })
+        const draw = { seenAt: Date.now() - MIN, aliveAt: Date.now() - MIN }
+        const persistedCache = { controlMode: 'automatic', draw }
+        bot.start({ mqtt: { subscribe: () => {}, publish: () => {} }, persistedCache })
+        expect(persistedCache.draw).toMatchObject({ seenAt: draw.seenAt })
+        bot.onDisable()
+        expect(persistedCache.draw).toBeNull()
+      })
     })
   })
 
