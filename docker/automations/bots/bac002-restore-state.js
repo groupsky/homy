@@ -269,7 +269,9 @@ module.exports = (name, {
       const closed = contactsClosed()
       const powerIsWanted = closed && closedBefore
       closedBefore = closed
-      if (!closed) offCounts = false
+      // Only a contact seen open can bring a contact bot's "off"; it does not
+      // switch on old contact data
+      if (contactOpen.some((open) => open === true)) offCounts = false
       if (!closed || gap > silenceMs || pause) closedSince = null
       if (closed) closedSince ??= Date.now()
       if (payload.power === 'off') offWriteAt = null

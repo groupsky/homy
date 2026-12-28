@@ -311,6 +311,19 @@ describe('bac002-toggle-power with bac002-restore-state on one thermostat', () =
       expect(restoreCache.powerSeenAt).toBe(storedAt)
     })
 
+    it('stores a manual "off" at once after a stop in the contact data with a closed window', () => {
+      // No contact data for longer than maxInputAgeMs
+      for (const end = clock + 11 * MINUTE; clock < end; clock += SECOND) {
+        jest.setSystemTime(clock)
+        mqtt.publish(READING, { ...unit, _tz: clock })
+      }
+      mqtt.publish(CONTACT, { open: false, _tz: clock })
+      unit.power = 'off'
+      run(2 * SECOND)
+
+      expect(restoreCache.wanted.power).toBe('off')
+    })
+
     it.each([null, 'off', {}, { power: 'bogus' }])('ignores the write payload %j', (payload) => {
       windowOpen = true
       takesWrite = () => false
