@@ -724,15 +724,6 @@ The pipeline consists of 7 sequential stages with parallel execution within stag
                  │
                  v
 ┌─────────────────────────────────────────────────────────────────┐
-│ Stage 3.5: Pull Images for Testing (Parallel, max 10)           │
-│ - Pull existing images from GHCR for test-only changes          │
-│ - Retag from base SHA to current SHA                            │
-│ - Save as artifacts (same format as Stage 3)                    │
-│ - Enables testing without unnecessary rebuilds                  │
-└────────────────┬────────────────────────────────────────────────┘
-                 │
-                 v
-┌─────────────────────────────────────────────────────────────────┐
 │ Stage 4: Tests (4 parallel jobs)                                │
 │ 4A: Version Check  4B: Unit Tests  4C: Health Checks  4D: MQTT  │
 │ - Dockerfile vs    - npm test      - Container      - Lights    │
@@ -875,13 +866,15 @@ DELIMITER="EOF_$(openssl rand -hex 8)"
 - Summary **always generated** with clear explanation
 - Better user experience and CI visibility
 
-### Stage 3.5: Pull Images for Testing
+### Test-only changes
 
-**Purpose**: Optimize CI performance for test-only changes by pulling existing images instead of rebuilding.
+**Purpose**: Optimize CI performance for test-only changes by keeping the existing image instead of rebuilding it.
 
-**When Stage 3.5 Runs:**
+There is no stage or job of its own for this.
 
-Stage 3.5 activates when the change detection logic identifies services with **test-only changes**:
+**When it applies:**
+
+The change detection logic identifies services with **test-only changes**:
 - Only test files modified (`*.test.js`, `*.spec.ts`, `__tests__/*`)
 - Only test configuration changed (`jest.config.js`, `jest.setup.js`)
 - Only `devDependencies` changed in `package.json`
@@ -902,24 +895,11 @@ Stage 3.5 activates when the change detection logic identifies services with **t
    }
    ```
 
-2. **Pull Phase** (Stage 3.5):
-   ```yaml
-   # Pull existing image from base SHA
-   docker pull ghcr.io/groupsky/homy/automations:abc123 # base SHA
+2. **No build** (Stage 3): the service is not in the build matrix, so it gets no new image and no health check.
+   Its unit tests run in its standalone workflow.
 
-   # Retag to current SHA for artifact compatibility
-   docker tag ghcr.io/groupsky/homy/automations:abc123 \
-              ghcr.io/groupsky/homy/automations:def456 # current SHA
-
-   # Save as artifact (identical format to Stage 3)
-   docker save ghcr.io/groupsky/homy/automations:def456 -o automations.tar
-   sha256sum automations.tar > automations.tar.sha256
-   ```
-
-3. **Test Phase** (Stage 4):
-   - Tests download artifacts from **either** Stage 3 or Stage 3.5
-   - Artifact format is identical, so tests work transparently
-   - No changes needed to test jobs
+3. **Tag** (Stage 5B): on master, the image of the base commit gets the tags of the new commit, as for every service
+   that was not built.
 
 **Test Pattern Detection:**
 
@@ -947,7 +927,7 @@ const TEST_FILE_PATTERNS = [
 
 **Performance Benefits:**
 
-| Scenario | Without Stage 3.5 | With Stage 3.5 | Time Saved |
+| Scenario | With a rebuild | Without a rebuild | Time Saved |
 |----------|-------------------|----------------|------------|
 | Test-only change (1 service) | ~7 min | ~3 min | 57% |
 | Test-only change (3 services) | ~12 min | ~5 min | 58% |
@@ -968,9 +948,8 @@ git push
 # CI Behavior:
 # ✅ Stage 1: Detects test-only change → adds to toPullForTesting
 # ⏩ Stage 3: Skipped (no rebuild needed)
-# ✅ Stage 3.5: Pulls existing image, saves as artifact
-# ✅ Stage 4: Runs new tests against pulled image
-# ✅ Stage 5: Retagging (no new image to push)
+# ✅ test-automations.yml: Runs the new tests
+# ✅ Stage 5B: On master, tags the existing image (no new image to push)
 ```
 
 **Scenario 2: Update Jest configuration**
@@ -980,9 +959,8 @@ vim docker/telegram-bridge/jest.config.js
 
 # CI Behavior:
 # ✅ Test-only change detected
-# ✅ Pulls existing telegram-bridge image
-# ✅ Runs tests with new configuration
-# ✅ Promotes if tests pass
+# ✅ Keeps the existing telegram-bridge image
+# ✅ test-telegram-bridge.yml: Runs tests with new configuration
 ```
 
 **Scenario 3: Update devDependencies only**
@@ -995,7 +973,7 @@ vim docker/mqtt-influx/package.json
 # ✅ Detects package.json change
 # ✅ Parses JSON to verify only devDependencies changed
 # ✅ Classified as test-only change
-# ✅ Pulls existing image and runs tests
+# ✅ Keeps the existing image; test-mqtt-influx.yml runs the tests
 ```
 
 **Scenario 4: Mixed changes (NOT test-only)**
@@ -1006,52 +984,12 @@ vim docker/automations/bots/irrigation.test.js  # Test
 
 # CI Behavior:
 # ❌ NOT test-only (production code changed)
-# ✅ Stage 3: Full rebuild
+# ✅ Stage 3: Full rebuild, pushes the :sha image
 # ✅ Stage 4: Run tests
-# ✅ Stage 5: Push new image
+# ✅ Stage 5A: On master, tags the new image as :latest
 ```
 
-**Artifact Compatibility:**
-
-Stage 3.5 produces **identical artifact format** to Stage 3:
-- **Artifact name**: `service-<service-name>`
-- **Contents**:
-  - `<service-name>.tar` - Docker image tarball
-  - `<service-name>.tar.sha256` - SHA-256 checksum
-- **Image tag**: Current SHA (not base SHA)
-- **Retention**: 2 days
-
-This ensures Stage 4 test jobs can consume artifacts from either source without modification.
-
-**Error Handling:**
-
-1. **Base image not found in GHCR**:
-   ```
-   Error: ghcr.io/groupsky/homy/automations:abc123 not found
-   ```
-   - **Cause**: Base SHA image doesn't exist (possibly deleted or never built)
-   - **Solution**: Fallback to rebuild (already handled by detection logic)
-
-2. **Image pull failed (transient)**:
-   ```
-   Error: manifest unknown
-   ```
-   - **Retry logic**: 3 attempts with exponential backoff (2s, 4s delays)
-   - **Fallback**: Job fails, but build-app-images will rebuild service
-
-3. **Artifact too large**:
-   ```
-   Error: Image size exceeds 500MB limit
-   ```
-   - **Validation**: Size check before artifact upload
-   - **Solution**: Image optimization or increase limit
-
-**Monitoring:**
-
-Check Stage 3.5 effectiveness in workflow summary:
-- **Services to Pull for Testing**: Shows count of test-only services
-- **Stage 3.5 Status**: ✅ (success), ⏩ (skipped), or ❌ (failed)
-- **Duration**: Typical pull time ~30s per service
+When the image of the base commit is not in GHCR, the service is built after all.
 
 ### Security Model: Least Token Rights
 
@@ -1100,7 +1038,7 @@ retag-unchanged-images:
 **What This Allows:**
 
 - ✅ `:sha` tags pushed immediately (for debugging)
-- ✅ Test failures block promotion but preserve artifacts
+- ✅ Test failures block promotion but the `:sha` images stay in GHCR
 - ✅ Retag operations respect test results
 - ✅ Rollback to last known-good `:latest`
 

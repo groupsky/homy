@@ -182,7 +182,7 @@ The system integrates with:
 - **Service Development**: Service-specific CLAUDE.md files provide development patterns and best practices
 
 ### CI/CD and Infrastructure
-- **Unified CI Pipeline**: `.github/workflows/CLAUDE.md` - Complete guide to the 6-stage Docker build pipeline with artifact-based security, test-gated promotion, and troubleshooting
+- **Unified CI Pipeline**: `.github/workflows/CLAUDE.md` - Complete guide to the 6-stage Docker build pipeline: the build jobs push the images to GHCR themselves, each job has only the token rights it needs, `:latest` moves only after the tests pass; with troubleshooting
 - **Base Images**: `base-images/CLAUDE.md` - Base image management, Dependabot workflow, and GHCR 503 handling
 
 **Workflow Execution Strategy** (Migration Complete):
@@ -191,7 +191,7 @@ The CI/CD pipeline uses a hybrid approach combining the unified pipeline with st
 
 - **Application CI/CD**: Use `ci-unified.yml` for all service builds and integration tests
   - Automatically triggered on push/PR when Docker-related files change
-  - 6-stage pipeline: detect → prepare bases → build apps → pull for testing → test (health checks, integration tests) → push → summary
+  - 6-stage pipeline: detect → prepare bases → build apps → test (health checks, integration tests) → push → summary
   - Test-gated promotion ensures only passing builds get `:latest` tag
   - **Test-only optimization**: Services with only test file changes pull existing images instead of rebuilding (50-60% faster)
 
