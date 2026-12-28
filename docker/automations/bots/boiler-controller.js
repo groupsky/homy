@@ -1344,33 +1344,30 @@ module.exports = (name, {
         currentState.decision = decision
         currentState.lastDecision = Date.now()
         currentState.lastDecisionReason = reason
-        if (noCommand) {
-          mqtt.publish(finalAutomationStatusTopic, automationStatus())
-          publishControlModeStatus()
-          return
-        }
-        // Before the publish: the status of this command may come back at once.
-        commanded = { state: decision, at: Date.now() }
-        // A command for the state the contactor already has needs no answer,
-        // unless an older one is still on its way.
-        recentCommands = recentCommands.filter(({ at }) => commanded.at - at < commandConfirmMs)
-        if (contactorState === null || decision !== contactorState || recentCommands.length) recentCommands.push(commanded)
+        if (!noCommand) {
+          // Before the publish: the status of this command may come back at once.
+          commanded = { state: decision, at: Date.now() }
+          // A command for the state the contactor already has needs no answer,
+          // unless an older one is still on its way.
+          recentCommands = recentCommands.filter(({ at }) => commanded.at - at < commandConfirmMs)
+          if (contactorState === null || decision !== contactorState || recentCommands.length) recentCommands.push(commanded)
 
-        if (verbose) {
-          console.log(`[${name}] heater decision: ${decision} (${reason})`)
-          console.log(`[${name}] temperatures: top=${currentState.temperatureTop}°C, bottom=${currentState.temperatureBottom}°C, solar=${currentState.solarTemperature}°C`)
-        }
-
-        mqtt.publish(boilerRelayTopic, {
-          state: decision,
-          reason,
-          temperatures: {
-            top: currentState.temperatureTop,
-            bottom: currentState.temperatureBottom,
-            solar: currentState.solarTemperature,
-            ambient: currentState.ambientTemperature
+          if (verbose) {
+            console.log(`[${name}] heater decision: ${decision} (${reason})`)
+            console.log(`[${name}] temperatures: top=${currentState.temperatureTop}°C, bottom=${currentState.temperatureBottom}°C, solar=${currentState.solarTemperature}°C`)
           }
-        })
+
+          mqtt.publish(boilerRelayTopic, {
+            state: decision,
+            reason,
+            temperatures: {
+              top: currentState.temperatureTop,
+              bottom: currentState.temperatureBottom,
+              solar: currentState.solarTemperature,
+              ambient: currentState.ambientTemperature
+            }
+          })
+        }
 
         // Publish status for monitoring
         mqtt.publish(finalAutomationStatusTopic, automationStatus())
