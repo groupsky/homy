@@ -1378,27 +1378,34 @@ git_no_submodules() {
 # leaves the ones it did clone without files. So every submodule that is not
 # right afterwards is updated once more on its own: a test tool that cannot be
 # fetched then never holds back the one that is mounted, in a deploy or in the
-# way back.
+# way back. No git here may wait for a password or for a remote that hangs: a
+# rollback calls this with the services stopped.
 update_submodules() {
     local log_file="${1:-${LOG_FILE:-/dev/null}}"
     local path recorded actual force
 
     log "Updating submodules..."
-    if ! git submodule update --init --recursive 2>&1 | tee_log "$log_file"; then
+    if ! _git_submodule_update 2>&1 | tee_log "$log_file"; then
         log "WARNING: submodule update failed. Trying each submodule on its own."
     fi
     while IFS=$'\t' read -r path recorded; do
         [ -n "$path" ] || continue
         actual=$(_submodule_commit "$path")
         [ "$actual" != "$recorded" ] || continue
-        # Without --force git writes no files when the commit is right already
+        # Without --force git writes no files when the commit is right already.
+        # Nothing is checked out then, so --force has no local edit to lose.
         force=()
         [ "$actual" != none ] || force=(--force)
-        if ! git submodule update --init --recursive "${force[@]}" -- "$path" < /dev/null 2>&1 | tee_log "$log_file"; then
+        if ! _git_submodule_update "${force[@]}" -- "$path" 2>&1 | tee_log "$log_file"; then
             log "WARNING: submodule $path could not be updated. Continuing with what is on disk."
         fi
-    done <<<"$(_recorded_submodules || true)"
+    done <<<"$(_recorded_submodules || true)" || true
     return 0
+}
+
+_git_submodule_update() {
+    GIT_TERMINAL_PROMPT=0 timeout -k 5 "${SUBMODULE_TIMEOUT:-120}" \
+        git submodule update --init --recursive "$@" < /dev/null
 }
 
 # "path<TAB>commit" of every submodule that HEAD records
@@ -1443,14 +1450,13 @@ _is_mounted() {
 }
 
 # The commit a submodule is at, or "none" when it is not checked out: no .git of
-# its own (git would answer for this repository then), or files of the commit
-# that are missing on disk.
+# its own (git would answer for this repository then), or an empty index, which
+# is what a clone without a checkout has.
 _submodule_commit() {
-    local commit missing
+    local commit files
     if [ -e "$1/.git" ] &&
        commit=$(git -C "$1" rev-parse --verify -q HEAD 2>/dev/null) &&
-       missing=$(git -C "$1" diff --name-only --diff-filter=D HEAD 2>/dev/null) &&
-       [ -z "$missing" ]; then
+       files=$(git -C "$1" ls-files 2>/dev/null) && [ -n "$files" ]; then
         echo "$commit"
     else
         echo none
@@ -1632,6 +1638,7 @@ export -f is_detached_head
 export -f git_no_submodules
 export -f update_submodules
 export -f stale_mounted_submodules
+export -f _git_submodule_update
 export -f _recorded_submodules
 export -f _is_mounted
 export -f _submodule_commit

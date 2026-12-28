@@ -889,7 +889,7 @@ case "\$*" in
         for name in component tool; do printf '160000 commit %s\\tsub/%s\\n' "\$version-\$name" "\$name"; done
         exit 0 ;;
     "-C sub/"*" rev-parse --verify -q HEAD") cat "\$MOCK_DIR/at-\${2#sub/}"; exit 0 ;;
-    "-C sub/"*" diff "*) exit 0 ;;
+    "-C sub/"*" ls-files") echo file; exit 0 ;;
     "submodule update"*)
         echo "\$*" >> "\$GIT_CALLS"
         rc=0

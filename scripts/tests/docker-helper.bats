@@ -787,6 +787,35 @@ lose_tool() {
     assert_output ""
 }
 
+@test "update_submodules: a remote that hangs or asks for a password does not hold up a rollback" {
+    setup_submodules
+    # git with a remote helper that never answers
+    mkdir "$TEST_DIR/helpers"
+    printf '#!/bin/bash\necho "prompt=$GIT_TERMINAL_PROMPT" >> "%s"\nexec sleep 60\n' "$TEST_DIR/helper.log" > "$TEST_DIR/helpers/git-remote-slow"
+    chmod +x "$TEST_DIR/helpers/git-remote-slow"
+    export PATH="$TEST_DIR/helpers:$PATH"
+    git config --global protocol.slow.allow always
+    git -C parts/component remote set-url origin slow::component
+
+    SECONDS=0
+    SUBMODULE_TIMEOUT=1 run update_submodules
+    assert_success
+    [ "$SECONDS" -lt 30 ]
+    run cat "$TEST_DIR/helper.log"
+    assert_line "prompt=0"
+    refute_line "prompt="
+}
+
+@test "update_submodules: a local edit in a submodule at the right commit is kept" {
+    setup_submodules
+    git submodule --quiet update --init
+    echo edit > parts/component/file
+
+    run update_submodules
+    assert_success
+    assert_equal "$(cat parts/component/file)" "edit"
+}
+
 @test "stale_mounted_submodules: one that was never checked out counts as stale" {
     setup_submodules
     git submodule --quiet deinit -f parts/component
