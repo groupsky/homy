@@ -73,22 +73,22 @@ const timeOfDayWrong = ({ hours, minutes, _tz }) => {
  *   `FIELDS`. A later round writes only a field that still shows the value it
  *   had at the write before; a new value is a person's change and is kept,
  *   in the later rounds too.
- *   Power that the unit took once, or that a person wrote, is not written again.
  *   A round with nothing to write ends the rounds. Until they end, readings
  *   are not stored. A field that still differs after the last write is logged
  *   and not written again; later readings are stored as usual.
+ * - A person's switch counts at once, also while a contact is open (#2169): a
+ *   power write without `_bot`, or a change in the readings that no bot's write
+ *   and no restart explains.
  * - Power that cannot be written because a contact is open or has no fresh data
- *   waits (`persistedCache.heldPower`, #2169), because no other bot knows that
- *   the room should be on. At the second reading with every contact closed it
- *   is written like after a restart, in rounds. The second, so that an "on" of
- *   the contact bot comes first. A waiting "off" is also kept when the room is
- *   off already: the contact bot may have switched off the "on" that the unit
- *   loaded, and switches it on again after the close.
- * - The wait ends without a write when a person switches the power (a write
- *   without `_bot`, or a reading that no bot's write explains), when an "on" is
- *   written by anyone, when the stored power gets older than `maxStateAgeMs`,
- *   at the next restart of the unit (which decides again), and when this bot is
- *   switched off. It goes on over a restart of the service.
+ *   waits (`persistedCache.heldPower`), because no other bot knows that the room
+ *   should be on. At the second reading with every contact closed it is written
+ *   like after a restart, in rounds. The second, so that an "on" of the contact
+ *   bot comes first: that bot then repeats it until the room takes it.
+ * - A wanted "off" waits also in a room that is off: the contact bot may have
+ *   switched off the "on" that the unit loaded, and switches it on after the
+ *   close. So the "off" is kept until that bot has given up its tries.
+ * - The wait ends when the stored power gets older than `maxStateAgeMs` and when
+ *   this bot is switched off. It goes on over a restart of the service.
  * - Known limit: a value the unit itself changes between rounds looks like a
  *   person's change, so it is kept.
  * - No write without stored state, or when it was last seen more than
@@ -161,11 +161,10 @@ module.exports = (name, {
     // number of writes for this restart
     let written = null
     let writeCount = 0
-    // The unit took the wanted power, or a person switched it: the later rounds
-    // leave it alone
-    let powerSettled = false
-    // A bot wrote "on" and no reading has shown it yet
-    let botOn = false
+    // The power in the latest reading
+    let shownPower = null
+    // When a bot wrote this power, until a reading shows it
+    const botWroteAt = { on: -Infinity, off: -Infinity }
     const endRounds = () => {
       written = null
       writeCount = 0
@@ -195,58 +194,38 @@ module.exports = (name, {
         onWriteAt = Date.now()
       }
       if (power === 'on' || power === 'off') {
-        botOn = power === 'on' && Boolean(payload._bot)
-        heldPowerWrite(power, Boolean(payload._bot))
+        if (payload._bot) botWroteAt[power] = Date.now()
+        else wantedByPerson(power, Date.now())
+        // The contact bot repeats its "on" until the room takes it
+        if (payload._bot && power === 'on' && persistedCache.wanted.power === 'on') endHeldPower('a bot wrote it')
       }
     })
 
-    // The power write that waits for closed contacts: `value`, the power the
-    // room `shown` in the latest reading, and `botOn` as above, also for the time
-    // after a restart of the service. In the saved state, so it outlives a restart of the
-    // service; not in the cache's default, as a new default would discard the
-    // saved state.
+    const wantedByPerson = (power, at) => {
+      persistedCache.wanted.power = power
+      persistedCache.powerSeenAt = at
+    }
+
+    // `heldPower`: the wanted power waits for closed contacts. In the saved
+    // state, so it outlives a restart of the service; not in the cache's default,
+    // as a new default would discard the saved state.
+    const holdPower = () => {
+      if (!persistedCache.heldPower) console.log(`[${name}] power ${persistedCache.wanted.power} waits until every contact is closed`)
+      persistedCache.heldPower = true
+    }
     const endHeldPower = (reason) => {
-      if (persistedCache.heldPower == null) return
-      console.log(`[${name}] power ${persistedCache.heldPower.value} does not wait any longer: ${reason}`)
+      if (!persistedCache.heldPower) return
+      console.log(`[${name}] power ${persistedCache.wanted.power} does not wait any longer: ${reason}`)
       delete persistedCache.heldPower
     }
 
-    const heldPowerWrite = (power, byBot) => {
-      const held = persistedCache.heldPower
-      if (!byBot && writeCount > 0 && power !== persistedCache.wanted.power) powerSettled = true
-      if (held == null) return
-      if (!byBot && power !== held.value) {
-        powerSettled = true
-        endHeldPower(`a person wrote "${power}"`)
-      } else if (power === 'on' && held.value === 'on') {
-        // The contact bot repeats its "on" until the room takes it
-        endHeldPower('"on" was written')
-      } else if (power === 'on') {
-        held.botOn = true
-      }
-    }
-
-    const heldPowerReading = ({ power, _tz }, closed) => {
-      const held = persistedCache.heldPower
-      // With an open contact, an "off" is the contact bot's
-      if (writeCount > 0 && power === persistedCache.wanted.power && (power === 'on' || closed)) powerSettled = true
-      const byBot = botOn || held?.botOn
-      if (power === 'on') botOn = false
-      if (held == null || !valid('power', power)) return
-      if (power === 'on' && (held.value === 'on' || (held.shown === 'off' && !byBot))) {
-        powerSettled = true
-        endHeldPower('the room is on')
-        return
-      }
-      if (power === 'on') held.botOn = false
-      held.shown = power
-      if (_tz - persistedCache.powerSeenAt > maxStateAgeMs) endHeldPower('the stored value is too old')
-    }
-
-    // Power that may not be written now waits for closed contacts
-    const holdPower = (value, shown) => {
-      if (persistedCache.heldPower == null) console.log(`[${name}] power ${value} waits until every contact is closed`)
-      persistedCache.heldPower = { value, shown, botOn: botOn || Boolean(persistedCache.heldPower?.botOn) }
+    // `reloading`: the unit may show the values it loads at a restart
+    const powerShown = ({ power, _tz }, reloading) => {
+      if (!valid('power', power)) return
+      const byBot = Date.now() - botWroteAt[power] <= onQuietMs
+      if (shownPower != null && power !== shownPower && !byBot && !reloading) wantedByPerson(power, _tz)
+      shownPower = power
+      botWroteAt[power] = -Infinity
     }
 
     const contactBotDone = () => Date.now() - closedSince >= offSettleMs && Date.now() - onWriteAt >= onQuietMs
@@ -279,7 +258,7 @@ module.exports = (name, {
     const writeBack = (write, payload, changed = []) => {
       const again = writeCount > 0
       writeCount++
-      if (write.power != null) delete persistedCache.heldPower
+      if (write.power === 'on') delete persistedCache.heldPower
       console.log(`[${name}] writing back after the restart${again ? `, again (write ${writeCount})` : ''}`, write)
       mqtt.publish(writeTopic, write)
       restored(`${name}: ${Object.entries(write).map(([field, value]) => `${field} ${value}`).join(', ')}${again ? ' (again)' : ''}`)
@@ -300,26 +279,19 @@ module.exports = (name, {
       // fields that still show the value they had at the write before. Such a
       // field stays kept in the rounds after, too (null in `written`).
       const changed = again ? FIELDS.filter((field) => written[field] == null || !same(field, written[field], payload[field])) : []
-      if (powerSettled && !changed.includes('power')) changed.push('power')
+      const powerIsYoung = restartAt - persistedCache.powerSeenAt <= maxStateAgeMs
+      if (powerIsYoung && wanted.power === 'on' && payload.power === 'off' && !contactsClosed()) holdPower()
+      // Also when the contacts closed a moment ago
+      if (powerIsYoung && wanted.power === 'off' && !(contactsClosed() && offCounts)) holdPower()
       const write = {}
       for (const field of FIELDS) {
-        if (wanted[field] == null) continue
-        if (same(field, wanted[field], payload[field])) {
-          // The contact bot may have switched off the "on" that the unit loaded,
-          // also when the contacts closed a moment ago
-          if (field === 'power' && wanted.power === 'off' && !(contactsClosed() && offCounts) && !powerSettled &&
-              restartAt - persistedCache.powerSeenAt <= maxStateAgeMs) holdPower('off', 'off')
-          continue
-        }
+        if (wanted[field] == null || same(field, wanted[field], payload[field])) continue
         if (changed.includes(field)) continue
-        if (field === 'power' && restartAt - persistedCache.powerSeenAt > maxStateAgeMs) {
+        if (field === 'power' && !powerIsYoung) {
           console.log(`[${name}] not writing power ${wanted.power}: the stored value is from ${new Date(persistedCache.powerSeenAt).toISOString()}`)
           continue
         }
-        if (field === 'power' && !contactsClosed()) {
-          holdPower(wanted.power, payload.power)
-          continue
-        }
+        if (field === 'power' && !contactsClosed()) continue
         write[field] = wanted[field]
       }
       if (Object.keys(write).length === 0) {
@@ -337,18 +309,17 @@ module.exports = (name, {
     }
 
     // The contacts are closed for the second reading: write the waiting power.
-    // True when it did. A waiting "off" in a room that is off stays until the
-    // contact bot has given up its tries to switch the room on.
+    // True when it did.
     const releaseHeldPower = (payload) => {
-      const held = persistedCache.heldPower
-      if (held == null || !valid('power', payload.power)) return false
-      if (payload.power === held.value) {
-        if (held.value === 'on' || contactBotDone()) endHeldPower('the room has it')
+      const { wanted: { power } } = persistedCache
+      if (!valid('power', payload.power)) return false
+      if (power === 'on' ? payload.power === 'on' : contactBotDone()) {
+        endHeldPower(payload.power === power ? 'the room has it' : 'the room does not take it')
         return false
       }
+      if (payload.power === power) return false
       restartAt = payload._tz
-      powerSettled = false
-      writeBack({ power: held.value }, payload)
+      writeBack({ power }, payload)
       return true
     }
 
@@ -391,24 +362,23 @@ module.exports = (name, {
         restoreAfter = null
         endRounds()
       }
+      powerShown(payload, signal != null || (restoreAfter != null && writeCount === 0))
+      if (persistedCache.heldPower && at - persistedCache.powerSeenAt > maxStateAgeMs) endHeldPower('the stored value is too old')
       if (signal) {
         console.log(`[${name}] restart seen (${signal}), writing back the wanted state in ${reloadMs / 1000} s`)
         // A restart while a write-back waits starts it over; the age check
         // stays with the first one.
         if (restoreAfter == null) restartAt = at
         endRounds()
-        powerSettled = false
-        endHeldPower('the unit restarted again')
         restoreAfter = at + reloadMs
         return
       }
-      heldPowerReading(payload, closed)
       if (restoreAfter != null) {
         if (at >= restoreAfter) restore(payload)
         return
       }
-      if (powerIsWanted && releaseHeldPower(payload)) return
-      store(payload, powerIsWanted)
+      if (powerIsWanted && persistedCache.heldPower && releaseHeldPower(payload)) return
+      store(payload, powerIsWanted && !persistedCache.heldPower)
     })
   }
 })

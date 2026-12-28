@@ -28,12 +28,15 @@ After the room reported `on`, a manual "off" is left alone. A manual "off" in th
 
 The stored power has its own age. An "off" that is not stored does not keep an old "on" young: a power that was not stored for 24 h is not written back.
 
-A room that a person switched off before the window was open stays "off": that was already stored. A manual "off" while a window or door is open, or after the close but before the room reported `on`, is stored only after the 8 min. When the unit restarts in that time, the room is switched on again.
+A person's switch counts at once, also while a window or door is open (#2169): a power write that is not from a bot, or a change in the readings that no bot's write and no restart of the unit explains.
 
-When the unit restarts while a window or door is open, or one opens in the 30 s before the write-back, the restore bot cannot write the power. This bot does not switch the room on after the close either, when it never saw the room on. So the restore bot keeps the wanted power waiting and writes it when every contact is closed (#2169). An "off" of this bot does not count as a change by a person. A person who switches the room in that time is not overruled, with two limits:
+When the unit restarts while a window or door is open, or one opens in the 30 s before the write-back, the restore bot may not write the power. This bot does not switch the room on after the close either, when it never saw the room on. So the wanted power waits and is written when every contact is closed. A wanted "off" waits too, until this bot has given up its tries: it switches the room on after the close when the unit had loaded "on".
+
+Limits:
 
 - At the panel, "off" in a room that is off already changes nothing that the bots can see.
 - In the seconds after the close, a person's "on" at the panel can look like the "on" of this bot.
+- When this bot switched a room off, it switches it on after the close, also when a person wrote "off" in between. Only a waiting "off" of the restore bot, after a restart of the unit, undoes that.
 
 ## Old contact data
 

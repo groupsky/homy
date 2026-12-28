@@ -312,9 +312,9 @@ describe('bac002-toggle-power with bac002-restore-state on one thermostat', () =
       restoreCache.powerSeenAt = clock - 25 * 60 * MINUTE
       const storedAt = restoreCache.powerSeenAt
       windowOpen = true
-      unit.power = 'off'
       run(5 * MINUTE)
 
+      expect(unit.power).toBe('off')
       expect(restoreCache.powerSeenAt).toBe(storedAt)
     })
 
@@ -472,18 +472,6 @@ describe('bac002-toggle-power with bac002-restore-state on one thermostat', () =
         expect(unit.power).toBe('off')
         closeWindow()
         expect(unit.power).toBe('on')
-
-        // On and off again: the last word is "off"
-        restartAndOpen('off')
-        unit.power = 'on'
-        run(3 * SECOND)
-        unit.power = 'off'
-        run(MINUTE)
-        // An older "off" of the contact bot does not matter here: it saw no
-        // "on" for which it would switch the room on
-        toggleCache.wasOn = false
-        closeWindow(15 * MINUTE)
-        expect(unit.power).toBe('off')
       })
 
       it.each([
@@ -582,6 +570,89 @@ describe('bac002-toggle-power with bac002-restore-state on one thermostat', () =
         closeWindow()
         expect(unit.power).toBe('off')
         expect(powerWrites()).toEqual([])
+      })
+
+      it.each(['panel', 'write'])('knows a person\'s switch (%s) from before the restart, made with an open window', (how) => {
+        const personSwitches = (power) => {
+          if (how === 'write') personWrites(power)
+          else unit.power = power
+        }
+        windowOpen = true
+        run(5 * SECOND)
+        personSwitches('off')
+        run(5 * SECOND)
+        restartAndOpen('off', -1)
+        closeWindow(10 * MINUTE)
+        expect(unit.power).toBe('off')
+        expect(restoreCache.wanted.power).toBe('off')
+
+        // The contact bot switches the person's "on" off again
+        windowOpen = true
+        run(MINUTE)
+        personSwitches('on')
+        run(MINUTE)
+        expect(unit.power).toBe('off')
+        restartAndOpen('off', -1)
+        closeWindow(10 * MINUTE)
+        expect(unit.power).toBe('on')
+      })
+
+      it('leaves the room off when a person writes "off" before the write-back, or before a second restart', () => {
+        windowOpen = true
+        run(20 * SECOND, { silent: true })
+        unit.power = 'off'
+        run(10 * SECOND)
+        personWrites('off')
+        run(MINUTE)
+        run(20 * SECOND, { silent: true })
+        run(2 * MINUTE)
+        closeWindow(10 * MINUTE)
+        expect(unit.power).toBe('off')
+      })
+
+      it('puts a wanted "off" back when the contact bot has not seen its own "off" work before the close', () => {
+        settleOff()
+        let lost = 0
+        takesWrite = ({ power }) => !(power === 'off' && lost++ === 0)
+        // The window closes with the first "off" of the contact bot, which is lost
+        run(20 * SECOND, { silent: true })
+        unit.power = 'on'
+        windowOpen = true
+        while (!lost) run(SECOND)
+        closeWindow(3 * MINUTE)
+        expect(unit.power).toBe('off')
+        run(15 * MINUTE)
+        expect(unit.power).toBe('off')
+        expect(restoreCache.wanted.power).toBe('off')
+        expect(restoreCache.heldPower).toBeUndefined()
+      })
+
+      it('keeps waiting when the service restarts, or the readings stop, just after a second restart', () => {
+        restartAndOpen('off')
+        run(20 * SECOND, { silent: true })
+        run(5 * SECOND)
+        restartService()
+        run(MINUTE)
+        closeWindow()
+        expect(unit.power).toBe('on')
+
+        restartAndOpen('off')
+        run(20 * SECOND, { silent: true })
+        run(5 * SECOND)
+        run(3 * MINUTE, { silent: true })
+        run(MINUTE)
+        closeWindow()
+        expect(unit.power).toBe('on')
+      })
+
+      it('writes a person\'s "on" again after the close when it was lost', () => {
+        restartAndOpen('off')
+        takesWrite = () => false
+        personWrites('on')
+        takesWrite = () => true
+        run(MINUTE)
+        closeWindow()
+        expect(unit.power).toBe('on')
       })
 
       it('forgets the waiting power when the bot is switched off', () => {
