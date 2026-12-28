@@ -836,6 +836,9 @@ measurement was unavailable because of InfluxDB authentication errors; that has 
 time. The two alert rules that read it - `boiler-controller-emergency-heating` and
 `boiler-controller-not-responding` - see live data (32 points matching `reason =~ /.*emergency.*/` in
 the 30 days to 2026-08-09; 6 points in the trailing 30 minutes).
+**Cadence** (`boilerController`): on each decision change, every 15 minutes, and since #2109 also when the
+bath numbers or the draw flag change (at most once a minute). So points are not evenly spaced and one
+point is not one decision: do not use a point count as a time share or a number of decisions.
 **Tag Structure**: `service: [controller_name]`, `type: "status"`, `source`, plus `reason` and
 `controlMode` (see below)
 **Key Fields**:

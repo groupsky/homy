@@ -102,6 +102,8 @@ phase A, the element's phase, has no room for it (see [Load stagger](#load-stagg
 | `eveningPlan` | see [Evening plan](#evening-plan-1985) | Heat only what the coming evening is missing (#1985). It replaces `dayTopUp` and `nightBoostTarget`, which are no longer in the committed config |
 | `drawDropK` / `drawWindowMinutes` | 3 K / 10 min | A fall of the bottom reading this big this fast is a draw: start the element |
 | `drawLatchMinutes` | 30 min (default) | A draw that has not started the element in this time is dropped |
+| `drawFallK` / `drawEndMinutes` | 0.3 K / 3 min (defaults) | Status only: `drawRunning` ends when no reading has fallen by this much for this long; see [Water is running now](#water-is-running-now-2109) |
+| `statusLitresStep` / `statusMinIntervalMs` | 10 L / 1 min (defaults) | The status also goes out when `usableLitres` differs this much from the last one sent, at most once a minute (#2109) |
 | `maxInputAgeMs` | 10 min (default) | Boiler top/bottom temperature older than this ⇒ OFF, `input_stale` |
 | `contactorStatusTopic` | `homy/features/relay/service_boiler_contactor/status` | The real contactor state; see [Contactor feedback](#contactor-feedback). Without it the bot takes its own last command as the state |
 | `externalOnMaxMs` | 2 h | An ON the bot did not send is kept at most this long |
@@ -535,9 +537,22 @@ with the element on.
 | `bathText` | the Bulgarian sentence of the Home Assistant sensor |
 
 With old (see [Old input](#old-input)) or missing top or bottom readings, all these fields are `null`:
-never an old number. The numbers go out with every status: on each decision change and with the
-15-minute heartbeat, so they can be up to 15 minutes old. `automation-events-processor` does not write
-them to InfluxDB: it reads only its own named fields.
+never an old number. `automation-events-processor` does not write them to InfluxDB: it reads only its
+own named fields.
+
+**How old the numbers can be** (#2109). The numbers go out with every status:
+
+- on each decision change, on a new "Бани довечера" value, and with the
+  15-minute heartbeat;
+- when `usableLitres` differs by `statusLitresStep` (10 L) or more from the last one sent, when it
+  becomes `null` or a number again, and when `drawRunning` changes. This is checked about 1 s after each
+  reading, but such a status goes out at the earliest 1 minute after the last status of any kind.
+
+So while the readings arrive, a change of 10 L or more, also in a shower, is at most about 1 minute
+old. A smaller change can wait for the heartbeat, up to 15 minutes. When the readings stop, the last
+numbers stay for `maxInputAgeMs` (10 min), then a status with `null` goes out within about 1.5 minutes. The
+minutes and `bathText` have no check of their own: they are as old as the last status. These statuses
+only publish. They make no decision and send no relay command.
 
 **Limits.**
 
@@ -551,7 +566,34 @@ them to InfluxDB: it reads only its own named fields.
 - A flow meter on the cold inlet is planned. It can give the drawn litres instead of this estimate;
   `bathEstimate` in `lib/boiler-tank.js` is the one function to change for that.
 
-Tests: `docker/automations/lib/boiler-tank.test.js` (the table above, the sentence) and
+#### Water is running now (#2109)
+
+`drawRunning` in the same status says if hot water is running now, from the two tank sensors
+(`docker/automations/lib/boiler-draw.js`):
+
+| value | meaning |
+|---|---|
+| `true` | from the reading where the top or the bottom had fallen by `drawDropK` (3 K) within `drawWindowMinutes` (10), until neither has fallen by a further `drawFallK` (0.3 K) for `drawEndMinutes` (3) |
+| `false` | no draw seen |
+| `null` | old or missing top or bottom readings, or `drawDropK` is not set |
+
+- It is only published. The heating rule `draw_heating` has its own state, which starts on the bottom
+  reading only and stays set until the element has heated the top again.
+- It is late by nature: it starts after the first 3 K, and ends 3 minutes after the last fall. A change
+  goes out at most 1 minute after that.
+- A small draw (hand washing) does not move the readings by 3 K, so it does not show.
+- In a long draw both readings can stand still for a while, with the cold water between the two
+  sensors. After 3 minutes the flag is then `false` with the water still running; it is `true` again
+  after a new fall of 3 K.
+- After a restart, or when old readings are back, it is `false` until a new fall of 3 K.
+- While the solar pump runs, the bottom sensor reads the solar coil. No fall of 3 K in 10 minutes was
+  seen from the pump (2026-10-20 to 2026-11-05); there is no such check for the summer.
+
+Tests: `docker/automations/lib/boiler-draw.test.js` and
+`docker/automations/bots/boiler-controller-draw-running.test.js` (the status on change, once a minute, a
+draw with the element on, old readings, no relay command).
+
+Tests of the baths: `docker/automations/lib/boiler-tank.test.js` (the table above, the sentence) and
 `docker/automations/bots/boiler-controller-baths.test.js` (the status, old and missing readings).
 
 ### Hot water used today (#2034)
@@ -608,8 +650,9 @@ litres of 40 °C = heat out ÷ (1.163 Wh per litre per K × (40 − cold water �
 | `usedSince` | when the count started (ISO time): local midnight, or the controller's start when it started later that day |
 | `drawsToday` | the larger draws since `usedSince`: `[{ start, minutes, litres }]`, `start` an ISO time, at most 20, the newest last; a draw still going on is in it |
 
-They go out with every status (each decision change and the 15-minute heartbeat), so they can be up
-to 15 minutes old.
+They go out with every status. In a draw that is at most about 1 minute after a change of 10 L in
+`usableLitres`; a smaller change can be up to 15 minutes old. See
+[how old the numbers can be](#baths-ready-1984).
 
 **Limits.**
 
@@ -626,7 +669,7 @@ to 15 minutes old.
   lag and not counted.
 - A meter reading that comes late brings all its energy in the minute it arrives. With meter
   readings more than 5 minutes apart, the model's element power is used instead, which is less exact.
-- The status goes out every 15 minutes, so a draw in the last minutes before midnight may never show
+- A small change waits for the 15-minute heartbeat, so a draw in the last minutes before midnight may never show
   in the published total of that day.
 - Readings made before the count started (before midnight, or before a restart) are no baseline: the
   count waits for new readings.
