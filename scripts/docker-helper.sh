@@ -1393,9 +1393,9 @@ update_submodules() {
         actual=$(_submodule_commit "$path")
         [ "$actual" != "$recorded" ] || continue
         # Without --force git writes no files when the commit is right already.
-        # Nothing is checked out then, so --force has no local edit to lose.
+        # Only without any files there, so no local edit is lost.
         force=()
-        [ "$actual" != none ] || force=(--force)
+        [ -n "$(find "$path" -mindepth 1 -maxdepth 1 ! -name .git 2>/dev/null)" ] || force=(--force)
         if ! _git_submodule_update "${force[@]}" -- "$path" 2>&1 | tee_log "$log_file"; then
             log "WARNING: submodule $path could not be updated. Continuing with what is on disk."
         fi
@@ -1404,7 +1404,7 @@ update_submodules() {
 }
 
 _git_submodule_update() {
-    GIT_TERMINAL_PROMPT=0 timeout -k 5 "${SUBMODULE_TIMEOUT:-120}" \
+    GIT_TERMINAL_PROMPT=0 timeout -k 5 "${SUBMODULE_TIMEOUT:-60}" \
         git submodule update --init --recursive "$@" < /dev/null
 }
 
@@ -1424,15 +1424,16 @@ _recorded_submodules() {
 # submodule, is inside it, or contains it. The mounts come from the compose
 # config, so a new mount needs no change here.
 stale_mounted_submodules() {
-    local config="$1" root real_root sources submodules path recorded actual
+    local config="$1" sources submodules path recorded actual
 
-    root=$(pwd) && real_root=$(pwd -P) || return 1
-    sources=$(jq -r '.services[] | (.volumes // [])[] | select(.type == "bind") | .source' "$config") || return 1
+    # Real paths, so a symlink in a mount or in the project directory does not matter
+    sources=$(jq -r '.services[] | (.volumes // [])[] | select(.type == "bind") | .source' "$config" |
+        xargs -r -d '\n' realpath -m --) || return 1
     submodules=$(_recorded_submodules) || return 1
 
     while IFS=$'\t' read -r path recorded; do
         [ -n "$path" ] || continue
-        _is_mounted "$root/$path" "$sources" || _is_mounted "$real_root/$path" "$sources" || continue
+        _is_mounted "$(realpath -m -- "$path")" "$sources" || continue
         actual=$(_submodule_commit "$path")
         [ "$actual" = "$recorded" ] || printf '%s\t%s\t%s\n' "$path" "$recorded" "$actual"
     done <<<"$submodules"

@@ -831,7 +831,8 @@ lose_tool() {
     setup_submodules
     mv "$TEST_DIR/remote-component" "$TEST_DIR/gone"
     local source
-    for source in "$REPO/parts/component" "$REPO/parts"; do
+    ln -s "$REPO/parts/component" "$TEST_DIR/link"
+    for source in "$REPO/parts/component" "$REPO/parts" "$TEST_DIR/link/src"; do
         mounts "$source"
         run stale
         assert_output --partial "parts/component"
