@@ -27,8 +27,9 @@ module.exports = {
   virtualTemp: 'virtual_temp',
   auxEnabled: 'aux_enabled',
   compEnabled: 'comp_enabled',
-  // The bridge reads the settings (pg1, pg2, pg3 and mode) at its start and
-  // adds them to every message, as the old reader did.
+  // The bridge reads the settings (pg1, pg2, pg3 and mode) once and then adds
+  // them to every message, as the old reader did. Until it could read them,
+  // they are missing.
   pg1: {
     inputType: label('input_type', {
       0: 'ntc5k-1',

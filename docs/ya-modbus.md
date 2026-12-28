@@ -77,15 +77,15 @@ takes them, so no sender changes:
 - After a write the bridge reads the device at once. The old reader did too.
   But the bridge reads `static` data points (settings) only once, at its
   start: a setting changed on the front panel of the SR04 or the TF3 shows after
-  a restart of the bridge. The old reader read the `configuration` fields again
-  after each write.
+  a restart of the bridge. The old reader also read them once, and again only
+  after a clock write (SR04) or a write to one of the settings (TF3).
 
 | device | senders | what can be written |
 |---|---|---|
 | `heatpump-ctrl` (TF3) | the `virtual-thermostat` automation (`livingRoomThermostat`) | the water target only (`targetTemp`), 20 to 40 °C |
 | `solar_heater` (SR04; not on ya-modbus today) | the `sr04-sync-clock` automation | the clock only (`timer`) |
 
-The reading of the adapter is the old reading with two differences:
+The reading of the adapter is the old reading with three differences:
 
 - No `_ms` (the read time): the adapter does not pass it on. The bridge
   publishes it as `readMs`. Nothing that reads these buses uses it.
@@ -93,6 +93,10 @@ The reading of the adapter is the old reading with two differences:
   the middle of the read, so the new one is about half a read later: about
   0.2 s on `tetriary`, about 0.4 s on `main`. The gaps between readings do
   not change.
+- When the bridge cannot read the `static` data points after its start, it
+  publishes the readings without them until it can. The old reader published
+  nothing then. For the TF3 these are `pg1`, `pg2`, `pg3` and `mode`: without
+  `mode` the `virtual-thermostat` bot does not write.
 
 The NDJSON file name has the adapter's service name:
 `<RAW_DATA_PATH>/<stream>/<day>.<bus>-adapter.ndjson`. The stream and the
