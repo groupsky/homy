@@ -1450,6 +1450,55 @@ describe('boiler-controller evening plan (#1985)', () => {
         expect(boiler.persistedCache.draw !== null).toBe(kept)
       })
 
+      describe('the element is off after the restart: the draw does not start it', () => {
+        test.each(orders(['contactor', 'top', 'bottom']).map(order => [order]))('order %j', (order) => {
+          const persisted = savedDraw('21:20', 48, 40)
+          const boiler = startAt(later(MIN), { persisted, contactor: null })
+          const send = { contactor: () => boiler.deliver(CONFIG.contactorStatusTopic, { state: false }), top: () => boiler.top(48), bottom: () => boiler.bottom(40) }
+          for (const what of order) {
+            send[what]()
+            jest.advanceTimersByTime(10 * 1000)
+          }
+          expect(boiler.switches()).toBe(0)
+          expect(boiler.persistedCache.draw).toBeNull()
+          // A new draw starts it as usual
+          boiler.bottom(36.9)
+          expect(boiler.relay()).toMatchObject({ state: true, reason: 'draw_heating' })
+        })
+
+        test('someone switched it off before the restart', () => {
+          const first = startAt(later(0), { persisted: savedDraw('21:20', 48, 40), contactor: true })
+          first.temperatures({ top: 48, bottom: 40 })
+          jest.advanceTimersByTime(2 * MIN)
+          first.deliver(CONFIG.contactorStatusTopic, { state: false })
+          expect(first.status()).toMatchObject({ reason: 'external_off' })
+          const persisted = savedStateOf(first)
+          const boiler = startAt(later(3 * MIN), { persisted, contactor: false })
+          boiler.temperatures({ top: 48, bottom: 40 })
+          expect(boiler.switches()).toBe(0)
+        })
+
+        test('the load gate held it back before the restart', () => {
+          const first = startAt(at(MONDAY, '21:20'), { persisted: {} })
+          first.phaseA(30)
+          first.temperatures({ top: 48, bottom: 44 })
+          first.bottom(40)
+          expect(first.relay()).toMatchObject({ state: false, reason: 'load_wait_phase_a' })
+          const persisted = savedStateOf(first)
+          const boiler = startAt(later(MIN), { persisted, contactor: false })
+          boiler.temperatures({ top: 48, bottom: 40 })
+          expect(boiler.switches()).toBe(0)
+        })
+
+        test('the contactor state never comes', () => {
+          const persisted = savedDraw('21:20', 48, 40)
+          const boiler = startAt(later(MIN), { persisted, contactor: null })
+          boiler.temperatures({ top: 48, bottom: 40 })
+          jest.advanceTimersByTime(2 * MIN)
+          expect(boiler.relay()).toMatchObject({ state: false, reason: 'night_tariff_hold' })
+        })
+      })
+
       test.each(['manual_off', 'manual_on', 'vacation_3d', 'boost'])('%s forgets it, also over a restart', (mode) => {
         const persisted = savedDraw('21:20', 48, 40)
         const first = startAt(later(MIN), { persisted, contactor: true })

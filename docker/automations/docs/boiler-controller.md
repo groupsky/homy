@@ -230,7 +230,8 @@ on again (#2152, #2173):
 - `draw`: the draw the element heats for (`seenAt`), and the last time the bot ran with it (`aliveAt`, to the
   minute). So a draw run goes on to its target, also in the night hold. Until the first readings show whether
   the day window is open, only the top at `dayLimit` ends the draw. After a stop of more than
-  `drawLatchMinutes` the draw is dropped. A manual or vacation mode, `boost` and turning the bot off drop it
+  `drawLatchMinutes` the draw is dropped, and also when the element is off after the restart (or its contactor
+  state is not known after `commandConfirmMs`): someone may have switched it off. A manual or vacation mode, `boost` and turning the bot off drop it
   too. The bottom readings before the restart are not kept: a draw that the bot has not yet seen when it stops
   needs a new fall of 3 K.
 
@@ -469,7 +470,7 @@ the draw began, on `emergency_heating_bottom_cold` (#1911). Three rules fix this
   day zone the rule starts the element only while the top is under 50 °C (before, it waited for 47 °C
   or a bottom under 30 °C). The bottom sensor sits low in the tank, near the cold inlet, where the cold inflow
   shows first. A new detection needs a new fall of 3 K from the reading that fired the last one. A
-  manual or vacation mode clears a draw seen before it. A restart of the bot does not (#2173).
+  manual or vacation mode clears a draw seen before it. A restart of the bot does not while the element runs (#2173).
 
 Details:
 

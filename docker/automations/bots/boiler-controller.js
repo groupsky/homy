@@ -528,11 +528,14 @@ module.exports = (name, {
     // The time of the last detection, or null. Kept until the element has
     // heated the top to the target (see decideAutomatic).
     let drawSeenAt = null
+    // Whether the draw is from before a restart and no decision was made yet
+    let drawRestored = false
     // In the persistent cache with the time the controller last ran, at most
     // one write a minute
     const DRAW_ALIVE_STEP_MS = 60 * 1000
     const setDrawSeenAt = (at) => {
       drawSeenAt = at
+      drawRestored = false
       if (at !== null) persistedCache.draw = { seenAt: at, aliveAt: Date.now() }
       else if (persistedCache.draw) persistedCache.draw = null
     }
@@ -546,6 +549,7 @@ module.exports = (name, {
       const valid = Number.isFinite(drawDropK) && Number.isFinite(seenAt) && seenAt <= Date.now() &&
         stopped >= 0 && stopped <= drawLatchMinutes * 60 * 1000
       setDrawSeenAt(valid ? seenAt : null)
+      drawRestored = valid
     }
     const bottomSeen = (temp, at) => {
       if (!Number.isFinite(drawDropK)) return
@@ -1321,6 +1325,10 @@ module.exports = (name, {
       if (waitingForContactor()) return
       // The run from before a restart is over, whatever the mode
       if (restoredDayOpenDate && !heaterOn()) setDayOpenDate(null)
+      // A draw from before a restart is only for a run that goes on: it must not
+      // start an element that is off, maybe because someone switched it off
+      if (drawRestored && !heaterOn()) setDrawSeenAt(null)
+      drawRestored = false
       const { decision, reason, noCommand } = makeDecision()
       keepDrawAlive()
       // Any OFF ends the plan run at once, also one from a mode or from someone
