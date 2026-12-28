@@ -1361,7 +1361,8 @@ git_no_submodules() {
 
 # Bring submodules to the commits the superproject records
 # Usage: update_submodules [log_file]
-# Always returns 0 - a stale submodule must not abort a deploy
+# Always returns 0. rollback.sh and the rollback of a failed deploy call it too,
+# and a stale submodule must never stop a rollback.
 #
 # git_no_submodules() takes submodule updates out of the pull, so they have to
 # happen here instead. They cannot simply be dropped: docker-compose.yml
@@ -1369,9 +1370,9 @@ git_no_submodules() {
 # the Home Assistant container, so a submodule pointer bump on master has to
 # reach the working tree to take effect.
 #
-# Non-fatal on purpose. By this point the deploy has already fetched its images
-# and is about to back up and restart; failing here would abort a deploy over
-# submodules that no service needs to be at their newest recorded commit.
+# Non-fatal on purpose: most submodules are test tools, and no service needs
+# them at their recorded commit. The ones that a service does mount are checked
+# afterwards by deploy.sh, with stale_mounted_submodules() (#2160).
 update_submodules() {
     local log_file="${1:-${LOG_FILE:-/dev/null}}"
 
@@ -1380,6 +1381,60 @@ update_submodules() {
         log "WARNING: submodule update failed. Continuing with the submodules already checked out."
     fi
     return 0
+}
+
+# Submodules that a service mounts and that are not at the commit HEAD records
+# Usage: stale_mounted_submodules <compose config json file> [log_file]
+# Prints one "path<TAB>recorded commit<TAB>commit on disk" line for each one.
+# Returns non-zero when it cannot tell (git or the config cannot be read).
+#
+# A submodule counts as mounted when a bind mount of any service is the
+# submodule, is inside it, or contains it. The mounts come from the compose
+# config, so a new mount needs no change here.
+#
+# A stale one is updated once more on its own before it is reported: git stops
+# the update of all submodules when it cannot clone one of them, so a test tool
+# that cannot be fetched may have held back the one that is mounted.
+stale_mounted_submodules() {
+    local config="$1" log_file="${2:-${LOG_FILE:-/dev/null}}"
+    local root real_root sources tree meta path recorded actual
+
+    root=$(pwd) && real_root=$(pwd -P) || return 1
+    sources=$(jq -r '.services[] | (.volumes // [])[] | select(.type == "bind") | .source' "$config") || return 1
+    tree=$(git ls-tree -r HEAD) || return 1
+
+    while IFS=$'\t' read -r meta path; do
+        [[ "$meta" == "160000 commit "* ]] || continue
+        _is_mounted "$root/$path" "$sources" || _is_mounted "$real_root/$path" "$sources" || continue
+        recorded="${meta##* }"
+        actual=$(_submodule_commit "$path")
+        if [ "$actual" != "$recorded" ]; then
+            git submodule update --init --recursive -- "$path" < /dev/null 2>&1 | tee_log "$log_file" >&2 || true
+            actual=$(_submodule_commit "$path")
+        fi
+        [ "$actual" = "$recorded" ] || printf '%s\t%s\t%s\n' "$path" "$recorded" "$actual"
+    done <<<"$tree"
+}
+
+# Is one of the mount sources (one per line) at, under or above <path>?
+_is_mounted() {
+    local path="$1" source
+    while IFS= read -r source; do
+        [ -n "$source" ] || continue
+        source="${source%/}"
+        [[ "$source/" == "$path/"* || "$path/" == "$source/"* ]] && return 0
+    done <<<"$2"
+    return 1
+}
+
+# The commit a submodule is at, or "none". Without its own .git, git would
+# answer with the commit of this repository.
+_submodule_commit() {
+    if [ -e "$1/.git" ]; then
+        git -C "$1" rev-parse HEAD 2>/dev/null || echo none
+    else
+        echo none
+    fi
 }
 
 # Update the working tree to origin/master
@@ -1556,6 +1611,9 @@ export -f get_git_branch
 export -f is_detached_head
 export -f git_no_submodules
 export -f update_submodules
+export -f stale_mounted_submodules
+export -f _is_mounted
+export -f _submodule_commit
 export -f update_code
 export -f format_version_short
 export -f determine_backup_name
