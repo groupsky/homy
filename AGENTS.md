@@ -192,7 +192,7 @@ The CI/CD pipeline uses a hybrid approach combining the unified pipeline with st
 - **Application CI/CD**: Use `ci-unified.yml` for all service builds and integration tests
   - Automatically triggered on push/PR when Docker-related files change
   - 6-stage pipeline: detect → prepare bases → build apps → test (health checks, integration tests) → push → summary
-  - Test-gated promotion ensures only passing builds get `:latest` tag
+  - Test-gated promotion: `:latest` moves only after the checks of this pipeline pass; the unit tests do not hold it back
   - **Test-only optimization**: Services with only test file changes are not rebuilt (50-60% faster); on master their existing image gets the tags of the new commit
 
 - **Unit Testing**: Standalone workflows for fast feedback (50-60% faster than dockerized tests)
@@ -282,7 +282,7 @@ When developing new features:
 - Implement integration tests for end-to-end workflows
 
 **CI Optimization for Test Development:**
-- The CI pipeline automatically detects test-only changes (test files, test configs, only `devDependencies` in `package.json`; a changed `package-lock.json` means a rebuild)
+- The CI pipeline automatically detects test-only changes (test files, test configs; a changed `package.json` or `package-lock.json` means a rebuild)
 - Test-only changes trigger fast CI runs: the existing image is kept, not rebuilt (~50-60% faster)
 - This encourages frequent test improvements without CI performance penalties
 - Recognized test patterns: `*.test.{js,ts}`, `*.spec.{js,ts}`, `__tests__/`, `jest.config.js`

@@ -264,15 +264,14 @@ For services with Docker HEALTHCHECK in Dockerfile, validate the container healt
 
 ### Version Consistency Checks
 
-**For services with package.json:**
+**For services with an `.nvmrc`** (Stage 4A, in short):
 ```yaml
-- name: Check version consistency
+- name: Check .nvmrc and Dockerfile versions match
   working-directory: docker/service-name
   run: |
-    DOCKER_VERSION=$(grep 'LABEL version=' Dockerfile | cut -d'"' -f2)
-    PACKAGE_VERSION=$(node -p "require('./package.json').version")
-    if [ "$DOCKER_VERSION" != "$PACKAGE_VERSION" ]; then
-      echo "Version mismatch: Dockerfile=$DOCKER_VERSION, package.json=$PACKAGE_VERSION"
+    # DOCKERFILE_VERSION: the Node.js version of the last FROM line
+    if [ "$NVMRC_VERSION" != "$DOCKERFILE_VERSION" ]; then
+      echo "::error::Version mismatch detected!"
       exit 1
     fi
 ```
@@ -680,7 +679,7 @@ To ensure tests pass before merge, add these required status checks:
    - `Test Telegram Bridge / test`
 
 **Performance Benefits:**
-- 50-60% faster than dockerized unit tests in ci-unified.yml
+- 50-60% faster than the former dockerized unit tests
 - Eliminates Docker image load overhead
 - Direct npm execution with proper caching
 
@@ -727,7 +726,7 @@ The pipeline consists of 7 sequential stages with parallel execution within stag
 │ Stage 4: Tests (3 parallel jobs)                                │
 │ 4A: Version Check      4C: Health Checks     4D: MQTT           │
 │ - Dockerfile vs        - Container health    - Lights           │
-│   package.json                                 integration      │
+│   .nvmrc                                       integration      │
 │ - All jobs must pass for promotion to succeed                   │
 └────────────────┬────────────────────────────────────────────────┘
                  │
@@ -877,7 +876,7 @@ There is no stage or job of its own for this.
 The change detection logic identifies services with **test-only changes**:
 - Only test files modified (`*.test.js`, `*.spec.ts`, `__tests__/*`)
 - Only test configuration changed (`jest.config.js`, `jest.setup.js`)
-- Only `devDependencies` changed in `package.json`
+- Meant to count too, but does not work today: only `devDependencies` changed in `package.json` (see Special Handling)
 - **AND** the service image exists at the base SHA in GHCR
 
 **How It Works:**
@@ -919,7 +918,7 @@ const TEST_FILE_PATTERNS = [
 ```
 
 **Special Handling:**
-- **package.json changes**: Only test-only if ONLY `devDependencies` changed
+- **package.json changes**: Always a rebuild today. The script is meant to accept a change of ONLY `devDependencies`, but it looks for the file in its own directory, does not find it, and treats the change as production code
   - Changes to `dependencies`, `scripts`, `version`, `main`, etc. trigger rebuild
   - Script parses JSON to compare base vs. current versions
 - **Mixed changes**: Any production file change forces full rebuild
@@ -971,13 +970,12 @@ vim docker/mqtt-influx/package.json
 # Only changed: "jest": "^29.0.0" → "jest": "^29.7.0" in devDependencies
 
 # CI Behavior:
-# ✅ Detects package.json change
-# ✅ Parses JSON to verify only devDependencies changed
-# ✅ Classified as test-only change
-# ✅ Keeps the existing image; test-mqtt-influx.yml runs the tests
+# ❌ NOT test-only today (see Special Handling)
+# ✅ Stage 3: Full rebuild
+# ✅ test-mqtt-influx.yml: Runs the tests
 ```
 
-In practice `package-lock.json` changes too. It is not on the list of test files, so the service is then rebuilt.
+A changed `package-lock.json` causes a rebuild too: it is not on the list of test files.
 
 **Scenario 4: Mixed changes (NOT test-only)**
 ```bash
@@ -988,7 +986,7 @@ vim docker/automations/bots/irrigation.test.js  # Test
 # CI Behavior:
 # ❌ NOT test-only (production code changed)
 # ✅ Stage 3: Full rebuild, pushes the :sha image
-# ✅ Stage 4: Version check, health check and lights test; test-automations.yml runs the unit tests
+# ✅ Stage 4: Version check and lights test (automations has no HEALTHCHECK); test-automations.yml runs the unit tests
 # ✅ Stage 5A: On master, tags the new image as :latest
 ```
 
@@ -1026,7 +1024,7 @@ retag-unchanged-images:
 
 **Stage 4 Test Jobs:**
 
-1. **Stage 4A: Version Consistency Check** - Validates that `package.json` and Dockerfile `LABEL version` match for services with package.json
+1. **Stage 4A: Version Consistency Check** - Validates that `.nvmrc` and the Node.js version of the last `FROM` in the Dockerfile match, for services that have both
 2. **No Stage 4B** - Unit tests run in the standalone `test-*.yml` workflows. They do not hold back the `:latest` tag
 3. **Stage 4C: Healthcheck Tests** - Validates Docker HEALTHCHECK functionality by starting containers and verifying healthy status
 4. **Stage 4D: Lights Integration Test** - MQTT integration testing between automations, features, and broker services using docker/test suite
@@ -1036,7 +1034,7 @@ retag-unchanged-images:
 - ❌ Broken builds being tagged as `:latest`
 - ❌ Version inconsistencies in production
 - ❌ Failed health checks reaching deployment
-- ❌ Untested code being promoted
+- ❌ Images that fail the lights test being promoted
 
 **What This Allows:**
 
@@ -1181,7 +1179,7 @@ Stage 1 uses TypeScript-based detection (`.github/scripts/detect-changes/`) with
 ```typescript
 // Simplified logic flow
 if (serviceDockerfileChanged || serviceCodeChanged) {
-  if (!imageExistsInGHCR(sha)) {
+  if (!isTestOnlyChange(service) || !imageExistsInGHCR(baseSha)) {
     to_build.push(service);
   }
 
@@ -1250,12 +1248,13 @@ ERROR: pull access denied for xyz
 **Problem: "Version consistency check failed"**
 
 ```
-Version mismatch: Dockerfile=1.2.3, package.json=1.2.4
+  .nvmrc:     18.20.8
+  Dockerfile: 22.1.0
 ```
 
 **Solution:**
-1. Update Dockerfile LABEL version to match package.json
-2. Or update package.json to match Dockerfile
+1. Update the `FROM` line in the Dockerfile to match `.nvmrc`
+2. Or update `.nvmrc` to match the Dockerfile
 3. Versions must be identical
 
 **Problem: "Healthcheck timeout"**
