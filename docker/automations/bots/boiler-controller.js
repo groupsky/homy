@@ -1279,7 +1279,9 @@ module.exports = (name, {
       statusCheckTimer = setTimeout(() => {
         statusCheckTimer = null
         // Another status may have gone out while this check waited
-        if (Date.now() - lastStatus.at < statusMinIntervalMs) scheduleStatusCheck()
+        const age = Date.now() - lastStatus.at
+        // A negative age: the clock was set back, so the minute is not known
+        if (age >= 0 && age < statusMinIntervalMs) scheduleStatusCheck()
         else if (statusChanged()) sendStatus(automationStatus())
       }, Math.max(wait, READING_PAIR_MS))
       statusCheckTimer.unref?.()
@@ -1361,9 +1363,10 @@ module.exports = (name, {
         const temp = typeof payload === 'object' ? payload.state : payload
         if (typeof temp === 'number' && !isNaN(temp)) {
           currentState.temperatureTop = temp
+          // Before temperatures.seen: that can send a status at once
+          drawDetector?.seen('top', temp, readingTime(payload))
           temperatures.seen('top', readingTime(payload))
           readAt.top = readingTime(payload)
-          drawDetector?.seen('top', temp, readingTime(payload))
           updateHeaterState()
           scheduleStatusCheck()
         }
@@ -1379,10 +1382,10 @@ module.exports = (name, {
         const temp = typeof payload === 'object' ? payload.state : payload
         if (typeof temp === 'number' && !isNaN(temp)) {
           currentState.temperatureBottom = temp
+          drawDetector?.seen('bottom', temp, readingTime(payload))
           temperatures.seen('bottom', readingTime(payload))
           readAt.bottom = readingTime(payload)
           bottomSeen(temp, readingTime(payload))
-          drawDetector?.seen('bottom', temp, readingTime(payload))
           updateHeaterState()
           scheduleStatusCheck()
         }

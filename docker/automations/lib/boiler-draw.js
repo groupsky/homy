@@ -14,6 +14,9 @@
 // in floating point.
 const SLACK = 1e-9
 
+// A reading this much older than the last one means the clock was set back
+const CLOCK_STEP_MS = 60 * 1000
+
 const createDrawDetector = ({ sensors, startK, startWindowMs, fallK, endMs, maxGapMs }) => {
   // Per sensor: the last reading { at, temp }, the readings of the start
   // window, and the level the next fall is counted from.
@@ -30,7 +33,12 @@ const createDrawDetector = ({ sensors, startK, startWindowMs, fallK, endMs, maxG
 
   const seen = (key, temp, at) => {
     const s = state.get(key)
-    // An older reading than the last one says nothing about now
+    if (s.last && at < s.last.at - CLOCK_STEP_MS) {
+      // The clock went back: no earlier time can be compared with this one
+      for (const other of state.values()) other.last = null
+      end()
+    }
+    // A slightly older reading than the last one says nothing about now
     if (s.last && at < s.last.at) return
     if (s.last && at - s.last.at > maxGapMs) {
       // What happened in a long gap is not known

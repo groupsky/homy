@@ -96,10 +96,18 @@ describe('boiler draw detector (#2109)', () => {
     expect(d.at(13, 45, 20)).toBe(false)
   })
 
-  test('a reading older than the last one is ignored', () => {
+  test('a clock set back ends it, and draws are seen again after it', () => {
+    const d = create()
+    d.at(100, 55, 50)
+    expect(d.at(101, 55, 40)).toBe(true)
+    expect(d.at(41, 55, 40)).toBe(false)
+    expect(d.at(42, 55, 36)).toBe(true)
+  })
+
+  test('a reading a little older than the last one is ignored', () => {
     const d = create()
     d.at(5, 55, 50)
-    expect(d.at(4, 55, 40)).toBe(false)
+    expect(d.at(4.5, 55, 40)).toBe(false)
     expect(d.at(6, 55, 50)).toBe(false)
   })
 })

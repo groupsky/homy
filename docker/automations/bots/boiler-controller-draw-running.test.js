@@ -20,7 +20,10 @@ const startAt = (localIso) => {
     publish: (topic, payload) => {
       published.push({ topic, payload, at: Date.now() })
       // The relay reader reports each command back as the contactor state.
-      if (topic === CONFIG.boilerRelayTopic) subscriptions.get(CONFIG.contactorStatusTopic)?.({ state: payload.state })
+      if (topic === CONFIG.boilerRelayTopic) {
+        const echoTo = subscriptions.get(CONFIG.contactorStatusTopic)
+        if (typeof echoTo === 'function') echoTo({ state: payload.state })
+      }
     }
   }
   const bot = require('./boiler-controller')('boilerController', {
@@ -29,7 +32,11 @@ const startAt = (localIso) => {
     httpPost: jest.fn().mockResolvedValue({ ok: true })
   })
   bot.start({ mqtt, persistedCache: { controlMode: 'automatic', manualOverrideExpires: null } })
-  const deliver = (topic, payload) => subscriptions.get(topic)(payload)
+  const deliver = (topic, payload) => {
+    const callback = subscriptions.get(topic)
+    if (typeof callback !== 'function') throw new Error(`no subscription for ${topic}`)
+    callback(payload)
+  }
   deliver(CONFIG.contactorStatusTopic, { state: false })
   let now = null // the last readings
   const read = ({ top, bottom }) => {
@@ -53,6 +60,7 @@ const startAt = (localIso) => {
         read({ top: at('top'), bottom: at('bottom') })
       }
     },
+    bottom: (state) => deliver(CONFIG.temperatureBottomTopic, { state, _tz: Date.now() }),
     mode: (mode) => deliver(CONFIG.controlModeTopic, mode),
     statuses: () => all(CONFIG.automationStatusTopic),
     status: () => all(CONFIG.automationStatusTopic).at(-1).payload,
@@ -121,6 +129,13 @@ describe('boiler-controller status on change and drawRunning (#2109)', () => {
     expect(c.status().drawRunning).toBe(false)
   })
 
+  test('exactly 10 L is enough, down and up', () => {
+    const c = settled({ top: 55, bottom: 50 }, 'manual_off')
+    c.run(2, { bottom: 48.6 })
+    c.run(2, { bottom: 50 })
+    expect(c.statuses().slice(c.before - 1).map(({ payload }) => payload.usableLitres)).toEqual([206, 196, 206])
+  })
+
   test('a change inside the minute goes out when the minute is over, with no new reading needed', () => {
     const c = settled({ top: 55, bottom: 55 }, 'manual_off')
     c.read({ top: 55, bottom: 45 })
@@ -166,6 +181,30 @@ describe('boiler-controller status on change and drawRunning (#2109)', () => {
     c.run(1)
     expect(c.status().drawRunning).toBe(false)
     expect(c.status().usableLitres).toBeGreaterThan(0)
+  })
+
+  test('the clock set back an hour: the numbers still go out on change', () => {
+    const c = settled({ top: 55, bottom: 55 }, 'manual_off')
+    jest.setSystemTime(Date.now() - 60 * MIN)
+    c.read({ top: 55, bottom: 55 })
+    c.run(3, { bottom: 40 })
+    expect(c.statuses().length).toBeGreaterThan(c.before)
+    expect(c.status().drawRunning).toBe(true)
+  })
+
+  test('the top is back after a long silence in a draw: no status says the draw still runs', () => {
+    const c = settled({ top: 55, bottom: 55 })
+    c.run(2, { bottom: 45 })
+    expect(c.status().drawRunning).toBe(true)
+    for (let i = 0; i < 12; i++) {
+      jest.advanceTimersByTime(MIN)
+      c.bottom(45 - i)
+    }
+    expect(c.status().drawRunning).toBeNull()
+    const count = c.statuses().length
+    c.read({ top: 55, bottom: 33 })
+    expect(c.statuses().slice(count).map(({ payload }) => payload.drawRunning)).not.toContain(true)
+    expect(c.statuses().length).toBeGreaterThan(count)
   })
 
   test('switched off: no status goes out after it', () => {

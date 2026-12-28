@@ -581,6 +581,8 @@ only publish. They make no decision and send no relay command.
   reading only and stays set until the element has heated the top again.
 - It is late by nature: it starts after the first 3 K, and ends 3 minutes after the last fall. A change
   goes out at most 1 minute after that.
+- The 3 minutes count only while both readings arrive. When they stop in a draw, `true` can stay about
+  11.5 minutes; then it is `null`.
 - A small draw (hand washing) does not move the readings by 3 K, so it does not show.
 - In a long draw both readings can stand still for a while, with the cold water between the two
   sensors. After 3 minutes the flag is then `false` with the water still running; it is `true` again
