@@ -168,7 +168,7 @@ Current test coverage:
 ### deploy.sh
 - ✅ Code update runs with submodule recursion disabled (issue #1406)
 - ✅ Checkout precedes pull, submodules are updated afterwards
-- ✅ A failed submodule update warns instead of aborting the deploy
+- ✅ A failed submodule update stops the deploy before any restart when a service mounts the submodule, and is only a warning when none does (#2160; `docker-helper.bats` runs the check with real git)
 - ✅ A genuinely failed checkout or pull stops the deploy
 - ✅ `--tag` skips the code update entirely
 

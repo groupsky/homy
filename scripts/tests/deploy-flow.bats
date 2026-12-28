@@ -864,6 +864,137 @@ assert_nothing_changed() {
     assert_equal "$(cat "$MOCK_DIR/head")" "$OLD"
 }
 
+# --- submodules (#2160) -----------------------------------------------------------
+
+# Two submodules: "component" (mounted by ha) and "tool" (a test tool). Each is at
+# old-<name> until `git submodule update` moves it to what HEAD records. A name
+# in $MOCK_DIR/fail-submodules cannot be moved to the new commit; with
+# $MOCK_DIR/fail-submodules-after-up nothing can be moved after the first up.
+mock_submodules() {
+    local name
+    for name in component tool; do
+        mkdir -p "$PROJECT_DIR/sub/$name"
+        touch "$PROJECT_DIR/sub/$name/.git"
+        echo "old-$name" > "$MOCK_DIR/at-$name"
+    done
+    : > "$MOCK_DIR/fail-submodules"
+    mv "$MOCK_BIN/git" "$MOCK_BIN/git-main"
+    cat > "$MOCK_BIN/git" <<EOF
+#!/bin/bash
+version=old
+[ "\$(cat "\$MOCK_DIR/head")" = "$NEW" ] && version=new
+case "\$*" in
+    "ls-tree -r HEAD")
+        printf '100644 blob 0\\tdocker-compose.yml\\n'
+        for name in component tool; do printf '160000 commit %s\\tsub/%s\\n' "\$version-\$name" "\$name"; done
+        exit 0 ;;
+    "-C sub/"*" rev-parse --verify -q HEAD") cat "\$MOCK_DIR/at-\${2#sub/}"; exit 0 ;;
+    "-C sub/"*" ls-files") echo file; exit 0 ;;
+    "submodule update"*)
+        echo "\$*" >> "\$GIT_CALLS"
+        rc=0
+        for name in component tool; do
+            case "\$*" in *" -- "*) [[ "\$*" == *" -- sub/\$name" ]] || continue ;; esac
+            if { [ "\$version" = new ] && grep -qx "\$name" "\$MOCK_DIR/fail-submodules"; } ||
+               { [ -e "\$MOCK_DIR/fail-submodules-after-up" ] && [ -e "\$MOCK_DIR/up-count" ]; }; then
+                echo "fatal: unable to access the remote of \$name" >&2; rc=1
+            else
+                echo "\$version-\$name" > "\$MOCK_DIR/at-\$name"
+            fi
+        done
+        exit "\$rc" ;;
+esac
+exec "$MOCK_BIN/git-main" "\$@"
+EOF
+    chmod +x "$MOCK_BIN/git"
+    jq --arg s "$PROJECT_DIR/sub/component/src" \
+        '.services.ha.volumes += [{type: "bind", source: $s, target: "/config/c", read_only: true}]' \
+        "$MOCK_DIR/config.json" > "$MOCK_DIR/config.tmp"
+    mv "$MOCK_DIR/config.tmp" "$MOCK_DIR/config.json"
+}
+
+@test "deploy.sh: a mounted submodule that cannot be updated stops the deploy before the pull and any restart (#2160)" {
+    mock_submodules
+    echo component > "$MOCK_DIR/fail-submodules"
+    recreate_on_up 1 ha img-h1 running healthy
+
+    run deploy
+    assert_failure
+    assert_output --partial "Submodule sub/component is at old-component, but this version needs new-component"
+    assert_output --partial "a service mounts sub/component. Nothing was restarted."
+    refute_output --partial "sub/tool is at"
+    assert_equal "$(up_count)" "0"
+    run calls
+    refute_output --partial "compose pull"
+    [ ! -s "$MOCK_DIR/zfs/snapshots" ]
+    # the old code is back, and with it the submodules it records
+    assert_equal "$(cat "$MOCK_DIR/head")" "$OLD"
+    assert_equal "$(cat "$MOCK_DIR/at-component")" "old-component"
+    assert_equal "$(cat "$MOCK_DIR/at-tool")" "old-tool"
+    assert_equal "$(cat "$VERSION_FILE")" "$OLD"
+    [ ! -e "$PROJECT_DIR/.deploy-blocked" ]
+    run cat "$MOCK_DIR/notify.log"
+    assert_output --partial "Deployment of 22222222 stopped: the submodule update failed, and a service mounts sub/component. Nothing was restarted."
+
+    # nothing is blocked: the next try works once the submodule can be updated
+    : > "$MOCK_DIR/fail-submodules"
+    run deploy
+    assert_success
+    assert_equal "$(cat "$MOCK_DIR/at-component")" "new-component"
+}
+
+@test "deploy.sh: the same stop with --tag SHA (#2160)" {
+    mock_submodules
+    echo component > "$MOCK_DIR/fail-submodules"
+
+    run deploy --tag "$NEW"
+    assert_failure
+    assert_output --partial "a service mounts sub/component. Nothing was restarted."
+    assert_equal "$(up_count)" "0"
+    assert_equal "$(cat "$MOCK_DIR/head")" "$OLD"
+}
+
+@test "deploy.sh: a test submodule that cannot be updated does not stop the deploy (#2160)" {
+    mock_submodules
+    echo tool > "$MOCK_DIR/fail-submodules"
+    recreate_on_up 1 automations img-a2
+
+    run deploy
+    assert_success
+    assert_output --partial "WARNING: submodule update failed"
+    assert_output --partial "Deployment successful"
+    assert_equal "$(cat "$MOCK_DIR/at-component")" "new-component"
+    assert_equal "$(cat "$MOCK_DIR/at-tool")" "old-tool"
+    assert_equal "$(cat "$VERSION_FILE")" "$NEW"
+}
+
+@test "deploy.sh: a redeploy of the recorded version, the way back after a failed deploy, goes on (#2160)" {
+    mock_submodules
+    echo component > "$MOCK_DIR/fail-submodules"
+    echo "$NEW" > "$VERSION_FILE"
+    recreate_on_up 1 automations img-a2
+
+    run deploy --tag "$NEW" --force
+    assert_success
+    assert_output --partial "Submodule sub/component is at old-component, but this version needs new-component"
+    assert_equal "$(up_count)" "1"
+    run cat "$MOCK_DIR/notify.log"
+    assert_output --partial "a service mounts sub/component. Going on"
+}
+
+@test "deploy.sh: a submodule never stops the rollback of a failed deploy (#2160)" {
+    mock_submodules
+    touch "$MOCK_DIR/fail-submodules-after-up"
+    recreate_on_up 1 automations img-a2 exited
+    recreate_on_up 2 automations img-a1 running
+
+    run deploy
+    assert_failure
+    assert_output --partial "WARNING: submodule update failed"
+    assert_output --partial "Rollback to $OLD complete"
+    assert_equal "$(up_count)" "2"
+}
+
 # --- a failed deploy that was not rolled back blocks the next one --------------
 
 @test "deploy.sh: a stateful block records how to recover and blocks the next deploy" {
