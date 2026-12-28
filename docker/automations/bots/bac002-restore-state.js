@@ -136,6 +136,8 @@ module.exports = (name, {
       shownPower = null
       // The silence while the bot is off is not a restart of the unit
       lastReadingAt = null
+      // The contacts may have opened meanwhile
+      closedSince = null
       endRounds()
       delete persistedCache.heldPower
     }
