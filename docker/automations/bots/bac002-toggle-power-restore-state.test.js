@@ -258,6 +258,59 @@ describe('bac002-toggle-power with bac002-restore-state on one thermostat', () =
       expect(unit.power).toBe('off')
     })
 
+    it('does not trust an "on" reading that arrives before the contact bot\'s "off" write does', () => {
+      openWindow()
+      takesWrite = ({ power }) => power !== 'on'
+      // The restore bot gets a queued "on" reading first, then the write
+      mqtt.publish(CONTACT, { open: false, _tz: clock })
+      mqtt.publish(READING, { power: 'on', mode: 'heating', fanSetting: 'auto', targetTemp: 21.5, _tz: clock })
+      mqtt.publish(WRITE, { power: 'off', _bot: 'toggle' })
+      run(MINUTE)
+
+      expect(restoreCache.wanted.power).toBe('on')
+    })
+
+    it('starts the wait again when the readings arrive with long pauses', () => {
+      openWindow()
+      takesWrite = ({ power }) => power !== 'on'
+      // Readings made every 8 s, delivered after 29 s and 99 s in turn, so the
+      // tries of the contact bot are 128 s apart
+      let pending = []
+      for (const start = clock; clock < start + 12 * MINUTE; clock += SECOND) {
+        jest.setSystemTime(clock)
+        mqtt.publish(CONTACT, { open: false, _tz: clock })
+        if ((clock - start) % (8 * SECOND) === 0) pending.push({ ...unit, _tz: clock })
+        if (![0, 29].includes(((clock - start) / SECOND) % 128)) continue
+        for (const reading of pending.splice(0)) mqtt.publish(READING, reading)
+      }
+
+      expect(restoreCache.wanted.power).toBe('on')
+    })
+
+    it('takes an "on" reading while a write-back after a restart waits', () => {
+      windowOpen = true
+      run(MINUTE)
+      windowOpen = false
+      run(23 * SECOND, { silent: true })
+      run(31 * SECOND)
+      expect(unit.power).toBe('on')
+
+      unit.power = 'off'
+      run(SECOND)
+      expect(restoreCache.wanted.power).toBe('off')
+    })
+
+    it('does not make a stored "off" younger with the contact bot\'s "off"', () => {
+      restoreCache.wanted.power = 'off'
+      restoreCache.powerSeenAt = clock - 25 * 60 * MINUTE
+      const storedAt = restoreCache.powerSeenAt
+      windowOpen = true
+      unit.power = 'off'
+      run(5 * MINUTE)
+
+      expect(restoreCache.powerSeenAt).toBe(storedAt)
+    })
+
     it.each([null, 'off', {}, { power: 'bogus' }])('ignores the write payload %j', (payload) => {
       windowOpen = true
       takesWrite = () => false

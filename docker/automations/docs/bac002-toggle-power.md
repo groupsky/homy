@@ -26,7 +26,7 @@ After the room reported `on`, a manual "off" is left alone. A manual "off" in th
 - after a reading with closed contacts said `on`, or
 - after 8 min of readings with closed contacts (`offSettleMs`) and 2 min without an "on" write (`onQuietMs`). Late readings make the tries of this bot take longer than 8 min, so the restore bot also waits for the writes to end. A stop in the readings or in their arrival starts the 8 min again.
 
-It counts the age of the stored power from the last reading that showed it. An "off" that is not stored does not keep an old "on" young: after 24 h without a reading of the stored power, it is not written back.
+The stored power has its own age. An "off" that is not stored does not keep an old "on" young: a power that was not stored for 24 h is not written back.
 
 A room that a person switched off before the window was open stays "off": that was already stored. A manual "off" while a window or door is open, or after the close but before the room reported `on`, is stored only after the 8 min. When the unit restarts in that time, the room is switched on again.
 

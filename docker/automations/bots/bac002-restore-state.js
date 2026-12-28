@@ -80,7 +80,7 @@ const timeOfDayWrong = ({ hours, minutes, _tz }) => {
  *   person's change, so it is kept.
  * - No write without stored state, or when it was last seen more than
  *   `maxStateAgeMs` before the restart. No power write unless every contact is
- *   fresh and closed, and a reading showed the stored power within
+ *   fresh and closed, and the power was stored within
  *   `maxStateAgeMs` before the restart.
  *
  * Not covered: a short mains dip that changes a setting without any of these
@@ -164,7 +164,12 @@ module.exports = (name, {
     // Anyone can write here, so the payload may be anything
     mqtt.subscribe(writeTopic, (payload) => {
       const power = payload?.power
-      if (power === 'off') offWriteAt = Date.now()
+      if (power === 'off') {
+        offWriteAt = Date.now()
+        // A bot's "off" is not a person's wish. An "on" reading from before it
+        // may have arrived first.
+        if (payload._bot) offCounts = false
+      }
       if (power === 'on') {
         offWriteAt = null
         onWriteAt = Date.now()
@@ -184,12 +189,12 @@ module.exports = (name, {
         if (!valid(field, payload[field])) continue
         if (field === 'power' && !(powerIsWanted && (payload.power === 'on' || offCounts))) continue
         persistedCache.wanted[field] = payload[field]
-      }
-      // The age of the stored power counts from the last reading that showed
-      // it: an "off" that is not stored does not keep an old "on" young.
-      // Not in the cache's default: a new default would discard the saved state.
-      if (payload.power === persistedCache.wanted.power && (persistedCache.powerSeenAt == null || payload._tz - persistedCache.powerSeenAt >= SEEN_AT_STEP_MS)) {
-        persistedCache.powerSeenAt = payload._tz
+        // The stored power has its own age: an "off" that is not stored does
+        // not keep an old "on" young. Not in the cache's default: a new default
+        // would discard the saved state.
+        if (field === 'power' && (persistedCache.powerSeenAt == null || payload._tz - persistedCache.powerSeenAt >= SEEN_AT_STEP_MS)) {
+          persistedCache.powerSeenAt = payload._tz
+        }
       }
       if (persistedCache.seenAt == null || payload._tz - persistedCache.seenAt >= SEEN_AT_STEP_MS) {
         persistedCache.seenAt = payload._tz
@@ -256,9 +261,9 @@ module.exports = (name, {
         : wrong && (!clockWasWrong || restartedInGap) ? `clock at ${payload.weekDay} ${payload.hours}:${String(payload.minutes).padStart(2, '0')}`
           : null
       lastReadingAt = at
-      // By the clock: after a long pause in the deliveries, the contact bot may
-      // still have tries left
-      const pause = lastArrivedAt != null && Date.now() - lastArrivedAt > maxSilenceMs
+      // By the clock: the contact bot sends a try only when a reading arrives, so
+      // a long pause in the deliveries puts its tries further than onQuietMs apart
+      const pause = lastArrivedAt != null && Date.now() - lastArrivedAt > onQuietMs / 2
       lastArrivedAt = Date.now()
       if (wrong != null) clockWasWrong = wrong
       const closed = contactsClosed()
@@ -268,6 +273,10 @@ module.exports = (name, {
       if (!closed || gap > silenceMs || pause) closedSince = null
       if (closed) closedSince ??= Date.now()
       if (payload.power === 'off') offWriteAt = null
+
+      // Also while a write-back waits, and for the first reading after a close:
+      // their "on" is as good as a later one
+      if (closed) updateOffCounts(payload)
 
       // A longer gap may hide a person's change at the panel, so a write-back
       // still waiting from before it is dropped.
@@ -289,8 +298,6 @@ module.exports = (name, {
         if (at >= restoreAfter) restore(payload)
         return
       }
-      // Also the first reading after a close: its "on" is as good as a later one
-      if (closed) updateOffCounts(payload)
       store(payload, powerIsWanted)
     })
   }
