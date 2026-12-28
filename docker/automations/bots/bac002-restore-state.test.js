@@ -462,6 +462,7 @@ describe('bac002-restore-state bot', () => {
       contact(false)
       let at = readings(WEDNESDAY, 120000)
       contact(true)
+      subscribers[WRITE]({power: 'off', _bot: {name: 'toggle'}})
       at = readings(at, 60000, {...WANTED, power: 'off'})
       contact(false)
       // The reading right after the contact closes still shows the contact bot's "off"

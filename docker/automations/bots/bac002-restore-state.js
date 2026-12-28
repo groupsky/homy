@@ -76,12 +76,26 @@ const timeOfDayWrong = ({ hours, minutes, _tz }) => {
  *   A round with nothing to write ends the rounds. Until they end, readings
  *   are not stored. A field that still differs after the last write is logged
  *   and not written again; later readings are stored as usual.
+ * - A person's switch counts at once, also while a contact is open (#2169): a
+ *   power write without `_bot`, or a change in the readings that no bot's write
+ *   and no restart explains. At the panel in the `reloadMs` after a restart, a
+ *   change looks like the values that the unit loads.
+ * - Power that cannot be written because a contact is open or has no fresh data
+ *   waits (`persistedCache.heldPower`), because no other bot knows that the room
+ *   should be on. At the second reading with every contact closed it is written
+ *   like after a restart, in rounds (or in the next round, when a write-back
+ *   still checks its other values). The second, so that an "on" of the contact
+ *   bot comes first: that bot then repeats it until the room takes it.
+ * - A wanted "off" waits also in a room that is off: the contact bot may have
+ *   switched off the "on" that the unit loaded, and switches it on after the
+ *   close. So the "off" is kept until that bot has given up its tries.
+ * - The wait ends when the stored power gets older than `maxStateAgeMs` and when
+ *   this bot is switched off. It goes on over a restart of the service.
  * - Known limit: a value the unit itself changes between rounds looks like a
  *   person's change, so it is kept.
  * - No write without stored state, or when it was last seen more than
  *   `maxStateAgeMs` before the restart. No power write unless every contact is
- *   fresh and closed, and the power was stored within
- *   `maxStateAgeMs` before the restart.
+ *   fresh and closed, and the power was stored within `maxStateAgeMs` before it.
  *
  * Not covered: a short mains dip that changes a setting without any of these
  * signals looks like a panel change, so the bot stores the new value.
@@ -115,7 +129,18 @@ module.exports = (name, {
     }
   },
 
-  start: async ({ mqtt, persistedCache }) => {
+  async start ({ mqtt, persistedCache }) {
+    // A switched-off bot sees no person's change, so nothing may wait
+    this.onDisable = () => {
+      restoreAfter = null
+      shownPower = null
+      // The silence while the bot is off is not a restart of the unit
+      lastReadingAt = null
+      // The contacts may have opened meanwhile
+      closedSince = null
+      endRounds()
+      delete persistedCache.heldPower
+    }
     const writeTopic = `${topicPrefix}/write`
     const alert = telegramAlert({ url: telegramWebhookUrl, httpPost })
     // A power loss restarts every thermostat; one message lists them all.
@@ -146,6 +171,11 @@ module.exports = (name, {
     // number of writes for this restart
     let written = null
     let writeCount = 0
+    // The power in the latest reading
+    let shownPower = null
+    // When a bot wrote this power, until a reading shows it, or shows
+    // `confirmMs` later that the write was lost
+    const botWroteAt = { on: null, off: null }
     const endRounds = () => {
       written = null
       writeCount = 0
@@ -174,14 +204,50 @@ module.exports = (name, {
         offWriteAt = null
         onWriteAt = Date.now()
       }
+      if (power === 'on' || power === 'off') {
+        if (payload._bot) botWroteAt[power] = Date.now()
+        else wantedByPerson(power, Date.now())
+        // The contact bot repeats its "on" until the room takes it
+        if (payload._bot && power === 'on' && persistedCache.wanted.power === 'on') endHeldPower('a bot wrote it')
+      }
     })
+
+    const wantedByPerson = (power, at) => {
+      persistedCache.wanted.power = power
+      persistedCache.powerSeenAt = at
+    }
+
+    // `heldPower`: the wanted power waits for closed contacts. In the saved
+    // state, so it outlives a restart of the service; not in the cache's default,
+    // as a new default would discard the saved state.
+    const holdPower = () => {
+      if (!persistedCache.heldPower) console.log(`[${name}] power ${persistedCache.wanted.power} waits until every contact is closed`)
+      persistedCache.heldPower = true
+    }
+    const endHeldPower = (reason) => {
+      if (!persistedCache.heldPower) return
+      console.log(`[${name}] power ${persistedCache.wanted.power} does not wait any longer: ${reason}`)
+      delete persistedCache.heldPower
+    }
+
+    // `reloading`: the unit may show the values it loads at a restart
+    const powerShown = ({ power, _tz }, reloading) => {
+      if (!valid('power', power)) return
+      const byBot = botWroteAt[power] != null
+      if (shownPower != null && power !== shownPower && !byBot && !reloading) wantedByPerson(power, _tz)
+      shownPower = power
+      botWroteAt[power] = null
+      const other = power === 'on' ? 'off' : 'on'
+      if (botWroteAt[other] != null && _tz - botWroteAt[other] >= confirmMs) botWroteAt[other] = null
+    }
+
+    const contactBotDone = () => Date.now() - closedSince >= offSettleMs && Date.now() - onWriteAt >= onQuietMs
 
     // Called for normal readings with closed contacts only
     const updateOffCounts = ({ power, _tz }) => {
       // An "on" from just after an "off" write may be older than its effect
       const onIsCurrent = offWriteAt == null || _tz - offWriteAt >= confirmMs
-      const contactBotDone = Date.now() - closedSince >= offSettleMs && Date.now() - onWriteAt >= onQuietMs
-      if ((power === 'on' && onIsCurrent) || contactBotDone) offCounts = true
+      if ((power === 'on' && onIsCurrent) || contactBotDone()) offCounts = true
     }
 
     const store = (payload, powerIsWanted) => {
@@ -201,6 +267,18 @@ module.exports = (name, {
       }
     }
 
+    // One round: writes, and plans the check that the unit took it
+    const writeBack = (write, payload, changed = []) => {
+      const again = writeCount > 0
+      writeCount++
+      if (write.power === 'on') delete persistedCache.heldPower
+      console.log(`[${name}] writing back after the restart${again ? `, again (write ${writeCount})` : ''}`, write)
+      mqtt.publish(writeTopic, write)
+      restored(`${name}: ${Object.entries(write).map(([field, value]) => `${field} ${value}`).join(', ')}${again ? ' (again)' : ''}`)
+      written = Object.fromEntries(FIELDS.map((field) => [field, changed.includes(field) ? null : payload[field]]))
+      restoreAfter = payload._tz + reloadMs
+    }
+
     const restore = (payload) => {
       restoreAfter = null
       const { wanted, seenAt } = persistedCache
@@ -214,18 +292,19 @@ module.exports = (name, {
       // fields that still show the value they had at the write before. Such a
       // field stays kept in the rounds after, too (null in `written`).
       const changed = again ? FIELDS.filter((field) => written[field] == null || !same(field, written[field], payload[field])) : []
+      const powerIsYoung = restartAt - persistedCache.powerSeenAt <= maxStateAgeMs
+      if (powerIsYoung && wanted.power === 'on' && payload.power === 'off' && !contactsClosed()) holdPower()
+      // Also when the contacts closed a moment ago
+      if (powerIsYoung && wanted.power === 'off' && !(contactsClosed() && offCounts)) holdPower()
       const write = {}
       for (const field of FIELDS) {
         if (wanted[field] == null || same(field, wanted[field], payload[field])) continue
         if (changed.includes(field)) continue
-        if (field === 'power' && restartAt - persistedCache.powerSeenAt > maxStateAgeMs) {
+        if (field === 'power' && !powerIsYoung) {
           console.log(`[${name}] not writing power ${wanted.power}: the stored value is from ${new Date(persistedCache.powerSeenAt).toISOString()}`)
           continue
         }
-        if (field === 'power' && !contactsClosed()) {
-          console.log(`[${name}] not writing power ${wanted.power}: a contact is open or has no fresh data`)
-          continue
-        }
+        if (field === 'power' && !contactsClosed()) continue
         write[field] = wanted[field]
       }
       if (Object.keys(write).length === 0) {
@@ -236,16 +315,28 @@ module.exports = (name, {
       if (writeCount >= FIELDS.length) {
         const differs = Object.fromEntries(Object.keys(write).map((field) => [field, payload[field]]))
         console.log(`[${name}] still differs after ${writeCount} writes, not writing again`, differs)
+        if (write.power === 'off') endHeldPower('the room does not take it')
         endRounds()
         return
       }
-      writeCount++
-      console.log(`[${name}] writing back after the restart${again ? `, again (write ${writeCount})` : ''}`, write)
-      mqtt.publish(writeTopic, write)
-      restored(`${name}: ${Object.entries(write).map(([field, value]) => `${field} ${value}`).join(', ')}${again ? ' (again)' : ''}`)
-      // Check after another reload time that the unit took it
-      written = Object.fromEntries(FIELDS.map((field) => [field, changed.includes(field) ? null : payload[field]]))
-      restoreAfter = payload._tz + reloadMs
+      writeBack(write, payload, changed)
+    }
+
+    // The contacts are closed for the second reading: write the waiting power.
+    // True when it did.
+    const releaseHeldPower = (payload) => {
+      const { wanted: { power } } = persistedCache
+      if (!valid('power', payload.power)) return false
+      if (power === 'on' ? payload.power === 'on' : contactBotDone()) {
+        endHeldPower(payload.power === power ? 'the room has it' : 'the room does not take it')
+        return false
+      }
+      if (payload.power === power) return false
+      // The other values of this reading are as good as in any other one
+      store(payload, false)
+      restartAt = payload._tz
+      writeBack({ power }, payload)
+      return true
     }
 
     mqtt.subscribe(`${topicPrefix}/reading`, (payload) => {
@@ -287,6 +378,8 @@ module.exports = (name, {
         restoreAfter = null
         endRounds()
       }
+      powerShown(payload, signal != null || (restoreAfter != null && writeCount === 0))
+      if (persistedCache.heldPower && at - persistedCache.powerSeenAt > maxStateAgeMs) endHeldPower('the stored value is too old')
       if (signal) {
         console.log(`[${name}] restart seen (${signal}), writing back the wanted state in ${reloadMs / 1000} s`)
         // A restart while a write-back waits starts it over; the age check
@@ -300,7 +393,8 @@ module.exports = (name, {
         if (at >= restoreAfter) restore(payload)
         return
       }
-      store(payload, powerIsWanted)
+      if (powerIsWanted && persistedCache.heldPower && releaseHeldPower(payload)) return
+      store(payload, powerIsWanted && !persistedCache.heldPower)
     })
   }
 })
