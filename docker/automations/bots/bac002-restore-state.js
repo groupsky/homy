@@ -78,11 +78,13 @@ const timeOfDayWrong = ({ hours, minutes, _tz }) => {
  *   and not written again; later readings are stored as usual.
  * - A person's switch counts at once, also while a contact is open (#2169): a
  *   power write without `_bot`, or a change in the readings that no bot's write
- *   and no restart explains.
+ *   and no restart explains. At the panel in the `reloadMs` after a restart, a
+ *   change looks like the values that the unit loads.
  * - Power that cannot be written because a contact is open or has no fresh data
  *   waits (`persistedCache.heldPower`), because no other bot knows that the room
  *   should be on. At the second reading with every contact closed it is written
- *   like after a restart, in rounds. The second, so that an "on" of the contact
+ *   like after a restart, in rounds (or in the next round, when a write-back
+ *   still checks its other values). The second, so that an "on" of the contact
  *   bot comes first: that bot then repeats it until the room takes it.
  * - A wanted "off" waits also in a room that is off: the contact bot may have
  *   switched off the "on" that the unit loaded, and switches it on after the
@@ -127,10 +129,14 @@ module.exports = (name, {
     }
   },
 
-  // A switched-off bot sees no person's change
-  onDisable: ({ persistedCache }) => { delete persistedCache.heldPower },
-
-  start: async ({ mqtt, persistedCache }) => {
+  async start ({ mqtt, persistedCache }) {
+    // A switched-off bot sees no person's change, so nothing may wait
+    this.onDisable = () => {
+      restoreAfter = null
+      shownPower = null
+      endRounds()
+      delete persistedCache.heldPower
+    }
     const writeTopic = `${topicPrefix}/write`
     const alert = telegramAlert({ url: telegramWebhookUrl, httpPost })
     // A power loss restarts every thermostat; one message lists them all.
@@ -163,8 +169,9 @@ module.exports = (name, {
     let writeCount = 0
     // The power in the latest reading
     let shownPower = null
-    // When a bot wrote this power, until a reading shows it
-    const botWroteAt = { on: -Infinity, off: -Infinity }
+    // When a bot wrote this power, until a reading shows it, or shows
+    // `confirmMs` later that the write was lost
+    const botWroteAt = { on: null, off: null }
     const endRounds = () => {
       written = null
       writeCount = 0
@@ -222,10 +229,12 @@ module.exports = (name, {
     // `reloading`: the unit may show the values it loads at a restart
     const powerShown = ({ power, _tz }, reloading) => {
       if (!valid('power', power)) return
-      const byBot = Date.now() - botWroteAt[power] <= onQuietMs
+      const byBot = botWroteAt[power] != null
       if (shownPower != null && power !== shownPower && !byBot && !reloading) wantedByPerson(power, _tz)
       shownPower = power
-      botWroteAt[power] = -Infinity
+      botWroteAt[power] = null
+      const other = power === 'on' ? 'off' : 'on'
+      if (botWroteAt[other] != null && _tz - botWroteAt[other] >= confirmMs) botWroteAt[other] = null
     }
 
     const contactBotDone = () => Date.now() - closedSince >= offSettleMs && Date.now() - onWriteAt >= onQuietMs
@@ -302,6 +311,7 @@ module.exports = (name, {
       if (writeCount >= FIELDS.length) {
         const differs = Object.fromEntries(Object.keys(write).map((field) => [field, payload[field]]))
         console.log(`[${name}] still differs after ${writeCount} writes, not writing again`, differs)
+        if (write.power === 'off') endHeldPower('the room does not take it')
         endRounds()
         return
       }
@@ -318,6 +328,8 @@ module.exports = (name, {
         return false
       }
       if (payload.power === power) return false
+      // The other values of this reading are as good as in any other one
+      store(payload, false)
       restartAt = payload._tz
       writeBack({ power }, payload)
       return true

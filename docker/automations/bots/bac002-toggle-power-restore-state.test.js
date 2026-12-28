@@ -23,6 +23,7 @@ describe('bac002-toggle-power with bac002-restore-state on one thermostat', () =
   let takesWrite
   let restoreCache
   let toggleCache
+  let restoreBot
 
   // A broker that hands every message to every subscriber, at once
   const mqtt = {
@@ -76,7 +77,7 @@ describe('bac002-toggle-power with bac002-restore-state on one thermostat', () =
         bot.start({ mqtt: botMqtt('toggle'), persistedCache: toggleCache, isEnabled: () => true })
       },
       restore: () => {
-        const bot = require('./bac002-restore-state')('restore', config)
+        const bot = restoreBot = require('./bac002-restore-state')('restore', config)
         restoreCache ??= structuredClone(bot.persistedCache.default)
         bot.start({ mqtt: botMqtt('restore'), persistedCache: restoreCache })
       }
@@ -645,19 +646,75 @@ describe('bac002-toggle-power with bac002-restore-state on one thermostat', () =
         expect(unit.power).toBe('on')
       })
 
-      it('writes a person\'s "on" again after the close when it was lost', () => {
+      it('writes a person\'s "on" after the close when that "on" was lost', () => {
+        settleOff()
         restartAndOpen('off')
         takesWrite = () => false
         personWrites('on')
         takesWrite = () => true
         run(MINUTE)
+        expect(unit.power).toBe('off')
         closeWindow()
         expect(unit.power).toBe('on')
       })
 
-      it('forgets the waiting power when the bot is switched off', () => {
+      it('puts a wanted "off" back when the "on" of the contact bot shows only after a long stop in the readings', () => {
+        settleOff()
+        restartAndOpen('on')
+        windowOpen = false
+        run(SECOND)
+        expect(powerWrites().at(-1)).toBe('on')
+        // As a unit that took the "on", with readings that stop before it shows
+        run(3 * MINUTE, { silent: true })
+        run(2 * MINUTE)
+        expect(unit.power).toBe('off')
+      })
+
+      it('knows a person\'s "on" at the panel after a lost "on" of the contact bot', () => {
+        settleOff()
+        restartAndOpen('on')
+        takesWrite = ({ power }) => power !== 'on'
+        closeWindow(5 * SECOND)
+        windowOpen = true
+        takesWrite = () => true
+        run(80 * SECOND)
+        unit.power = 'on'
+        run(MINUTE)
+        closeWindow(10 * MINUTE)
+        expect(unit.power).toBe('on')
+      })
+
+      it('keeps a set point that a person changed with the close of the window', () => {
         restartAndOpen('off')
-        require('./bac002-restore-state')('restore', { bacTopic: BAC }).onDisable({ persistedCache: restoreCache })
+        windowOpen = false
+        run(SECOND)
+        unit.targetTemp = 24
+        run(5 * MINUTE)
+        expect(unit).toMatchObject({ power: 'on', targetTemp: 24 })
+      })
+
+      it('writes a wanted "off" 4 times at most when the room does not take it', () => {
+        settleOff()
+        restartAndOpen('on')
+        takesWrite = ({ power }) => power !== 'off'
+        writes = []
+        closeWindow(20 * MINUTE)
+        expect(powerWrites()).toEqual(['on', 'off', 'off', 'off', 'off'])
+        expect(restoreCache.wanted.power).toBe('on')
+      })
+
+      it.each([
+        ['while it waits', 2 * MINUTE],
+        ['while a write-back checks its other values', 35 * SECOND]
+      ])('forgets the waiting power when the bot is switched off %s', (_, after) => {
+        run(20 * SECOND, { silent: true })
+        unit = { ...unit, power: 'off', targetTemp: 18 }
+        run(5 * SECOND)
+        windowOpen = true
+        run(after)
+        expect(restoreCache.heldPower).toBe(true)
+        restoreBot.onDisable()
+        run(MINUTE)
         closeWindow()
         expect(unit.power).toBe('off')
       })

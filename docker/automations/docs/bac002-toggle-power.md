@@ -35,6 +35,7 @@ When the unit restarts while a window or door is open, or one opens in the 30 s 
 Limits:
 
 - At the panel, "off" in a room that is off already changes nothing that the bots can see.
+- A change at the panel in the 30 s after a restart of the unit looks like the values that the unit loads.
 - In the seconds after the close, a person's "on" at the panel can look like the "on" of this bot.
 - When this bot switched a room off, it switches it on after the close, also when a person wrote "off" in between. Only a waiting "off" of the restore bot, after a restart of the unit, undoes that.
 
