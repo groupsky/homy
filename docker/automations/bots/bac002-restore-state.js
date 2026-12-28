@@ -56,8 +56,9 @@ const timeOfDayWrong = ({ hours, minutes, _tz }) => {
  * - An "off" is not stored at once after a contact was open, or after the start
  *   of this bot: the contact bot's "on" can be lost, and it then sends it again
  *   for some minutes (#2121). So "off" counts only after a reading with closed
- *   contacts said "on", or after `offSettleMs` of readings with closed contacts,
- *   when the contact bot has given up.
+ *   contacts said "on", or after `offSettleMs` of readings with closed contacts
+ *   and `onQuietMs` without an "on" write: late readings make the contact bot's
+ *   tries take longer, so only the end of its writes shows that it has given up.
  * - Restart: no reading for `silenceMs` up to `maxSilenceMs`, or the unit's
  *   clock goes wrong. A longer gap is the reader, the broker or this bot being
  *   down, when a person may have used the panel; a power loss that long resets
@@ -79,7 +80,8 @@ const timeOfDayWrong = ({ hours, minutes, _tz }) => {
  *   person's change, so it is kept.
  * - No write without stored state, or when it was last seen more than
  *   `maxStateAgeMs` before the restart. No power write unless every contact is
- *   fresh and closed.
+ *   fresh and closed, and a reading showed the stored power within
+ *   `maxStateAgeMs` before the restart.
  *
  * Not covered: a short mains dip that changes a setting without any of these
  * signals looks like a panel change, so the bot stores the new value.
@@ -95,6 +97,9 @@ module.exports = (name, {
   // reading 30 s after the last one. Readings come at most silenceMs apart, or
   // the time starts again.
   offSettleMs = 8 * 60 * 1000,
+  // Longer than the time between two tries of bac002-toggle-power, also when
+  // the readings arrive late
+  onQuietMs = 2 * 60 * 1000,
   // How long an "off" write gets to show in the readings, as confirmMs of
   // bac002-toggle-power
   confirmMs = 30 * 1000,
@@ -131,6 +136,8 @@ module.exports = (name, {
     // Start of the readings with closed contacts without a gap. By the clock,
     // not by _tz, as the contact bot counts its tries.
     let closedSince = null
+    let lastArrivedAt = null
+    let onWriteAt = -Infinity
     // Time of an "off" write that no reading has shown yet
     let offWriteAt = null
     let restartAt = null
@@ -151,15 +158,25 @@ module.exports = (name, {
       })
     })
 
-    mqtt.subscribe(writeTopic, ({ power }) => {
-      if (power != null) offWriteAt = power === 'off' ? Date.now() : null
+    // A state stored without a power time is as old as the whole state
+    if (persistedCache.powerSeenAt == null) persistedCache.powerSeenAt = persistedCache.seenAt
+
+    // Anyone can write here, so the payload may be anything
+    mqtt.subscribe(writeTopic, (payload) => {
+      const power = payload?.power
+      if (power === 'off') offWriteAt = Date.now()
+      if (power === 'on') {
+        offWriteAt = null
+        onWriteAt = Date.now()
+      }
     })
 
     // Called for normal readings with closed contacts only
     const updateOffCounts = ({ power, _tz }) => {
       // An "on" from just after an "off" write may be older than its effect
       const onIsCurrent = offWriteAt == null || _tz - offWriteAt >= confirmMs
-      if ((power === 'on' && onIsCurrent) || Date.now() - closedSince >= offSettleMs) offCounts = true
+      const contactBotDone = Date.now() - closedSince >= offSettleMs && Date.now() - onWriteAt >= onQuietMs
+      if ((power === 'on' && onIsCurrent) || contactBotDone) offCounts = true
     }
 
     const store = (payload, powerIsWanted) => {
@@ -167,6 +184,12 @@ module.exports = (name, {
         if (!valid(field, payload[field])) continue
         if (field === 'power' && !(powerIsWanted && (payload.power === 'on' || offCounts))) continue
         persistedCache.wanted[field] = payload[field]
+      }
+      // The age of the stored power counts from the last reading that showed
+      // it: an "off" that is not stored does not keep an old "on" young.
+      // Not in the cache's default: a new default would discard the saved state.
+      if (payload.power === persistedCache.wanted.power && (persistedCache.powerSeenAt == null || payload._tz - persistedCache.powerSeenAt >= SEEN_AT_STEP_MS)) {
+        persistedCache.powerSeenAt = payload._tz
       }
       if (persistedCache.seenAt == null || payload._tz - persistedCache.seenAt >= SEEN_AT_STEP_MS) {
         persistedCache.seenAt = payload._tz
@@ -190,6 +213,10 @@ module.exports = (name, {
       for (const field of FIELDS) {
         if (wanted[field] == null || same(field, wanted[field], payload[field])) continue
         if (changed.includes(field)) continue
+        if (field === 'power' && restartAt - persistedCache.powerSeenAt > maxStateAgeMs) {
+          console.log(`[${name}] not writing power ${wanted.power}: the stored value is from ${new Date(persistedCache.powerSeenAt).toISOString()}`)
+          continue
+        }
         if (field === 'power' && !contactsClosed()) {
           console.log(`[${name}] not writing power ${wanted.power}: a contact is open or has no fresh data`)
           continue
@@ -229,12 +256,16 @@ module.exports = (name, {
         : wrong && (!clockWasWrong || restartedInGap) ? `clock at ${payload.weekDay} ${payload.hours}:${String(payload.minutes).padStart(2, '0')}`
           : null
       lastReadingAt = at
+      // By the clock: after a long pause in the deliveries, the contact bot may
+      // still have tries left
+      const pause = lastArrivedAt != null && Date.now() - lastArrivedAt > maxSilenceMs
+      lastArrivedAt = Date.now()
       if (wrong != null) clockWasWrong = wrong
       const closed = contactsClosed()
       const powerIsWanted = closed && closedBefore
       closedBefore = closed
       if (!closed) offCounts = false
-      if (!closed || gap > silenceMs) closedSince = null
+      if (!closed || gap > silenceMs || pause) closedSince = null
       if (closed) closedSince ??= Date.now()
       if (payload.power === 'off') offWriteAt = null
 
@@ -258,7 +289,8 @@ module.exports = (name, {
         if (at >= restoreAfter) restore(payload)
         return
       }
-      if (powerIsWanted) updateOffCounts(payload)
+      // Also the first reading after a close: its "on" is as good as a later one
+      if (closed) updateOffCounts(payload)
       store(payload, powerIsWanted)
     })
   }

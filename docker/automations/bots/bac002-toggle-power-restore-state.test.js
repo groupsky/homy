@@ -198,5 +198,79 @@ describe('bac002-toggle-power with bac002-restore-state on one thermostat', () =
       expect(restoreCache.wanted.power).toBe('on')
       expect(toggleCache.wasOn).toBe(true)
     })
+
+    it('does not store "off" while late readings make the tries of the contact bot take longer', () => {
+      openWindow()
+      let tries = 0
+      // Only the last try gets through
+      takesWrite = ({ power }) => power !== 'on' || ++tries === 10
+
+      // Readings made every 9 s, delivered three together every 27 s
+      let pending = []
+      for (const start = clock; unit.power === 'off' && clock < start + 15 * MINUTE; clock += SECOND) {
+        jest.setSystemTime(clock)
+        mqtt.publish(CONTACT, { open: false, _tz: clock })
+        if ((clock - start) % (9 * SECOND) === 0) pending.push({ ...unit, _tz: clock })
+        if ((clock - start) % (27 * SECOND) !== 0) continue
+        for (const reading of pending.splice(0)) mqtt.publish(READING, reading)
+      }
+      expect(tries).toBe(10)
+      expect(restoreCache.wanted.power).toBe('on')
+
+      run(23 * SECOND, { silent: true })
+      run(2 * MINUTE)
+      expect(unit.power).toBe('on')
+    })
+
+    it('takes the first "on" reading after a door closed, so a manual "off" after it is stored', () => {
+      windowOpen = true
+      run(16 * SECOND)
+      windowOpen = false
+      run(SECOND)
+
+      unit.power = 'off'
+      run(SECOND)
+      expect(restoreCache.wanted.power).toBe('off')
+    })
+
+    it('does not switch a room on from a stored "on" older than 24 h while it reads "off"', () => {
+      restoreCache.seenAt = clock - 25 * 60 * MINUTE
+      restoreCache.powerSeenAt = restoreCache.seenAt
+      unit.power = 'off'
+      startBots(order)
+      run(MINUTE)
+      run(23 * SECOND, { silent: true })
+      run(2 * MINUTE)
+
+      expect(unit.power).toBe('off')
+      expect(powerWrites()).toEqual([])
+    })
+
+    it('keeps the 24 h limit for a state stored before the power had its own time', () => {
+      restoreCache.seenAt = clock - 25 * 60 * MINUTE
+      delete restoreCache.powerSeenAt
+      unit.power = 'off'
+      startBots(order)
+      run(MINUTE)
+      run(23 * SECOND, { silent: true })
+      run(2 * MINUTE)
+
+      expect(unit.power).toBe('off')
+    })
+
+    it.each([null, 'off', {}, { power: 'bogus' }])('ignores the write payload %j', (payload) => {
+      windowOpen = true
+      takesWrite = () => false
+      while (!writes.length) run(SECOND)
+      windowOpen = false
+      takesWrite = (write) => write?.power === undefined
+      expect(() => mqtt.publish(WRITE, payload)).not.toThrow()
+
+      // The unit still shows "on" from before the "off"
+      run(3 * SECOND)
+      unit.power = 'off'
+      run(MINUTE)
+      expect(restoreCache.wanted.power).toBe('on')
+    })
   })
 })
