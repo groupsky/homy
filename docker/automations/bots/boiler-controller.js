@@ -194,7 +194,11 @@ module.exports = (name, {
       // whether the last command was ON for a cold bottom. Kept so a restart
       // does not switch the running element off and on again (#2152).
       dayOpenDate: null,
-      bottomRun: false
+      bottomRun: false,
+      // The draw that the element heats for: { seenAt, aliveAt }, the time it
+      // was seen and the last time the controller ran with it, or null. Kept so
+      // a restart does not end the run early (#2173).
+      draw: null
     },
     migrate: ({ version, defaultState, state }) => {
       return {
@@ -204,7 +208,8 @@ module.exports = (name, {
         eveningRun: state.eveningRun ?? defaultState.eveningRun,
         planRun: state.planRun ?? defaultState.planRun,
         dayOpenDate: state.dayOpenDate ?? defaultState.dayOpenDate,
-        bottomRun: state.bottomRun ?? defaultState.bottomRun
+        bottomRun: state.bottomRun ?? defaultState.bottomRun,
+        draw: state.draw ?? defaultState.draw
       }
     }
   },
@@ -219,6 +224,7 @@ module.exports = (name, {
       setPlanRun(null)
       setDayOpenDate(null)
       setBottomRun(false)
+      setDrawSeenAt(null)
       if (contactorState || heaterOn()) {
         // The next start must know this OFF, and an ON still on its way, as
         // the controller's own
@@ -522,6 +528,29 @@ module.exports = (name, {
     // The time of the last detection, or null. Kept until the element has
     // heated the top to the target (see decideAutomatic).
     let drawSeenAt = null
+    // Whether the draw is from before a restart and no decision was made yet
+    let drawRestored = false
+    // In the persistent cache with the time the controller last ran, at most
+    // one write a minute
+    const DRAW_ALIVE_STEP_MS = 60 * 1000
+    const setDrawSeenAt = (at) => {
+      drawSeenAt = at
+      drawRestored = false
+      if (at !== null) persistedCache.draw = { seenAt: at, aliveAt: Date.now() }
+      else if (persistedCache.draw) persistedCache.draw = null
+    }
+    const keepDrawAlive = () => {
+      if (drawSeenAt !== null && Math.abs(Date.now() - persistedCache.draw.aliveAt) >= DRAW_ALIVE_STEP_MS) setDrawSeenAt(drawSeenAt)
+    }
+    // After a stop longer than drawLatchMinutes the draw is old news
+    const restoreDraw = () => {
+      const { seenAt, aliveAt } = persistedCache.draw ?? {}
+      const stopped = Date.now() - aliveAt
+      const valid = Number.isFinite(drawDropK) && Number.isFinite(seenAt) && seenAt <= Date.now() &&
+        stopped >= 0 && stopped <= drawLatchMinutes * 60 * 1000
+      setDrawSeenAt(valid ? seenAt : null)
+      drawRestored = valid
+    }
     const bottomSeen = (temp, at) => {
       if (!Number.isFinite(drawDropK)) return
       bottomReadings.push({ at, temp })
@@ -531,7 +560,7 @@ module.exports = (name, {
       // The readings have one decimal; the small slack keeps 47.6 -> 44.6
       // a fall of 3 K in floating point.
       if (highest - temp >= drawDropK - 1e-9) {
-        drawSeenAt = at
+        setDrawSeenAt(at)
         // A new detection needs a new fall from here, so one long draw does
         // not latch again on every reading.
         bottomReadings = [{ at, temp }]
@@ -721,7 +750,7 @@ module.exports = (name, {
       const mode = currentState.controlMode
       if (mode !== 'automatic') {
         // A draw seen before a manual or vacation mode is old news after it.
-        drawSeenAt = null
+        setDrawSeenAt(null)
       }
 
       // boost: heat the whole tank now, whatever the night hold and the load
@@ -732,7 +761,16 @@ module.exports = (name, {
       // cannot be checked.
       if (mode === 'boost') {
         if (stale) return { decision: false, reason: 'input_stale' }
-        if (!temperatures.isFresh()) return { decision: false, reason: 'input_missing' }
+        if (!temperatures.isFresh()) {
+          // After a restart a running element is left alone until both readings
+          // are here (#2173): no OFF, and also no ON (`noCommand`), as the
+          // limits are not known. A reading at its limit stops it at once, and
+          // the old-input rule above does so maxInputAgeMs after the start.
+          const leaveOn = contactorState === true && heaterOn() && !overheated && !boostLimitReason('boost', top, bottom)
+          return leaveOn
+            ? { decision: true, reason: 'manual_boost', noCommand: true }
+            : { decision: false, reason: 'input_missing' }
+        }
         const done = overheated ? 'top_at_max_safe' : boostLimitReason('boost', top, bottom)
         if (!done) return { decision: true, reason: 'manual_boost' }
         backToAutomatic(`boost done (${done}): top ${top}°C, bottom ${bottom}°C`)
@@ -841,9 +879,13 @@ module.exports = (name, {
       // under it (the top is the last to cool), but at most drawLatchMinutes
       // while the element is off: a start the load gate held back that long
       // is not a draw start any more.
+      // After a restart the day window of the plan is not known before the first
+      // readings: until then only the top at the day limit ends the draw (#2173).
+      const windowUnknown = planOn && !heatWindow && !periodsAt(now).hold && !planInputsSeen()
+      const drawEnd = windowUnknown ? Math.max(target, planDayLimit) : target
       if (drawSeenAt !== null && temperatureTop !== null) {
-        if (heaterOn() && temperatureTop >= target) drawSeenAt = null
-        else if (!heaterOn() && now - drawSeenAt > drawLatchMinutes * 60 * 1000) drawSeenAt = null
+        if (heaterOn() && temperatureTop >= drawEnd) setDrawSeenAt(null)
+        else if (!heaterOn() && now - drawSeenAt > drawLatchMinutes * 60 * 1000) setDrawSeenAt(null)
       }
       const drawStart = drawSeenAt !== null && temperatureTop !== null && temperatureTop < target
 
@@ -1283,7 +1325,12 @@ module.exports = (name, {
       if (waitingForContactor()) return
       // The run from before a restart is over, whatever the mode
       if (restoredDayOpenDate && !heaterOn()) setDayOpenDate(null)
-      const { decision, reason } = makeDecision()
+      // A draw from before a restart is only for a run that goes on: it must not
+      // start an element that is off, maybe because someone switched it off
+      if (drawRestored && !heaterOn()) setDrawSeenAt(null)
+      drawRestored = false
+      const { decision, reason, noCommand } = makeDecision()
+      keepDrawAlive()
       // Any OFF ends the plan run at once, also one from a mode or from someone
       // else: a restart before the next decision must not find it
       if (!decision && planRun) setPlanRun(null)
@@ -1305,28 +1352,30 @@ module.exports = (name, {
         currentState.decision = decision
         currentState.lastDecision = Date.now()
         currentState.lastDecisionReason = reason
-        // Before the publish: the status of this command may come back at once.
-        commanded = { state: decision, at: Date.now() }
-        // A command for the state the contactor already has needs no answer,
-        // unless an older one is still on its way.
-        recentCommands = recentCommands.filter(({ at }) => commanded.at - at < commandConfirmMs)
-        if (contactorState === null || decision !== contactorState || recentCommands.length) recentCommands.push(commanded)
+        if (!noCommand) {
+          // Before the publish: the status of this command may come back at once.
+          commanded = { state: decision, at: Date.now() }
+          // A command for the state the contactor already has needs no answer,
+          // unless an older one is still on its way.
+          recentCommands = recentCommands.filter(({ at }) => commanded.at - at < commandConfirmMs)
+          if (contactorState === null || decision !== contactorState || recentCommands.length) recentCommands.push(commanded)
 
-        if (verbose) {
-          console.log(`[${name}] heater decision: ${decision} (${reason})`)
-          console.log(`[${name}] temperatures: top=${currentState.temperatureTop}°C, bottom=${currentState.temperatureBottom}°C, solar=${currentState.solarTemperature}°C`)
-        }
-
-        mqtt.publish(boilerRelayTopic, {
-          state: decision,
-          reason,
-          temperatures: {
-            top: currentState.temperatureTop,
-            bottom: currentState.temperatureBottom,
-            solar: currentState.solarTemperature,
-            ambient: currentState.ambientTemperature
+          if (verbose) {
+            console.log(`[${name}] heater decision: ${decision} (${reason})`)
+            console.log(`[${name}] temperatures: top=${currentState.temperatureTop}°C, bottom=${currentState.temperatureBottom}°C, solar=${currentState.solarTemperature}°C`)
           }
-        })
+
+          mqtt.publish(boilerRelayTopic, {
+            state: decision,
+            reason,
+            temperatures: {
+              top: currentState.temperatureTop,
+              bottom: currentState.temperatureBottom,
+              solar: currentState.solarTemperature,
+              ambient: currentState.ambientTemperature
+            }
+          })
+        }
 
         // Publish status for monitoring
         mqtt.publish(finalAutomationStatusTopic, automationStatus())
@@ -1356,6 +1405,7 @@ module.exports = (name, {
       restoreDayOpenDate()
     }
     setBottomRun(persistedCache.bottomRun === true)
+    restoreDraw()
 
     // Subscribe to temperature sensors
     mqtt.subscribe(temperatureTopTopic, (payload) => {

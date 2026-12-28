@@ -117,7 +117,8 @@ phase A, the element's phase, has no room for it (see [Load stagger](#load-stagg
 2. A mode (see [Control modes](#control-modes)): `boost` → ON, `manual_boost`, until the bottom reaches
    `boostBottomTarget` (60 °C; then `automatic` and the rules below) or the top `modeTopGuard` (70 °C; then
    `automatic` and OFF, `top_at_limit`, at once); it is OFF with old input (`input_stale`) and before a first
-   reading of both the top and the bottom (`input_missing`); `manual_on` → ON
+   reading of both the top and the bottom (`input_missing`), except that a running element stays on after a
+   restart, see "Restart" in [Evening plan](#evening-plan-1985); `manual_on` → ON
    until the bottom reaches `manualOnBottomTarget` (55 °C) or the top `modeTopGuard` (70 °C);
    `manual_off` / `vacation_*` → OFF
 3. Boiler top or bottom temperature older than `maxInputAgeMs` → OFF, `input_stale` (see
@@ -216,8 +217,8 @@ evening the boiler meter for up to 2 min), a running element stays on below the 
 rule started it, so a restart does not switch it off and on again. The reason is the plan window, or
 `restart_wait_readings` outside of one. The rules before step 13 still come first.
 
-Two more things are kept in the persistent cache, so that a restart does not switch a running element off and
-on again (#2152):
+Three more things are kept in the persistent cache, so that a restart does not switch a running element off and
+on again (#2152, #2173):
 
 - `dayOpenDate`: the date the day window opened on. The window stays open after a restart on the same date
   while the element runs on, also for a run that another rule started and the plan went on with. It ends with
@@ -226,6 +227,20 @@ on again (#2152):
 - `bottomRun`: the last command was ON for a cold bottom. Such a run goes on (`emergency_heating_bottom_cold`)
   until the first bottom reading, also in the night hold and with the top over the plan limit, and then to
   33 °C as usual (rule 7). `maxSafe` and `automaticTopStop` still stop it at once.
+- `draw`: the draw the element heats for (`seenAt`), and the last time the bot ran with it (`aliveAt`, to the
+  minute). So a draw run goes on to its target, also in the night hold. Until the first readings show whether
+  the day window is open, only the top at `dayLimit` ends the draw. After a stop of more than
+  `drawLatchMinutes` the draw is dropped, and also when the element is off after the restart (or its contactor
+  state is not known after `commandConfirmMs`): someone may have switched it off. A manual or vacation mode, `boost` and turning the bot off drop it
+  too. The bottom readings before the restart are not kept: a draw that the bot has not yet seen when it stops
+  needs a new fall of 3 K.
+
+**Restart during a `boost`** (#2173). The limits of the boost need both temperatures. Until both are here, the
+bot sends no command to an element that runs: no OFF, and no ON. The status shows `manual_boost`. A first
+reading that is already at a limit of the boost, or at `maxSafe`, stops the element at once. An element that is
+off stays off until both readings are here. So does one whose contactor state is still not known
+`commandConfirmMs` after the start: then the bot sends OFF, as without a known state it cannot tell that the
+element runs.
 
 When one of the two temperatures does not come, the element
 stops 10 min after the restart (`input_stale`), also while the other one is fresh. When the retained
@@ -316,7 +331,8 @@ runs until its 2 h end. `maxSafe` and old
 input (`input_stale`) stop it earlier; old input does not end the mode, so it heats again when the readings
 come back within the 2 h. It heats only when both the top and the bottom have a reading younger than
 `maxInputAgeMs`: before the first reading of both it stays OFF (`input_missing`), as the limits cannot be
-checked. A second press while it runs starts the 2 h again. The mode select shows `boost`
+checked. An element that already runs then, after a restart of the bot, is left on (#2173, see "Restart" in
+[Evening plan](#evening-plan-1985)). A second press while it runs starts the 2 h again. The mode select shows `boost`
 while it runs. A `boost` is refused (#1975, #1976, #2074) when the top is already at or above `modeTopGuard`
 (70 °C, `top_at_limit`) or the bottom at or above `boostBottomTarget` (60 °C, `bottom_at_target`): the boost would end at
 once, so the mode and its end time stay as they were, and `lastCommand` says why (see below).
@@ -454,7 +470,7 @@ the draw began, on `emergency_heating_bottom_cold` (#1911). Three rules fix this
   day zone the rule starts the element only while the top is under 50 °C (before, it waited for 47 °C
   or a bottom under 30 °C). The bottom sensor sits low in the tank, near the cold inlet, where the cold inflow
   shows first. A new detection needs a new fall of 3 K from the reading that fired the last one. A
-  manual or vacation mode clears a draw seen before it.
+  manual or vacation mode clears a draw seen before it. A restart of the bot does not while the element runs (#2173).
 
 Details:
 
