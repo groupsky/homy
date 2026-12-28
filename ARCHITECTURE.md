@@ -53,7 +53,8 @@ Multiple containerized services read hardware and publish to MQTT:
 - **main-power**: Primary electrical monitoring bus (whole-house SDM630 meter). Read by the ya-modbus bridge; **main-adapter** publishes the old reader's outputs ([docs/ya-modbus.md](docs/ya-modbus.md))
 - **secondary-power**: Secondary circuits and boiler monitoring. Read by the ya-modbus bridge; **secondary-adapter** publishes the old reader's outputs, InfluxDB `raw` included ([docs/ya-modbus.md](docs/ya-modbus.md))
 - **tetriary-power**: Additional power monitoring points (heat pump meter). Read by the ya-modbus bridge; **tetriary-adapter** publishes the old reader's outputs ([docs/ya-modbus.md](docs/ya-modbus.md))
-- **monitoring/monitoring2**: HVAC and environmental sensors
+- **monitoring**: HVAC and environmental sensors
+- **monitoring2**: Heat pump controller and stabilizer meter. Read by the ya-modbus bridge; **monitoring2-adapter** publishes the old reader's outputs and takes its write topic ([docs/ya-modbus.md](docs/ya-modbus.md))
 - **dry-switches**: Digital I/O for switches, sensors, and relays
 - **solar/inverter**: Solar energy system monitoring
 
