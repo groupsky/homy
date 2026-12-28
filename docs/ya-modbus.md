@@ -210,8 +210,7 @@ read `monitoring2` where these steps say `<bus>-power`.
 
 1. In `docker-compose.yml`, put back the `<bus>-power` block of the old
    reader. It is the block before the move (`tetriary`: PR #1716, `main`:
-   PR #1761, `secondary`: PR #1804, `monitoring2`: the PR that says
-   "Refs #1902"):
+   PR #1761, `secondary`: PR #1804, `monitoring2`: PR #2175):
 
    ```bash
    git log --oneline -1 --grep='(#1716)'      # the move (PR #1716; #1761 for main)
