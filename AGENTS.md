@@ -182,7 +182,7 @@ The system integrates with:
 - **Service Development**: Service-specific CLAUDE.md files provide development patterns and best practices
 
 ### CI/CD and Infrastructure
-- **Unified CI Pipeline**: `.github/workflows/CLAUDE.md` - Complete guide to the 6-stage Docker build pipeline: the build jobs push the images to GHCR themselves, each job has only the token rights it needs, `:latest` moves only after the tests pass; with troubleshooting
+- **Unified CI Pipeline**: `.github/workflows/CLAUDE.md` - Complete guide to the 6-stage Docker build pipeline: the build jobs push the images to GHCR themselves, each job has only the token rights it needs, `:latest` moves only after the pipeline's own checks pass (versions, health checks, lights test; not the unit tests); with troubleshooting
 - **Base Images**: `base-images/CLAUDE.md` - Base image management, Dependabot workflow, and GHCR 503 handling
 
 **Workflow Execution Strategy** (Migration Complete):
@@ -193,7 +193,7 @@ The CI/CD pipeline uses a hybrid approach combining the unified pipeline with st
   - Automatically triggered on push/PR when Docker-related files change
   - 6-stage pipeline: detect → prepare bases → build apps → test (health checks, integration tests) → push → summary
   - Test-gated promotion ensures only passing builds get `:latest` tag
-  - **Test-only optimization**: Services with only test file changes pull existing images instead of rebuilding (50-60% faster)
+  - **Test-only optimization**: Services with only test file changes are not rebuilt (50-60% faster); on master their existing image gets the tags of the new commit
 
 - **Unit Testing**: Standalone workflows for fast feedback (50-60% faster than dockerized tests)
   - `test-automations.yml`, `test-automation-events-processor.yml`, `test-dmx-driver.yml`, `test-energy-report.yml`, `test-modbus-serial.yml`, `test-mqtt-influx.yml`, `test-mqtt-mongo.yml`, `test-mqtt-ndjson.yml`, `test-sunseeker-monitoring.yml`, `test-telegram-bridge.yml`, `test-weather.yml`, `test-ya-modbus-adapter.yml`
@@ -282,8 +282,8 @@ When developing new features:
 - Implement integration tests for end-to-end workflows
 
 **CI Optimization for Test Development:**
-- The CI pipeline automatically detects test-only changes (test files, test configs, devDependencies)
-- Test-only changes trigger fast CI runs by pulling existing images instead of rebuilding (~50-60% faster)
+- The CI pipeline automatically detects test-only changes (test files, test configs, only `devDependencies` in `package.json`; a changed `package-lock.json` means a rebuild)
+- Test-only changes trigger fast CI runs: the existing image is kept, not rebuilt (~50-60% faster)
 - This encourages frequent test improvements without CI performance penalties
 - Recognized test patterns: `*.test.{js,ts}`, `*.spec.{js,ts}`, `__tests__/`, `jest.config.js`
 

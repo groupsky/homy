@@ -724,10 +724,10 @@ The pipeline consists of 7 sequential stages with parallel execution within stag
                  │
                  v
 ┌─────────────────────────────────────────────────────────────────┐
-│ Stage 4: Tests (4 parallel jobs)                                │
-│ 4A: Version Check  4B: Unit Tests  4C: Health Checks  4D: MQTT  │
-│ - Dockerfile vs    - npm test      - Container      - Lights    │
-│   package.json                        health          integration│
+│ Stage 4: Tests (3 parallel jobs)                                │
+│ 4A: Version Check      4C: Health Checks     4D: MQTT           │
+│ - Dockerfile vs        - Container health    - Lights           │
+│   package.json                                 integration      │
 │ - All jobs must pass for promotion to succeed                   │
 └────────────────┬────────────────────────────────────────────────┘
                  │
@@ -948,6 +948,7 @@ git push
 # CI Behavior:
 # ✅ Stage 1: Detects test-only change → adds to toPullForTesting
 # ⏩ Stage 3: Skipped (no rebuild needed)
+# ✅ Stage 4: Version check, and the lights test with the :latest images (no health check)
 # ✅ test-automations.yml: Runs the new tests
 # ✅ Stage 5B: On master, tags the existing image (no new image to push)
 ```
@@ -976,6 +977,8 @@ vim docker/mqtt-influx/package.json
 # ✅ Keeps the existing image; test-mqtt-influx.yml runs the tests
 ```
 
+In practice `package-lock.json` changes too. It is not on the list of test files, so the service is then rebuilt.
+
 **Scenario 4: Mixed changes (NOT test-only)**
 ```bash
 # Edit both production and test code
@@ -985,7 +988,7 @@ vim docker/automations/bots/irrigation.test.js  # Test
 # CI Behavior:
 # ❌ NOT test-only (production code changed)
 # ✅ Stage 3: Full rebuild, pushes the :sha image
-# ✅ Stage 4: Run tests
+# ✅ Stage 4: Version check, health check and lights test; test-automations.yml runs the unit tests
 # ✅ Stage 5A: On master, tags the new image as :latest
 ```
 
@@ -1012,19 +1015,19 @@ The `:latest` tag promotion is **test-gated**, meaning it only occurs after ALL 
 ```yaml
 # Stage 5A: Push Built Images
 push-built-images:
-  needs: [detect-changes, build-app-images, version-consistency-check, unit-tests, healthcheck-tests, lights-integration-test]
+  needs: [detect-changes, build-app-images, version-consistency-check, healthcheck-tests, lights-integration-test]
   # ↑ Depends on ALL test jobs
 
 # Stage 5B: Retag Unchanged Images
 retag-unchanged-images:
-  needs: [detect-changes, version-consistency-check, unit-tests, healthcheck-tests, lights-integration-test]
+  needs: [detect-changes, build-app-images, version-consistency-check, healthcheck-tests, lights-integration-test, wait-for-base-run]
   # ↑ Also depends on ALL test jobs
 ```
 
 **Stage 4 Test Jobs:**
 
 1. **Stage 4A: Version Consistency Check** - Validates that `package.json` and Dockerfile `LABEL version` match for services with package.json
-2. **Stage 4B: Unit Tests** - Runs `npm test` for services with test suites (automations, modbus-serial, telegram-bridge, automation-events-processor, sunseeker-monitoring)
+2. **No Stage 4B** - Unit tests run in the standalone `test-*.yml` workflows. They do not hold back the `:latest` tag
 3. **Stage 4C: Healthcheck Tests** - Validates Docker HEALTHCHECK functionality by starting containers and verifying healthy status
 4. **Stage 4D: Lights Integration Test** - MQTT integration testing between automations, features, and broker services using docker/test suite
 
@@ -1059,7 +1062,7 @@ retag-unchanged-images:
 
 **When Stage 4D Runs**:
 - Triggered when changes detected in `automations`, `broker`, or `features` services
-- Runs in parallel with other Stage 4 tests (4A, 4B, 4C)
+- Runs in parallel with other Stage 4 tests (4A, 4C)
 - Uses Node.js version from `docker/test/.nvmrc` with npm cache enabled
 - Test dependencies installed from `docker/test/package-lock.json`
 
@@ -1273,7 +1276,7 @@ Container still in 'starting' state after 35s
 
 **Checklist:**
 1. Is this a master branch push? (PRs don't get :latest)
-2. Did ALL test jobs pass? (Check Stage 4A, 4B, 4C)
+2. Did ALL test jobs pass? (Check Stage 4A, 4C, 4D)
 3. Check Stage 5 logs for push errors
 4. Verify `packages:write` permission granted
 
