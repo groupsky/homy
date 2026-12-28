@@ -13,7 +13,6 @@ Buses on ya-modbus today:
 | `tetriary` | `tetriary-power` | `tetriary-adapter` | `config/ya-modbus/tetriary.json` | #1707 |
 | `main` | `main-power` | `main-adapter` | `config/ya-modbus/main.json` | #1759 |
 | `secondary` | `secondary-power` | `secondary-adapter` | `config/ya-modbus/secondary.json` | #1803 |
-| `monitoring2` | `monitoring2` | `monitoring2-adapter` | `config/ya-modbus/monitoring2.json` | #1902 |
 
 `solar` (the SR04 solar controller) moved on 2026-12-23 (#2111) and moved back
 the same day (#1903). All values were right, but the SR04 lost one to three
@@ -43,9 +42,8 @@ serial port ── bridge (port holder) ── ya-modbus/<device>/data ── ad
   config file (mounted at `/etc/ya-modbus/config.json`) for the devices,
   their addresses and drivers. It writes InfluxDB only when its
   `INFLUXDB_*` variables are set, the same points as the old reader's
-  `influxdb` integration. `secondary-adapter` (measurement `raw`, tag
-  `bus=secondary`) and `monitoring2-adapter` (measurement and tag
-  `monitoring2`) have them.
+  `influxdb` integration. Only `secondary-adapter` has them (measurement
+  `raw`, tag `bus=secondary`).
   The InfluxDB client keeps the points in memory for up to 60 s. So on
   `SIGTERM`, and when the broker connection is lost, the adapter first sends
   the waiting points and then exits (`shutdown.js`, #2114). It waits at most
@@ -57,7 +55,7 @@ serial port ── bridge (port holder) ── ya-modbus/<device>/data ── ad
 ### Commands
 
 The old reader took commands on `/modbus/<bus>/<device>/write`. The adapter
-takes them, so no sender changes:
+can take them, so no sender changes. No bus on ya-modbus uses this yet:
 
 ```
 /modbus/<bus>/<device>/write ── adapter ── ya-modbus/<device>/set ── bridge ── device
@@ -76,16 +74,15 @@ takes them, so no sender changes:
   `ya-modbus/<device>/set/result`.
 - After a write the bridge reads the device at once. The old reader did too.
   But the bridge reads `static` data points (settings) only once, at its
-  start: a setting changed on the front panel of the SR04 or the TF3 shows after
-  a restart of the bridge. The old reader also read them once, and again only
-  after a clock write (SR04) or a write to one of the settings (TF3).
+  start: a setting changed on the front panel of the SR04 shows after a
+  restart of the bridge. The old reader read the `configuration` fields again
+  after each write.
 
 | device | senders | what can be written |
 |---|---|---|
-| `heatpump-ctrl` (TF3) | the `virtual-thermostat` automation (`livingRoomThermostat`) | the water target only (`targetTemp`), 20 to 40 °C |
-| `solar_heater` (SR04; not on ya-modbus today) | the `sr04-sync-clock` automation | the clock only (`timer`) |
+| `solar_heater` (SR04) | the `sr04-sync-clock` automation | the clock only (`timer`) |
 
-The reading of the adapter is the old reading with three differences:
+The reading of the adapter is the old reading with two differences:
 
 - No `_ms` (the read time): the adapter does not pass it on. The bridge
   publishes it as `readMs`. Nothing that reads these buses uses it.
@@ -93,10 +90,6 @@ The reading of the adapter is the old reading with three differences:
   the middle of the read, so the new one is about half a read later: about
   0.2 s on `tetriary`, about 0.4 s on `main`. The gaps between readings do
   not change.
-- When the bridge cannot read the `static` data points after its start, it
-  publishes the readings without them until it can. The old reader published
-  nothing then. For the TF3 these are `pg1`, `pg2`, `pg3` and `mode`: without
-  `mode` the `virtual-thermostat` bot does not write.
 
 The NDJSON file name has the adapter's service name:
 `<RAW_DATA_PATH>/<stream>/<day>.<bus>-adapter.ndjson`. The stream and the
@@ -104,7 +97,7 @@ Mongo collection stay the same.
 
 **Why the bridge keeps the old service name.** Two readers on one serial port
 corrupt each other's reads. The service that holds the port keeps its
-name (`<bus>-power`, or `solar` and `monitoring2`), whether it runs the old reader or the bridge. So every change
+name (`<bus>-power`, or `solar`), whether it runs the old reader or the bridge. So every change
 of it replaces the container, and only one of them can run:
 
 - a deploy that fails and rolls back puts the old reader back in the same
@@ -161,15 +154,6 @@ All in one PR:
 Keep `config/modbus-serial/<bus>.config.js` and its `.env` variable: the move
 back needs them.
 
-### `monitoring2`
-
-- **The TF3 heat pump controller** (`heatpump-ctrl`) is read on every turn, but
-  published only when a value changes, and at least every 5 minutes
-  (`publish`), as the old reader did.
-- **`interDeviceDelay` is 50 ms**, the `msDelayBetweenDevices` of the old
-  reader. The default of 150 ms would add 0.2 s to every round.
-- `stab-em` has a `meter-gap` alert: a stop of more than 90 s fires it.
-
 ## Choose the timeout
 
 `connection.timeout` is how long the bridge waits for one answer. The default
@@ -196,7 +180,6 @@ last request of a poll.
 | `main` | 500 ms | 80 registers, 0.18 s on the wire | 0.75 s | about 1.85 s | 2 s |
 | `tetriary` | 500 ms | 56 registers, 0.14 s on the wire | 0.45 s | about 1.55 s | 2 s |
 | `secondary` | 1000 ms (default) | 20 registers, 0.06 s on the wire | 5.2 s | about 7.3 s | 15 s |
-| `monitoring2` | 500 ms | 60 registers, 0.15 s on the wire | 0.7 s | about 1.8 s | 2 s |
 
 With 500 ms, one miss costs `main` and `tetriary` 1.1 s, the same as with
 1000 ms before `mqtt-bridge` 0.37.10. The measured polls say that this is long
@@ -209,12 +192,9 @@ the extra wait too can still give a wrong value.
 
 ## Move a bus back to the old reader
 
-For `monitoring2` the port holder is `monitoring2`, not `monitoring2-power`:
-read `monitoring2` where these steps say `<bus>-power`.
-
 1. In `docker-compose.yml`, put back the `<bus>-power` block of the old
    reader. It is the block before the move (`tetriary`: PR #1716, `main`:
-   PR #1761, `secondary`: PR #1804, `monitoring2`: PR #2175):
+   PR #1761, `secondary`: PR #1804):
 
    ```bash
    git log --oneline -1 --grep='(#1716)'      # the move (PR #1716; #1761 for main)

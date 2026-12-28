@@ -220,9 +220,9 @@ describe('devicesFromBridgeConfig', () => {
   })
 
   it('refuses a driver it has no mapping for', () => {
-    const config = {...BRIDGE_CONFIG, devices: [{...BRIDGE_CONFIG.devices[0], driver: '@ya-modbus/driver-sun2000'}]}
+    const config = {...BRIDGE_CONFIG, devices: [{...BRIDGE_CONFIG.devices[0], driver: '@ya-modbus/driver-or-we-516'}]}
 
-    expect(() => devicesFromBridgeConfig(config)).toThrow(/sun2000/)
+    expect(() => devicesFromBridgeConfig(config)).toThrow(/or-we-516/)
   })
 
   it('refuses a config without devices', () => {

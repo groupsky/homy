@@ -479,38 +479,15 @@ services:
     mem_limit: *node-mem-limit
     logging: *default-logging
 
-  # The monitoring2 bus runs on ya-modbus (#1902), as tetriary does (see the
-  # comment at tetriary-power). The adapter also takes the old write topic of
-  # the heat pump controller (virtual-thermostat sets the water target) and
-  # writes InfluxDB `monitoring2`, as the old reader did.
   monitoring2:
-    image: ghcr.io/groupsky/homy/ya-modbus-bridge:${IMAGE_TAG:-latest}
-    build: docker/ya-modbus-bridge
-    depends_on:
-      - broker
-    restart: unless-stopped
-    privileged: true
-    networks:
-      - automation
-    security_opt:
-      - no-new-privileges:true
-    volumes:
-      - /dev/bus/usb:/dev/bus/usb
-      - /dev/serial:/dev/serial
-      - ${CONFIG_PATH}/ya-modbus/monitoring2.json:/etc/ya-modbus/config.json:ro
-    mem_limit: *node-mem-limit
-    logging: *default-logging
-
-  monitoring2-adapter:
-    image: ghcr.io/groupsky/homy/ya-modbus-adapter:${IMAGE_TAG:-latest}
-    build: docker/ya-modbus-adapter
+    image: ghcr.io/groupsky/homy/modbus-serial:${IMAGE_TAG:-latest}
+    build: docker/modbus-serial
     depends_on:
       - broker
       - mongo
-      # As at secondary-adapter: a stop of the whole stack stops the adapter
-      # first, so it can send its waiting points (#2114).
       - influxdb
     restart: unless-stopped
+    privileged: true
     networks:
       - automation
     security_opt:
@@ -521,15 +498,16 @@ services:
       - mongo_root_username
       - mongo_root_password
     environment:
-      - BROKER=mqtt://broker
-      - TOPIC=/modbus/monitoring2/{name}/reading
-      - SUBSCRIBE_TOPIC=/modbus/monitoring2/{name}/write
       - MONGODB_URL=mongodb://mongo:27017/${MONGO_DATABASE}?authSource=admin
       - MONGODB_USERNAME_FILE=/run/secrets/mongo_root_username
       - MONGODB_PASSWORD_FILE=/run/secrets/mongo_root_password
       - COLLECTION=monitoring2
-      - SERVICE_NAME=monitoring2-adapter
+      - SERVICE_NAME=monitoring2
       - RAW_DIR=/data/raw
+      - CONFIG=/etc/config.js
+      - BROKER=mqtt://broker
+      - TOPIC=/modbus/monitoring2/{name}/reading
+      - SUBSCRIBE_TOPIC=/modbus/monitoring2/{name}/write
       - INFLUXDB_URL=http://influxdb:8086
       - INFLUXDB_USERNAME_FILE=/run/secrets/influxdb_write_user
       - INFLUXDB_PASSWORD_FILE=/run/secrets/influxdb_write_user_password
@@ -537,7 +515,9 @@ services:
       - INFLUXDB_TAGS={"bus":"monitoring2"}
       - INFLUXDB_MEASUREMENT=monitoring2
     volumes:
-      - ${CONFIG_PATH}/ya-modbus/monitoring2.json:/etc/ya-modbus/config.json:ro
+      - /dev/bus/usb:/dev/bus/usb
+      - /dev/serial:/dev/serial
+      - ${CONFIG_PATH}/modbus-serial/monitoring2.config.js:/etc/config.js:ro
       - ${RAW_DATA_PATH:?set RAW_DATA_PATH in .env (see example.env)}:/data/raw
     mem_limit: *node-mem-limit
     logging: *default-logging

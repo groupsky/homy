@@ -6,13 +6,11 @@
   "author": "Geno Roupsky",
   "license": "ISC",
   "dependencies": {
-    "@ya-modbus/driver-autonics-tf3": "0.3.32",
     "@ya-modbus/driver-dds024mr": "0.1.26",
     "@ya-modbus/driver-dds519mr": "0.1.21",
     "@ya-modbus/driver-ex9em": "0.6.43",
     "@ya-modbus/driver-microsyst-sr04": "0.3.10",
     "@ya-modbus/driver-or-we-514": "0.1.21",
-    "@ya-modbus/driver-or-we-516": "0.2.61",
     "@ya-modbus/driver-sdm630": "0.1.25",
     "@ya-modbus/mqtt-bridge": "0.37.14"
   }
