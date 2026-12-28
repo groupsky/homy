@@ -237,7 +237,7 @@ teardown() {
 }
 
 # It returns 0 for the rollbacks, which a submodule must never stop. The deploy
-# itself checks the mounted submodules afterwards (submodules.bats, #2160).
+# itself checks the mounted submodules afterwards (#2160).
 @test "update_submodules: warns and returns 0 when the update fails" {
     source_docker_helper "$PROJECT_DIR/scripts/docker-helper.sh"
 
