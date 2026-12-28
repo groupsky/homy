@@ -66,8 +66,6 @@ MongoDB `_id` of the same reading, not data. They were left in place; ignore the
      - heatpump-ctrl (Autonics TF3, addr 50) - Heat pump temperature controller
      - stab-em (OR-WE-516, addr 77) - Stabilizer energy meter
    - **Data**: Temperature control data and additional energy monitoring
-   - **Since the move to ya-modbus** (#1902) `monitoring2-adapter` writes these
-     points, the same as the old reader did.
 
 6. **modbus-serial-solar** → `xymd1` measurement, `bus=monitoring`
    - **Device**: Solar heater controller (`solar_heater`, Microsyst SR04, addr 1)
@@ -237,8 +235,8 @@ ya-modbus (#1803): `secondary-adapter` writes the same points.
 **Use Cases**: Multi-zone temperature monitoring, solar heating coordination, thermal analysis
 
 #### `monitoring2` Measurement
-**Source**: `monitoring2-adapter` (the old reader until #1902; the same points) → Additional monitoring equipment
-**Tag Structure**: `bus: "monitoring2"`, `device.name: [device_name]`
+**Source**: modbus-serial-monitoring2 → Additional monitoring equipment
+**Tag Structure**: `bus: "monitoring2"`, `device: [device_name]`
 **Key Devices**:
 - **heatpump-ctrl** (Autonics TF3, addr 50): Heat pump temperature controller
 - **stab-em** (OR-WE-516, addr 77): Electrical stabilizer monitoring
