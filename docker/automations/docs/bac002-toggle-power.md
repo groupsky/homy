@@ -30,6 +30,11 @@ The stored power has its own age. An "off" that is not stored does not keep an o
 
 A room that a person switched off before the window was open stays "off": that was already stored. A manual "off" while a window or door is open, or after the close but before the room reported `on`, is stored only after the 8 min. When the unit restarts in that time, the room is switched on again.
 
+When the unit restarts while a window or door is open, or one opens in the 30 s before the write-back, the restore bot cannot write the power. This bot does not switch the room on after the close either, when it never saw the room on. So the restore bot keeps the wanted power waiting and writes it when every contact is closed (#2169). An "off" of this bot does not count as a change by a person. A person who switches the room in that time is not overruled, with two limits:
+
+- At the panel, "off" in a room that is off already changes nothing that the bots can see.
+- In the seconds after the close, a person's "on" at the panel can look like the "on" of this bot.
+
 ## Old contact data
 
 The bot switches only while every contact reported in the last 10 min (`maxInputAgeMs`, #1743). It sends one Telegram message when the contact data stops and one when it is back.
