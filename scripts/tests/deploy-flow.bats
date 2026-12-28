@@ -888,7 +888,8 @@ case "\$*" in
         printf '100644 blob 0\\tdocker-compose.yml\\n'
         for name in component tool; do printf '160000 commit %s\\tsub/%s\\n' "\$version-\$name" "\$name"; done
         exit 0 ;;
-    "-C sub/"*" rev-parse HEAD") cat "\$MOCK_DIR/at-\${2#sub/}"; exit 0 ;;
+    "-C sub/"*" rev-parse --verify -q HEAD") cat "\$MOCK_DIR/at-\${2#sub/}"; exit 0 ;;
+    "-C sub/"*" diff "*) exit 0 ;;
     "submodule update"*)
         echo "\$*" >> "\$GIT_CALLS"
         rc=0
@@ -965,6 +966,20 @@ EOF
     assert_equal "$(cat "$MOCK_DIR/at-component")" "new-component"
     assert_equal "$(cat "$MOCK_DIR/at-tool")" "old-tool"
     assert_equal "$(cat "$VERSION_FILE")" "$NEW"
+}
+
+@test "deploy.sh: a redeploy of the recorded version, the way back after a failed deploy, goes on (#2160)" {
+    mock_submodules
+    echo component > "$MOCK_DIR/fail-submodules"
+    echo "$NEW" > "$VERSION_FILE"
+    recreate_on_up 1 automations img-a2
+
+    run deploy --tag "$NEW" --force
+    assert_success
+    assert_output --partial "Submodule sub/component is at old-component, but this version needs new-component"
+    assert_equal "$(up_count)" "1"
+    run cat "$MOCK_DIR/notify.log"
+    assert_output --partial "a service mounts sub/component. Going on"
 }
 
 @test "deploy.sh: a submodule never stops the rollback of a failed deploy (#2160)" {

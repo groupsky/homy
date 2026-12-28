@@ -691,7 +691,9 @@ setup_submodules() {
     local name
     for name in component tool; do
         git init -q "$TEST_DIR/remote-$name"
-        git -C "$TEST_DIR/remote-$name" commit -q --allow-empty -m one
+        echo code > "$TEST_DIR/remote-$name/file"
+        git -C "$TEST_DIR/remote-$name" add file
+        git -C "$TEST_DIR/remote-$name" commit -q -m one
     done
     REPO="$TEST_DIR/repo"
     git init -q "$REPO"
@@ -706,6 +708,8 @@ setup_submodules() {
         git update-index --cacheinfo "160000,$(git -C "$TEST_DIR/remote-$name" rev-parse HEAD),parts/$name"
     done
     git commit -q -m two
+    git tag v2
+    git tag v1 HEAD~1
 
     source_docker_helper "$BATS_TEST_DIRNAME/../docker-helper.sh"
     cd "$REPO"
@@ -719,7 +723,7 @@ mounts() {
         ha: {volumes: ([{type: "volume", source: "data"}] + map({type: "bind", source: .}))}}}' > "$TEST_DIR/config.json"
 }
 
-stale() { stale_mounted_submodules "$TEST_DIR/config.json" /dev/null 2> /dev/null; }
+stale() { stale_mounted_submodules "$TEST_DIR/config.json" 2> /dev/null; }
 
 @test "stale_mounted_submodules: a mounted one that cannot be updated is reported with both commits, a test tool is not" {
     setup_submodules
@@ -732,20 +736,55 @@ stale() { stale_mounted_submodules "$TEST_DIR/config.json" /dev/null 2> /dev/nul
     assert_output "$(printf 'parts/component\t%s\t%s' "$(git rev-parse HEAD:parts/component)" "$before")"
 }
 
-@test "stale_mounted_submodules: a mounted one held back by another submodule is updated on its own" {
-    setup_submodules
-    # git clones every missing submodule first, and stops when one clone fails
+component_commit() { git -C parts/component rev-parse HEAD; }
+
+# git clones every missing submodule first, and stops when one clone fails
+lose_tool() {
     git submodule --quiet deinit -f parts/tool
     rm -rf .git/modules/parts/tool
     mv "$TEST_DIR/remote-tool" "$TEST_DIR/gone"
+}
+
+@test "update_submodules: a submodule that cannot be cloned holds back no other, in both directions" {
+    setup_submodules
+    lose_tool
     run git submodule update --init --recursive
     assert_failure
-    refute [ "$(git -C parts/component rev-parse HEAD)" = "$(git rev-parse HEAD:parts/component)" ]
+    assert_equal "$(component_commit)" "$(git rev-parse v1:parts/component)"
 
+    run update_submodules
+    assert_success
+    assert_equal "$(component_commit)" "$(git rev-parse v2:parts/component)"
     run stale
     assert_success
     assert_output ""
-    assert_equal "$(git -C parts/component rev-parse HEAD)" "$(git rev-parse HEAD:parts/component)"
+
+    # the way back to the old version, as after a failed pull or health gate
+    git -c submodule.recurse=false checkout -q v1
+    run update_submodules
+    assert_success
+    assert_equal "$(component_commit)" "$(git rev-parse v1:parts/component)"
+}
+
+@test "update_submodules: a submodule that was cloned but not checked out gets its files" {
+    setup_submodules
+    lose_tool
+    git submodule --quiet deinit -f parts/component
+    rm -rf .git/modules/parts/component
+    run git submodule update --init --recursive
+    assert_failure
+    # the commit is the recorded one already, but there are no files
+    assert_equal "$(component_commit)" "$(git rev-parse v2:parts/component)"
+    refute [ -e parts/component/file ]
+    run stale
+    assert_output --partial "none"
+
+    run update_submodules
+    assert_success
+    assert [ -e parts/component/file ]
+    run stale
+    assert_success
+    assert_output ""
 }
 
 @test "stale_mounted_submodules: one that was never checked out counts as stale" {

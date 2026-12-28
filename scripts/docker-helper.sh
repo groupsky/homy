@@ -1373,47 +1373,62 @@ git_no_submodules() {
 # Non-fatal on purpose: most submodules are test tools, and no service needs
 # them at their recorded commit. The ones that a service does mount are checked
 # afterwards by deploy.sh, with stale_mounted_submodules() (#2160).
+#
+# git stops the update of all submodules when it cannot clone one of them, and
+# leaves the ones it did clone without files. So every submodule that is not
+# right afterwards is updated once more on its own: a test tool that cannot be
+# fetched then never holds back the one that is mounted, in a deploy or in the
+# way back.
 update_submodules() {
     local log_file="${1:-${LOG_FILE:-/dev/null}}"
+    local path recorded actual force
 
     log "Updating submodules..."
     if ! git submodule update --init --recursive 2>&1 | tee_log "$log_file"; then
-        log "WARNING: submodule update failed. Continuing with the submodules already checked out."
+        log "WARNING: submodule update failed. Trying each submodule on its own."
     fi
+    while IFS=$'\t' read -r path recorded; do
+        [ -n "$path" ] || continue
+        actual=$(_submodule_commit "$path")
+        [ "$actual" != "$recorded" ] || continue
+        # Without --force git writes no files when the commit is right already
+        force=()
+        [ "$actual" != none ] || force=(--force)
+        if ! git submodule update --init --recursive "${force[@]}" -- "$path" < /dev/null 2>&1 | tee_log "$log_file"; then
+            log "WARNING: submodule $path could not be updated. Continuing with what is on disk."
+        fi
+    done <<<"$(_recorded_submodules || true)"
     return 0
 }
 
+# "path<TAB>commit" of every submodule that HEAD records
+_recorded_submodules() {
+    local tree
+    tree=$(git ls-tree -r HEAD) || return 1
+    sed -n 's/^160000 commit \([^\t]*\)\t\(.*\)$/\2\t\1/p' <<<"$tree"
+}
+
 # Submodules that a service mounts and that are not at the commit HEAD records
-# Usage: stale_mounted_submodules <compose config json file> [log_file]
+# Usage: stale_mounted_submodules <compose config json file>
 # Prints one "path<TAB>recorded commit<TAB>commit on disk" line for each one.
 # Returns non-zero when it cannot tell (git or the config cannot be read).
 #
 # A submodule counts as mounted when a bind mount of any service is the
 # submodule, is inside it, or contains it. The mounts come from the compose
 # config, so a new mount needs no change here.
-#
-# A stale one is updated once more on its own before it is reported: git stops
-# the update of all submodules when it cannot clone one of them, so a test tool
-# that cannot be fetched may have held back the one that is mounted.
 stale_mounted_submodules() {
-    local config="$1" log_file="${2:-${LOG_FILE:-/dev/null}}"
-    local root real_root sources tree meta path recorded actual
+    local config="$1" root real_root sources submodules path recorded actual
 
     root=$(pwd) && real_root=$(pwd -P) || return 1
     sources=$(jq -r '.services[] | (.volumes // [])[] | select(.type == "bind") | .source' "$config") || return 1
-    tree=$(git ls-tree -r HEAD) || return 1
+    submodules=$(_recorded_submodules) || return 1
 
-    while IFS=$'\t' read -r meta path; do
-        [[ "$meta" == "160000 commit "* ]] || continue
+    while IFS=$'\t' read -r path recorded; do
+        [ -n "$path" ] || continue
         _is_mounted "$root/$path" "$sources" || _is_mounted "$real_root/$path" "$sources" || continue
-        recorded="${meta##* }"
         actual=$(_submodule_commit "$path")
-        if [ "$actual" != "$recorded" ]; then
-            git submodule update --init --recursive -- "$path" < /dev/null 2>&1 | tee_log "$log_file" >&2 || true
-            actual=$(_submodule_commit "$path")
-        fi
         [ "$actual" = "$recorded" ] || printf '%s\t%s\t%s\n' "$path" "$recorded" "$actual"
-    done <<<"$tree"
+    done <<<"$submodules"
 }
 
 # Is one of the mount sources (one per line) at, under or above <path>?
@@ -1427,11 +1442,16 @@ _is_mounted() {
     return 1
 }
 
-# The commit a submodule is at, or "none". Without its own .git, git would
-# answer with the commit of this repository.
+# The commit a submodule is at, or "none" when it is not checked out: no .git of
+# its own (git would answer for this repository then), or files of the commit
+# that are missing on disk.
 _submodule_commit() {
-    if [ -e "$1/.git" ]; then
-        git -C "$1" rev-parse HEAD 2>/dev/null || echo none
+    local commit missing
+    if [ -e "$1/.git" ] &&
+       commit=$(git -C "$1" rev-parse --verify -q HEAD 2>/dev/null) &&
+       missing=$(git -C "$1" diff --name-only --diff-filter=D HEAD 2>/dev/null) &&
+       [ -z "$missing" ]; then
+        echo "$commit"
     else
         echo none
     fi
@@ -1612,6 +1632,7 @@ export -f is_detached_head
 export -f git_no_submodules
 export -f update_submodules
 export -f stale_mounted_submodules
+export -f _recorded_submodules
 export -f _is_mounted
 export -f _submodule_commit
 export -f update_code

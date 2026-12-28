@@ -719,12 +719,14 @@ fi
 # but a service that mounts one would run its old code under the new version.
 # Stop here, before the pull and any restart: the old version keeps running as
 # it was, and a second try is cheap (#2160). Not when the code was not updated
-# (--tag latest): that deploy brings no new submodule commit.
+# (--tag latest): that deploy brings no new submodule commit. A deploy of the
+# version that is recorded as deployed is the way back after a failed one (the
+# last recovery step in block_deploys), with services stopped: it goes on.
 if [ "$CODE_UPDATED" -eq 1 ]; then
     log "Checking the submodules that services mount..."
     stale_reason=""
     if ! dc_base config --format json > "$WORK_DIR/submodule-config.json" || \
-       ! STALE_SUBMODULES=$(stale_mounted_submodules "$WORK_DIR/submodule-config.json" "$LOG_FILE"); then
+       ! STALE_SUBMODULES=$(stale_mounted_submodules "$WORK_DIR/submodule-config.json"); then
         stale_reason="could not check the submodules that services mount"
     elif [ -n "$STALE_SUBMODULES" ]; then
         while IFS=$'\t' read -r path recorded actual; do
@@ -732,7 +734,10 @@ if [ "$CODE_UPDATED" -eq 1 ]; then
         done <<<"$STALE_SUBMODULES"
         stale_reason="the submodule update failed, and a service mounts $(cut -f1 <<<"$STALE_SUBMODULES" | paste -sd, | sed 's/,/, /g')"
     fi
-    if [ -n "$stale_reason" ]; then
+    if [ -n "$stale_reason" ] && [ "$CURRENT_VERSION" = "$NEW_VERSION" ]; then
+        error "$stale_reason. Going on, because this version is the one already deployed; a service may run other code than the version records."
+        notify "Deployment of $(format_version_short "$NEW_VERSION"): $stale_reason. Going on, because this version is the one already deployed. Check that service by hand."
+    elif [ -n "$stale_reason" ]; then
         error "Deployment stopped: $stale_reason. Nothing was restarted."
         restore_previous_code
         notify "Deployment of $(format_version_short "$NEW_VERSION") stopped: $stale_reason. Nothing was restarted."
