@@ -26,6 +26,7 @@ const startAt = (localIso) => {
       }
     }
   }
+  const publishNow = mqtt.publish
   const bot = require('./boiler-controller')('boilerController', {
     ...CONFIG,
     verbose: false,
@@ -60,6 +61,9 @@ const startAt = (localIso) => {
         read({ top: at('top'), bottom: at('bottom') })
       }
     },
+    // From now on the broker takes nothing / takes all again
+    offline: () => { mqtt.publish = () => Promise.reject(new Error('offline')) },
+    online: () => { mqtt.publish = publishNow },
     bottom: (state) => deliver(CONFIG.temperatureBottomTopic, { state, _tz: Date.now() }),
     mode: (mode) => deliver(CONFIG.controlModeTopic, mode),
     statuses: () => all(CONFIG.automationStatusTopic),
@@ -205,6 +209,22 @@ describe('boiler-controller status on change and drawRunning (#2109)', () => {
     c.read({ top: 55, bottom: 33 })
     expect(c.statuses().slice(count).map(({ payload }) => payload.drawRunning)).not.toContain(true)
     expect(c.statuses().length).toBeGreaterThan(count)
+  })
+
+  test('a status that could not be sent is sent again a minute later', async () => {
+    const c = settled({ top: 55, bottom: 55 }, 'manual_off')
+    c.offline()
+    c.read({ top: 55, bottom: 40 })
+    await jest.advanceTimersByTimeAsync(2 * SEC)
+    expect(c.statuses().length).toBe(c.before)
+    c.online()
+    // The same readings: only the failed status is a reason to send
+    c.read({ top: 55, bottom: 40 })
+    await jest.advanceTimersByTimeAsync(50 * SEC)
+    expect(c.statuses().length).toBe(c.before)
+    await jest.advanceTimersByTimeAsync(10 * SEC)
+    expect(c.statuses().length).toBe(c.before + 1)
+    expect(c.status()).toMatchObject({ drawRunning: true, bathInputs: { top: 55, bottom: 40 } })
   })
 
   test('switched off: no status goes out after it', () => {

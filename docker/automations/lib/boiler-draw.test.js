@@ -104,6 +104,37 @@ describe('boiler draw detector (#2109)', () => {
     expect(d.at(42, 55, 36)).toBe(true)
   })
 
+  test('a reading that comes late does not end a draw', () => {
+    const d = create()
+    d.at(0, 55, 50)
+    expect(d.at(2, 55, 40)).toBe(true)
+    d.detector.seen('top', 55, 0.75 * MIN, 2 * MIN) // 75 s late
+    expect(d.detector.isRunning()).toBe(true)
+    expect(d.at(3, 55, 35)).toBe(true)
+  })
+
+  test('goes on while a reading falls slowly, and ends 3 minutes after the last step', () => {
+    const d = create()
+    d.at(0, 55, 50)
+    expect(d.at(1, 55, 45)).toBe(true)
+    for (let i = 1; i <= 10; i++) {
+      expect(d.at(1 + i * 65 / 60, 55, (450 - i) / 10)).toBe(true)
+    }
+    const last = 1 + 650 / 60
+    expect(d.at(last + 2.9, 55, 44)).toBe(true)
+    expect(d.at(last + 3.01, 55, 44)).toBe(false)
+  })
+
+  test('noise around the lowest reading does not keep it going', () => {
+    const d = create()
+    d.at(0, 55, 50)
+    d.at(1, 55, 45)
+    d.at(2, 55, 45.1)
+    d.at(3, 55, 45)
+    d.at(3.5, 55, 45.1)
+    expect(d.at(4, 55, 45)).toBe(false)
+  })
+
   test('a reading a little older than the last one is ignored', () => {
     const d = create()
     d.at(5, 55, 50)

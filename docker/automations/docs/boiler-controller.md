@@ -102,7 +102,7 @@ phase A, the element's phase, has no room for it (see [Load stagger](#load-stagg
 | `eveningPlan` | see [Evening plan](#evening-plan-1985) | Heat only what the coming evening is missing (#1985). It replaces `dayTopUp` and `nightBoostTarget`, which are no longer in the committed config |
 | `drawDropK` / `drawWindowMinutes` | 3 K / 10 min | A fall of the bottom reading this big this fast is a draw: start the element |
 | `drawLatchMinutes` | 30 min (default) | A draw that has not started the element in this time is dropped |
-| `drawFallK` / `drawEndMinutes` | 0.3 K / 3 min (defaults) | Status only: `drawRunning` ends when no reading has fallen by this much for this long; see [Water is running now](#water-is-running-now-2109) |
+| `drawFallK` / `drawEndMinutes` | 0.3 K / 3 min (defaults) | Status only: `drawRunning` ends when no reading has a new lowest value of the draw, or has fallen by this much, for this long; see [Water is running now](#water-is-running-now-2109) |
 | `statusLitresStep` / `statusMinIntervalMs` | 10 L / 1 min (defaults) | The status also goes out when `usableLitres` differs this much from the last one sent, at most once a minute (#2109) |
 | `maxInputAgeMs` | 10 min (default) | Boiler top/bottom temperature older than this ⇒ OFF, `input_stale` |
 | `contactorStatusTopic` | `homy/features/relay/service_boiler_contactor/status` | The real contactor state; see [Contactor feedback](#contactor-feedback). Without it the bot takes its own last command as the state |
@@ -546,7 +546,8 @@ own named fields.
   15-minute heartbeat;
 - when `usableLitres` differs by `statusLitresStep` (10 L) or more from the last one sent, when it
   becomes `null` or a number again, and when `drawRunning` changes. This is checked about 1 s after each
-  reading, but such a status goes out at the earliest 1 minute after the last status of any kind.
+  reading, but such a status goes out at the earliest 1 minute after the last status of any kind. A status
+that could not be sent is tried again in the same way, after the next reading.
 
 So while the readings arrive, a change of 10 L or more, also in a shower, is at most about 1 minute
 old. A smaller change can wait for the heartbeat, up to 15 minutes. When the readings stop, the last
@@ -573,7 +574,7 @@ only publish. They make no decision and send no relay command.
 
 | value | meaning |
 |---|---|
-| `true` | from the reading where the top or the bottom had fallen by `drawDropK` (3 K) within `drawWindowMinutes` (10), until neither has fallen by a further `drawFallK` (0.3 K) for `drawEndMinutes` (3) |
+| `true` | from the reading where the top or the bottom had fallen by `drawDropK` (3 K) within `drawWindowMinutes` (10), until neither has fallen again for `drawEndMinutes` (3). A fall is a new lowest reading of this draw, also one of 0.1 K, or `drawFallK` (0.3 K) down after the reading had gone up |
 | `false` | no draw seen |
 | `null` | old or missing top or bottom readings, or `drawDropK` is not set |
 
@@ -583,6 +584,9 @@ only publish. They make no decision and send no relay command.
   goes out at most 1 minute after that.
 - The 3 minutes count only while both readings arrive. When they stop in a draw, `true` can stay about
   11.5 minutes; then it is `null`.
+- A slow fall keeps it `true` as long as a new lowest reading comes at least every 3 minutes, also when
+  the water has stopped and the tank only settles.
+- A reading that comes late is left out. Only a clock that was set back ends a draw.
 - A small draw (hand washing) does not move the readings by 3 K, so it does not show.
 - In a long draw both readings can stand still for a while, with the cold water between the two
   sensors. After 3 minutes the flag is then `false` with the water still running; it is `true` again

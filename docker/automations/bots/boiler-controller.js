@@ -114,8 +114,9 @@ module.exports = (name, {
   drawLatchMinutes = 30,
   // "Water is running now" (#2109), only published, never used to switch the
   // element; see lib/boiler-draw.js. It starts on a fall of `drawDropK` within
-  // `drawWindowMinutes` of the top or the bottom, and ends when neither has
-  // fallen by another `drawFallK` for `drawEndMinutes`.
+  // `drawWindowMinutes` of the top or the bottom, and ends when neither has a
+  // new lowest reading, or has fallen by another `drawFallK`, for
+  // `drawEndMinutes`.
   drawFallK = 0.3,
   drawEndMinutes = 3,
   // The status also goes out when the usable litres differ this much from the
@@ -1255,8 +1256,16 @@ module.exports = (name, {
     // Every status goes out here, so the last numbers sent are known.
     let lastStatus = null // { at, usableLitres, drawRunning }
     const sendStatus = (status) => {
-      lastStatus = { at: Date.now(), usableLitres: status.usableLitres, drawRunning: status.drawRunning }
-      mqtt.publish(finalAutomationStatusTopic, status)
+      const previous = lastStatus
+      const sent = { at: Date.now(), usableLitres: status.usableLitres, drawRunning: status.drawRunning }
+      lastStatus = sent
+      Promise.resolve(mqtt.publish(finalAutomationStatusTopic, status)).catch((err) => {
+        // It did not go out: the next check compares with the numbers that
+        // did, so it sends again (undefined, when none did: always a change)
+        sent.usableLitres = previous?.usableLitres
+        sent.drawRunning = previous?.drawRunning
+        if (verbose) console.error(`[${name}] status not sent:`, err)
+      })
     }
 
     // The status on change (#2109): a reading asks for a check, and the check
@@ -1364,7 +1373,7 @@ module.exports = (name, {
         if (typeof temp === 'number' && !isNaN(temp)) {
           currentState.temperatureTop = temp
           // Before temperatures.seen: that can send a status at once
-          drawDetector?.seen('top', temp, readingTime(payload))
+          drawDetector?.seen('top', temp, readingTime(payload), Date.now())
           temperatures.seen('top', readingTime(payload))
           readAt.top = readingTime(payload)
           updateHeaterState()
@@ -1382,7 +1391,7 @@ module.exports = (name, {
         const temp = typeof payload === 'object' ? payload.state : payload
         if (typeof temp === 'number' && !isNaN(temp)) {
           currentState.temperatureBottom = temp
-          drawDetector?.seen('bottom', temp, readingTime(payload))
+          drawDetector?.seen('bottom', temp, readingTime(payload), Date.now())
           temperatures.seen('bottom', readingTime(payload))
           readAt.bottom = readingTime(payload)
           bottomSeen(temp, readingTime(payload))
