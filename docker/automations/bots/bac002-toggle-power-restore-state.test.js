@@ -51,6 +51,9 @@ describe('bac002-toggle-power with bac002-restore-state on one thermostat', () =
   }
   const powerWrites = () => writes.map(({ power }) => power)
 
+  // index.js marks each write of a bot with `_bot`
+  const asBot = (name) => ({ ...mqtt, publish: (topic, payload) => mqtt.publish(topic, { ...payload, _bot: { name } }) })
+
   const startBots = (order = ['toggle', 'restore']) => {
     subscribers = {}
     mqtt.subscribe(WRITE, (payload) => {
@@ -66,14 +69,12 @@ describe('bac002-toggle-power with bac002-restore-state on one thermostat', () =
       toggle: () => {
         const bot = require('./bac002-toggle-power')('toggle', config)
         toggleCache ??= structuredClone(bot.persistedCache.default)
-        // index.js marks each write of a bot with `_bot`
-        const marked = { ...mqtt, publish: (topic, payload) => mqtt.publish(topic, { ...payload, _bot: { name: 'toggle' } }) }
-        bot.start({ mqtt: marked, persistedCache: toggleCache, isEnabled: () => true })
+        bot.start({ mqtt: asBot('toggle'), persistedCache: toggleCache, isEnabled: () => true })
       },
       restore: () => {
         const bot = require('./bac002-restore-state')('restore', config)
         restoreCache ??= structuredClone(bot.persistedCache.default)
-        bot.start({ mqtt, persistedCache: restoreCache })
+        bot.start({ mqtt: asBot('restore'), persistedCache: restoreCache })
       }
     }
     for (const name of order) start[name]()
@@ -154,6 +155,75 @@ describe('bac002-toggle-power with bac002-restore-state on one thermostat', () =
 
       expect(unit.power).toBe('off')
       expect(powerWrites()).toEqual([])
+    })
+
+    // A window was open, the first "on" was lost and the readings stopped. The
+    // retry at the first reading after the stop got through.
+    const retryDuringWriteBackWait = () => {
+      openWindow()
+      let lost = 0
+      takesWrite = ({ power }) => !(power === 'on' && lost++ === 0)
+      run(7 * SECOND)
+      run(23 * SECOND, { silent: true })
+    }
+
+    it('keeps a manual "off" when the reading that ends the stop already says "on"', () => {
+      openWindow()
+      takesWrite = () => false
+      run(5 * SECOND)
+      // The unit takes the "on", but its readings show it only after the stop
+      unit.power = 'on'
+      run(24 * SECOND, { silent: true })
+      run(SECOND)
+      unit.power = 'off'
+      takesWrite = () => true
+      run(5 * MINUTE)
+
+      expect(unit.power).toBe('off')
+      expect(restoreCache.wanted.power).toBe('off')
+    })
+
+    it('keeps the last manual change made while the write-back waits', () => {
+      retryDuringWriteBackWait()
+      run(11 * SECOND)
+      unit.power = 'off'
+      run(8 * SECOND)
+      unit.power = 'on'
+      run(2 * MINUTE)
+
+      expect(unit.power).toBe('on')
+      expect(restoreCache.wanted.power).toBe('on')
+    })
+
+    it('does not take the "off" of a bot for a manual one while the write-back waits', () => {
+      retryDuringWriteBackWait()
+      run(5 * SECOND)
+      mqtt.publish(WRITE, { power: 'off', _bot: { name: 'toggle' } })
+      run(SECOND)
+
+      expect(restoreCache.wanted.power).toBe('on')
+    })
+
+    it('keeps a manual "off" after a door opened before the room reported "on"', () => {
+      openWindow()
+      // The contact bot sends "on", and the door opens before the next reading
+      run(SECOND)
+      windowOpen = true
+      run(16 * SECOND)
+      windowOpen = false
+      unit.power = 'off'
+      run(5 * SECOND)
+
+      expect(restoreCache.wanted.power).toBe('off')
+    })
+
+    it('keeps a manual "off" sent by Home Assistant just after the bots start', () => {
+      startBots(order)
+      // A write without `_bot` is a person's. No reading said "on" before it.
+      mqtt.publish(WRITE, { power: 'off' })
+      run(2 * SECOND)
+
+      expect(restoreCache.wanted.power).toBe('off')
     })
 
     it('does not store "off" while the contact bot still tries', () => {

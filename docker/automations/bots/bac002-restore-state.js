@@ -54,11 +54,12 @@ const timeOfDayWrong = ({ hours, minutes, _tz }) => {
  *   unit off while one is open, and the reading right after a contact closes
  *   may still show the contact bot's "off".
  * - An "off" is not stored at once after a bot wrote "off", or after the start
- *   of this bot: the contact bot's "on" can be lost, and it then sends it again
- *   for some minutes (#2121). A contact that was open too short for the contact
- *   bot to write does not count. So "off" counts only after a reading with closed
- *   contacts said "on", or after `offSettleMs` of readings with closed contacts
- *   and `onQuietMs` without an "on" write: late readings make the contact bot's
+ *   of this bot (a write without `_bot` is a person's, and counts at once):
+ *   the contact bot's "on" can be lost, and it then sends it again for some
+ *   minutes (#2121). A contact that was open too short for the contact bot to
+ *   write does not count. So "off" counts only after a reading said "on", or
+ *   after `offSettleMs` of readings with closed contacts and `onQuietMs`
+ *   without an "on" write: late readings make the contact bot's
  *   tries take longer, so only the end of its writes shows that it has given up.
  * - Restart: no reading for `silenceMs` up to `maxSilenceMs`, or the unit's
  *   clock goes wrong. A longer gap is the reader, the broker or this bot being
@@ -75,10 +76,10 @@ const timeOfDayWrong = ({ hours, minutes, _tz }) => {
  *   had at the write before; a new value is a person's change and is kept,
  *   in the later rounds too.
  *   A round with nothing to write ends the rounds. Until they end, readings
- *   are not stored, with one exception before the first write: a person's
- *   "off". That is an "off" with closed contacts, after a reading gap with a
- *   right clock, when the unit has read "on" after an "on" write. A field that still differs after the last write is logged
- *   and not written again; later readings are stored as usual.
+ *   are not stored, with one exception: after a reading gap with a right
+ *   clock, when the unit has read "on" after an "on" write, later power changes
+ *   with closed contacts are a person's and are stored. A field that still
+ *   differs after the last write is logged and not written again; later readings are stored as usual.
  * - Known limit: a value the unit itself changes between rounds looks like a
  *   person's change, so it is kept.
  * - No write without stored state, or when it was last seen more than
@@ -172,8 +173,10 @@ module.exports = (name, {
       if (power === 'off') {
         offWriteAt = Date.now()
         // A bot's "off" is not a person's wish. An "on" reading from before it
-        // may have arrived first.
-        if (payload._bot) offCounts = false
+        // may have arrived first. A write without `_bot` is a person's, from
+        // Home Assistant.
+        offCounts = !payload._bot
+        if (payload._bot) onTaken = false
       }
       if (power === 'on') {
         offWriteAt = null
@@ -181,11 +184,10 @@ module.exports = (name, {
       }
     })
 
-    // Called for normal readings with closed contacts only
-    const updateOffCounts = ({ power, _tz }) => {
+    const updateOffCounts = ({ power, _tz }, closed) => {
       // An "on" from just after an "off" write may be older than its effect
       const onIsCurrent = offWriteAt == null || _tz - offWriteAt >= confirmMs
-      const contactBotDone = Date.now() - closedSince >= offSettleMs && Date.now() - onWriteAt >= onQuietMs
+      const contactBotDone = closed && Date.now() - closedSince >= offSettleMs && Date.now() - onWriteAt >= onQuietMs
       if ((power === 'on' && onIsCurrent) || contactBotDone) offCounts = true
     }
 
@@ -203,6 +205,22 @@ module.exports = (name, {
       }
       if (persistedCache.seenAt == null || payload._tz - persistedCache.seenAt >= SEEN_AT_STEP_MS) {
         persistedCache.seenAt = payload._tz
+      }
+    }
+
+    // While a write-back waits. After a reading gap with a right clock, the
+    // unit may not have restarted. If it then takes an "on" write, a later
+    // change of the power is a person's: keep it. Without the "on" write an
+    // "off" may be the unit loading its panel values, so it is not stored.
+    const followPerson = ({ power, _tz }, trusted) => {
+      if (!trusted) {
+        onTaken = false
+      } else if (onTaken) {
+        if (!valid('power', power)) return
+        persistedCache.wanted.power = power
+        persistedCache.powerSeenAt = _tz
+      } else if (power === 'on' && offWriteAt == null && Date.now() - onWriteAt < onQuietMs) {
+        onTaken = true
       }
     }
 
@@ -278,9 +296,10 @@ module.exports = (name, {
       if (closed) closedSince ??= Date.now()
       if (payload.power === 'off') offWriteAt = null
 
-      // Also while a write-back waits, and for the first reading after a close:
-      // their "on" is as good as a later one
-      if (closed) updateOffCounts(payload)
+      // Also while a write-back waits, for the first reading after a close and
+      // with an open contact: their "on" is as good as a later one. A contact
+      // bot's "off" after it resets this.
+      updateOffCounts(payload, closed)
 
       // A longer gap may hide a person's change at the panel, so a write-back
       // still waiting from before it is dropped.
@@ -297,19 +316,9 @@ module.exports = (name, {
         endRounds()
         restoreAfter = at + reloadMs
         onTaken = false
-        return
       }
       if (restoreAfter != null) {
-        // After a reading gap with a right clock, the unit may not have
-        // restarted. If it then takes an "on" write and reads "off" later, a
-        // person switched it off: keep that. Without the "on" write an "off"
-        // may be the unit loading its panel values, so it is not stored.
-        if (!closed || wrong) onTaken = false
-        else if (payload.power === 'on' && offWriteAt == null && Date.now() - onWriteAt < onQuietMs) onTaken = true
-        else if (payload.power === 'off' && onTaken) {
-          persistedCache.wanted.power = 'off'
-          persistedCache.powerSeenAt = at
-        }
+        followPerson(payload, closed && !wrong)
         if (at >= restoreAfter) restore(payload)
         return
       }
