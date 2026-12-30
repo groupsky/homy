@@ -66,7 +66,9 @@ describe('bac002-toggle-power with bac002-restore-state on one thermostat', () =
       toggle: () => {
         const bot = require('./bac002-toggle-power')('toggle', config)
         toggleCache ??= structuredClone(bot.persistedCache.default)
-        bot.start({ mqtt, persistedCache: toggleCache, isEnabled: () => true })
+        // index.js marks each write of a bot with `_bot`
+        const marked = { ...mqtt, publish: (topic, payload) => mqtt.publish(topic, { ...payload, _bot: { name: 'toggle' } }) }
+        bot.start({ mqtt: marked, persistedCache: toggleCache, isEnabled: () => true })
       },
       restore: () => {
         const bot = require('./bac002-restore-state')('restore', config)
@@ -120,6 +122,38 @@ describe('bac002-toggle-power with bac002-restore-state on one thermostat', () =
 
       expect(unit.power).toBe('on')
       expect(powerWrites()).toEqual(['off', 'on', 'on'])
+    })
+
+    it('keeps a manual "off" made while the write-back waits, after a retry switched the room on', () => {
+      openWindow()
+      let lost = 0
+      takesWrite = ({ power }) => !(power === 'on' && lost++ === 0)
+      run(7 * SECOND)
+      run(23 * SECOND, { silent: true })
+      run(10 * SECOND)
+      expect(unit.power).toBe('on')
+
+      unit.power = 'off'
+      run(5 * MINUTE)
+
+      expect(unit.power).toBe('off')
+      expect(restoreCache.wanted.power).toBe('off')
+      expect(powerWrites()).toEqual(['off', 'on', 'on'])
+    })
+
+    it('keeps a manual "off" made just after a door was open too short to switch the room off', () => {
+      windowOpen = true
+      run(16 * SECOND)
+      windowOpen = false
+      unit.power = 'off'
+      run(5 * SECOND)
+      expect(restoreCache.wanted.power).toBe('off')
+
+      run(23 * SECOND, { silent: true })
+      run(2 * MINUTE)
+
+      expect(unit.power).toBe('off')
+      expect(powerWrites()).toEqual([])
     })
 
     it('does not store "off" while the contact bot still tries', () => {

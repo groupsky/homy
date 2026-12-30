@@ -53,9 +53,10 @@ const timeOfDayWrong = ({ hours, minutes, _tz }) => {
  *   every contact is fresh and closed, because bac002-toggle-power switches the
  *   unit off while one is open, and the reading right after a contact closes
  *   may still show the contact bot's "off".
- * - An "off" is not stored at once after a contact was open, or after the start
+ * - An "off" is not stored at once after a bot wrote "off", or after the start
  *   of this bot: the contact bot's "on" can be lost, and it then sends it again
- *   for some minutes (#2121). So "off" counts only after a reading with closed
+ *   for some minutes (#2121). A contact that was open too short for the contact
+ *   bot to write does not count. So "off" counts only after a reading with closed
  *   contacts said "on", or after `offSettleMs` of readings with closed contacts
  *   and `onQuietMs` without an "on" write: late readings make the contact bot's
  *   tries take longer, so only the end of its writes shows that it has given up.
@@ -74,7 +75,9 @@ const timeOfDayWrong = ({ hours, minutes, _tz }) => {
  *   had at the write before; a new value is a person's change and is kept,
  *   in the later rounds too.
  *   A round with nothing to write ends the rounds. Until they end, readings
- *   are not stored. A field that still differs after the last write is logged
+ *   are not stored, with one exception before the first write: a person's
+ *   "off". That is an "off" with closed contacts, after a reading gap with a
+ *   right clock, when the unit has read "on" after an "on" write. A field that still differs after the last write is logged
  *   and not written again; later readings are stored as usual.
  * - Known limit: a value the unit itself changes between rounds looks like a
  *   person's change, so it is kept.
@@ -142,6 +145,8 @@ module.exports = (name, {
     let offWriteAt = null
     let restartAt = null
     let restoreAfter = null
+    // While a write-back waits: the unit showed "on" after an "on" write
+    let onTaken = false
     // The value the unit showed for each field at the latest write, and the
     // number of writes for this restart
     let written = null
@@ -269,9 +274,6 @@ module.exports = (name, {
       const closed = contactsClosed()
       const powerIsWanted = closed && closedBefore
       closedBefore = closed
-      // Only a contact seen open can bring a contact bot's "off"; it does not
-      // switch on old contact data
-      if (contactOpen.some((open) => open === true)) offCounts = false
       if (!closed || gap > silenceMs || pause) closedSince = null
       if (closed) closedSince ??= Date.now()
       if (payload.power === 'off') offWriteAt = null
@@ -294,9 +296,20 @@ module.exports = (name, {
         if (restoreAfter == null) restartAt = at
         endRounds()
         restoreAfter = at + reloadMs
+        onTaken = false
         return
       }
       if (restoreAfter != null) {
+        // After a reading gap with a right clock, the unit may not have
+        // restarted. If it then takes an "on" write and reads "off" later, a
+        // person switched it off: keep that. Without the "on" write an "off"
+        // may be the unit loading its panel values, so it is not stored.
+        if (!closed || wrong) onTaken = false
+        else if (payload.power === 'on' && offWriteAt == null && Date.now() - onWriteAt < onQuietMs) onTaken = true
+        else if (payload.power === 'off' && onTaken) {
+          persistedCache.wanted.power = 'off'
+          persistedCache.powerSeenAt = at
+        }
         if (at >= restoreAfter) restore(payload)
         return
       }
