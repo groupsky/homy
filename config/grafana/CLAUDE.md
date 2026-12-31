@@ -579,6 +579,13 @@ datasources:
 - Implement read-only access for dashboard queries
 - Configure appropriate retention policies
 
+**VictoriaMetrics Data Source** (`provisioning/datasources/victoriametrics.yaml`):
+a store outside this stack, read with the built-in `prometheus` type (uid
+`victoriametrics`). Its address is `VICTORIAMETRICS_URL` in `.env`. Metric and
+label names there have dots, so select by name with a matcher:
+`{__name__="phone.hw.battery.charge"}`. The dashboard `android-devices.json`
+reads it. It must show no location data.
+
 ### Alert Configuration
 
 **Contact Points:**
