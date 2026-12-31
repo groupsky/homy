@@ -83,8 +83,8 @@ const timeOfDayWrong = ({ hours, minutes, _tz }) => {
  *   differs after the last write is logged and not written again; later readings are stored as usual.
  * - Known limit: a value the unit itself changes between rounds looks like a
  *   person's change, so it is kept.
- *   A power that a person sends from Home Assistant while the write-back
- *   waits, with every contact closed, replaces the stored one. After the clock
+ *   A value that a person sends from Home Assistant while the write-back
+ *   waits replaces the stored one (power only with every contact closed). After the clock
  *   showed a restart, readings do not change the stored power until the rounds
  *   end. A manual "off" also cancels the effect of an earlier "on" command.
  * - No write without stored state, or when it was last seen more than
@@ -154,6 +154,8 @@ module.exports = (name, {
     let restoreAfter = null
     // While a write-back waits: the unit showed "on" after an "on" write
     let onTaken = false
+    // The power the unit showed at the latest reading followed since then
+    let followed = null
     // The clock proved that the unit restarted. Kept for the whole write-back,
     // because bac002-sync-clock sets the clock right before the unit has loaded
     // its settings.
@@ -199,10 +201,16 @@ module.exports = (name, {
         offWriteAt = null
         onWriteAt = Date.now()
       }
+      if (payload?._bot) return
+      // A person's "off" replaces an earlier "on" command
+      if (power === 'off') onWriteAt = -Infinity
       // While a write-back waits, readings are not stored, and the write-back
       // must not undo what a person sends from Home Assistant
-      if (restoreAfter != null && !payload?._bot && valid('power', power) && contactsClosed()) {
-        setPower(power, Date.now())
+      if (restoreAfter == null) return
+      for (const field of FIELDS) {
+        if (!valid(field, payload?.[field])) continue
+        if (field !== 'power') persistedCache.wanted[field] = payload[field]
+        else if (contactsClosed()) setPower(power, Date.now())
       }
     })
 
@@ -237,13 +245,19 @@ module.exports = (name, {
     // unit may not have restarted. If it then takes an "on" write, a later
     // change of the power is a person's: keep it. Without the "on" write an
     // "off" may be the unit loading its panel values, so it is not stored.
-    const followPerson = ({ power, _tz }, trusted) => {
-      if (!trusted) {
+    // Only a change of the power counts, so an "on" that stays does not replace
+    // a stored "off". A reading with an open contact is not followed.
+    const followPerson = ({ power, _tz }, clockTrusted, closed) => {
+      if (!clockTrusted) {
         onTaken = false
+      } else if (!closed || !valid('power', power)) {
+        return
       } else if (onTaken) {
-        if (valid('power', power)) setPower(power, _tz)
+        if (power !== followed) setPower(power, _tz)
+        followed = power
       } else if (power === 'on' && offWriteAt == null && Date.now() - onWriteAt < onQuietMs) {
         onTaken = true
+        followed = power
       }
     }
 
@@ -345,7 +359,7 @@ module.exports = (name, {
       }
       if (restoreAfter != null) {
         if (wrong) clockReset = true
-        followPerson(payload, closed && !wrong && !clockReset)
+        followPerson(payload, !wrong && !clockReset, closed)
         if (at >= restoreAfter) restore(payload)
         return
       }

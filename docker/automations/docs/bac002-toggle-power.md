@@ -31,7 +31,7 @@ The stored power has its own age. An "off" that is not stored does not keep an o
 
 A window or door that is open for less than 30 s brings no "off" of this bot, so a manual "off" right after it is stored as usual.
 
-Readings can stop for a short time while this bot tries to switch the room on. The restore bot then waits 30 s before it writes anything back. When the room reports `on` after an "on" write in that wait, later changes of the power with closed contacts are a person's: the restore bot keeps the last one. It does not do this when the clock of the unit was wrong, also if it is set right again during the wait, because then the unit did restart. An "on" or "off" from Home Assistant in the wait, with all contacts closed, is always kept.
+Readings can stop for a short time while this bot tries to switch the room on. The restore bot then waits 30 s before it writes anything back. When the room reports `on` after an "on" write in that wait, later changes of the power seen with closed contacts are a person's: the restore bot keeps the last one. It does not do this when the clock of the unit was wrong, also if it is set right again during the wait, because then the unit did restart. A value from Home Assistant sent in the wait is always kept ("on" and "off" only with all contacts closed).
 
 A room that a person switched off before the window was open stays "off": that was already stored. A manual "off" at the panel while a window or door is open, or after the close but before the room reported `on`, is stored only after the 8 min. When the unit restarts in that time, the room is switched on again.
 

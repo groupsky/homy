@@ -387,6 +387,65 @@ describe('bac002-toggle-power with bac002-restore-state on one thermostat', () =
       expect(restoreCache.wanted.power).toBe(power)
     })
 
+    it('keeps the mode of a "heat" command sent by Home Assistant while the write-back waits', () => {
+      unit = { ...unit, mode: 'cooling', power: 'off' }
+      run(9 * MINUTE)
+      run(23 * SECOND, { silent: true })
+      run(5 * SECOND)
+      mqtt.publish(WRITE, { power: 'on', mode: 'heating' })
+      run(2 * MINUTE)
+
+      expect(unit).toMatchObject({ power: 'on', mode: 'heating' })
+      expect(restoreCache.wanted).toMatchObject({ power: 'on', mode: 'heating' })
+    })
+
+    it('keeps a manual "off" after a short door opening during the write-back wait', () => {
+      retryDuringWriteBackWait()
+      run(5 * SECOND)
+      windowOpen = true
+      run(5 * SECOND)
+      windowOpen = false
+      unit.power = 'off'
+      run(2 * MINUTE)
+
+      expect(unit.power).toBe('off')
+      expect(restoreCache.wanted.power).toBe('off')
+    })
+
+    it('keeps a stored manual "off" when the contact bot switches a restarted unit off and on', () => {
+      unit.power = 'off'
+      run(MINUTE)
+      // The unit restarts and loads "on", while a window is open
+      run(23 * SECOND, { silent: true })
+      unit.power = 'on'
+      windowOpen = true
+      run(20 * SECOND)
+      mqtt.publish(WRITE, { power: 'off', _bot: { name: 'toggle' } })
+      windowOpen = false
+      mqtt.publish(WRITE, { power: 'on', _bot: { name: 'toggle' } })
+      run(2 * MINUTE)
+
+      expect(restoreCache.wanted.power).toBe('off')
+      expect(unit.power).toBe('off')
+    })
+
+    it('does not take an "on" command again after Home Assistant sent "off"', () => {
+      unit.power = 'off'
+      run(MINUTE)
+      takesWrite = () => false
+      mqtt.publish(WRITE, { power: 'on' })
+      mqtt.publish(WRITE, { power: 'off' })
+      takesWrite = () => true
+      run(2 * SECOND)
+
+      run(23 * SECOND, { silent: true })
+      unit.power = 'on'
+      run(2 * MINUTE)
+
+      expect(restoreCache.wanted.power).toBe('off')
+      expect(unit.power).toBe('off')
+    })
+
     it('takes the first "on" reading after a door closed, so a manual "off" after it is stored', () => {
       windowOpen = true
       run(16 * SECOND)
