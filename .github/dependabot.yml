@@ -394,28 +394,6 @@ updates:
           - "*"
 
   - package-ecosystem: "docker"
-    directory: "/docker/mqtt-mongo"
-    schedule:
-      interval: "monthly"
-    reviewers:
-      - "groupsky"
-    groups:
-      mqtt-services:
-        patterns:
-          - "*"
-
-  - package-ecosystem: "npm"
-    directory: "/docker/mqtt-mongo"
-    schedule:
-      interval: "monthly"
-    reviewers:
-      - "groupsky"
-    groups:
-      mqtt-services:
-        patterns:
-          - "*"
-
-  - package-ecosystem: "docker"
     directory: "/docker/mqtt-ndjson"
     schedule:
       interval: "monthly"

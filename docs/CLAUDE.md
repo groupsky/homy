@@ -34,7 +34,7 @@ This directory contains technical documentation for the home automation system.
 - **[Complete InfluxDB Schema](influxdb-schema.md)** - Comprehensive documentation of time-series database measurements, fields, and data sources
 
 ### Raw Readings and MongoDB Retirement
-- **[MongoDB Retention](../docker/mqtt-mongo/CLAUDE.md#retention)** - MongoDB is being retired (#1622): raw readings go to daily NDJSON files that a host-side job turns into Parquet; until the switch-off nothing deletes from MongoDB (no TTL index)
+- **[Raw readings](../docker/modbus-serial/CLAUDE.md#ndjson-integration-raw-readings)** - MongoDB is being retired (#1622): raw readings go only to daily NDJSON files, which a host-side job turns into Parquet. MongoDB holds the readings from before the cut-over; nothing writes to it, and nothing may delete from it before its history is exported
 - **[mqtt-ndjson](../docker/mqtt-ndjson/CLAUDE.md)** - writes MQTT topics (today `ioniq/#`) to daily NDJSON files; the file layout and write rules shared with `modbus-serial`'s `ndjson` integration
 
 ### Outdoor Weather

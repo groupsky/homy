@@ -1,9 +1,7 @@
 const { payloadPreview } = require('./payload-preview')
 
-// Ingest-timestamp keys stamped into every payload, the same two that
-// docker/mqtt-mongo stamps: TZ_FIELD is epoch milliseconds, TS_FIELD the same
-// instant as an ISO 8601 UTC string (mqtt-mongo stores it as a BSON Date, which
-// is what that string is in JSON).
+// Ingest-timestamp keys stamped into every payload: TZ_FIELD is epoch
+// milliseconds, TS_FIELD the same instant as an ISO 8601 UTC string.
 const TS_FIELD = '_ts'
 const TZ_FIELD = '_tz'
 
@@ -15,8 +13,7 @@ const ERROR_FIELD = '_parseError'
 
 // Characters of the raw payload kept in the wrapper. Generous next to real
 // payloads (an Ioniq OBD frame is tens of bytes), and it keeps one rogue
-// publish from writing a line of many megabytes. The same bound as
-// docker/mqtt-mongo, so both archives keep the same text.
+// publish from writing a line of many megabytes.
 const RAW_LENGTH = 65536
 
 // A non-null, non-array object: the only kind of value the timestamps can be

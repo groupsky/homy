@@ -28,8 +28,8 @@ const MAX_PRODUCER_SKEW_MS = 36 * 60 * 60 * 1000
  *
  * - A payload that is not valid JSON is written raw (see record.js) and logged
  *   with a bounded preview.
- * - A write failure is logged and made an explicit `exit(1)`, as in
- *   docker/mqtt-mongo, so the container restarts and tries again.
+ * - A write failure is logged and made an explicit `exit(1)`, so the container
+ *   restarts and tries again.
  */
 function startWriting({ client, writer, now = () => new Date(), exit = (code) => process.exit(code) }) {
   client.on('message', function (topic, message) {

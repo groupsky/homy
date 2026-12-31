@@ -9,6 +9,9 @@ under "What is compared".
 For each stream and day, the script compares every record's content, not only
 the counts. It prints a markdown table for the issue.
 
+Since the cut-over nothing writes to MongoDB, so this check is only useful for
+UTC days before it. On later days every record is "only in NDJSON".
+
 ## Running it on routy
 
 Run it from the checkout, as the deploy user. It needs `docker compose`

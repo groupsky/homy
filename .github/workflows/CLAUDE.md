@@ -600,7 +600,6 @@ The following standalone workflows run unit tests independently from the unified
 | `test-energy-report.yml` | energy-report | `docker/energy-report/**`, `scripts/energy-backfill/**` (the tests compare the copied rules), `config/home-assistant/energy.json` and `config/grafana/dashboards/energy-monthly.json` (the tests check its queries) |
 | `test-modbus-serial.yml` | modbus-serial | `docker/modbus-serial/**`, mqtt-ndjson's `day-file-writer` copies (a `cmp` step checks the two copies are identical) |
 | `test-mqtt-influx.yml` | mqtt-influx | `docker/mqtt-influx/**` |
-| `test-mqtt-mongo.yml` | mqtt-mongo | `docker/mqtt-mongo/**` |
 | `test-mqtt-ndjson.yml` | mqtt-ndjson | `docker/mqtt-ndjson/**`, modbus-serial's `day-file-writer` copies (same `cmp` step) |
 | `test-sunseeker-monitoring.yml` | sunseeker-monitoring | `docker/sunseeker-monitoring/**` |
 | `test-telegram-bridge.yml` | telegram-bridge | `docker/telegram-bridge/**` |
