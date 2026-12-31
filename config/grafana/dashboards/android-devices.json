@@ -1,0 +1,1308 @@
+{
+  "title": "Android devices",
+  "uid": "android-devices",
+  "description": "Health of the Android devices that send data with android-otel-device-agent (https://github.com/code6x/android-otel-device-agent).",
+  "tags": [
+    "android",
+    "opentelemetry"
+  ],
+  "schemaVersion": 37,
+  "version": 1,
+  "editable": true,
+  "graphTooltip": 1,
+  "refresh": "1m",
+  "time": {
+    "from": "now-24h",
+    "to": "now"
+  },
+  "templating": {
+    "list": [
+      {
+        "name": "device",
+        "label": "Device",
+        "type": "query",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "victoriametrics"
+        },
+        "refresh": 2,
+        "sort": 1,
+        "definition": "label_values({__name__=~\"(phone|car)\\\\.device\\\\.agent\\\\.wake\", service.name!=\"fleet-otel-selftest\"}, device)",
+        "query": {
+          "query": "label_values({__name__=~\"(phone|car)\\\\.device\\\\.agent\\\\.wake\", service.name!=\"fleet-otel-selftest\"}, device)",
+          "refId": "device"
+        },
+        "multi": true,
+        "includeAll": true,
+        "allValue": ".*",
+        "current": {
+          "selected": true,
+          "text": [
+            "All"
+          ],
+          "value": [
+            "$__all"
+          ]
+        }
+      }
+    ]
+  },
+  "panels": [
+    {
+      "id": 2,
+      "type": "table",
+      "title": "All devices",
+      "description": "The last values of each device in the 7 days before the end of the time range. Not limited by the Device list.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "victoriametrics"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "victoriametrics"
+          },
+          "refId": "A",
+          "expr": "max by (device, service.version, os.version) (topk by (device) (1, tlast_over_time({__name__=~\"(phone|car)\\\\.device\\\\.agent\\\\.wake\", service.name!=\"fleet-otel-selftest\"}[7d]))) * 1000",
+          "format": "table",
+          "instant": true,
+          "range": false
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "victoriametrics"
+          },
+          "refId": "B",
+          "expr": "last_over_time((max by (device) ({__name__=~\"(phone|car)\\\\.hw\\\\.battery\\\\.charge\", service.name!=\"fleet-otel-selftest\"}))[7d:1m])",
+          "format": "table",
+          "instant": true,
+          "range": false
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "victoriametrics"
+          },
+          "refId": "C",
+          "expr": "last_over_time((max by (device) ({__name__=~\"(phone|car)\\\\.device\\\\.battery\\\\.status\", service.name!=\"fleet-otel-selftest\", battery.status=\"charging\"}))[7d:1m]) + 2 * last_over_time((max by (device) ({__name__=~\"(phone|car)\\\\.device\\\\.battery\\\\.status\", service.name!=\"fleet-otel-selftest\", battery.status=\"full\"}))[7d:1m]) + 3 * last_over_time((max by (device) ({__name__=~\"(phone|car)\\\\.device\\\\.battery\\\\.status\", service.name!=\"fleet-otel-selftest\", battery.status=\"unknown\"}))[7d:1m])",
+          "format": "table",
+          "instant": true,
+          "range": false
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "victoriametrics"
+          },
+          "refId": "D",
+          "expr": "last_over_time((max by (device) ({__name__=~\"(phone|car)\\\\.device\\\\.battery\\\\.temperature\", service.name!=\"fleet-otel-selftest\"}))[7d:1m])",
+          "format": "table",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "custom": {
+            "align": "left"
+          }
+        },
+        "overrides": [
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Battery"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "percentunit"
+              },
+              {
+                "id": "decimals",
+                "value": 0
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-text"
+                }
+              },
+              {
+                "id": "thresholds",
+                "value": {
+                  "mode": "absolute",
+                  "steps": [
+                    {
+                      "color": "red",
+                      "value": null
+                    },
+                    {
+                      "color": "text",
+                      "value": 0.21
+                    }
+                  ]
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Charging"
+            },
+            "properties": [
+              {
+                "id": "mappings",
+                "value": [
+                  {
+                    "type": "value",
+                    "options": {
+                      "0": {
+                        "index": 0,
+                        "text": "Not charging",
+                        "color": "text"
+                      },
+                      "1": {
+                        "index": 1,
+                        "text": "Charging",
+                        "color": "green"
+                      },
+                      "2": {
+                        "index": 2,
+                        "text": "Full",
+                        "color": "green"
+                      },
+                      "3": {
+                        "index": 3,
+                        "text": "Unknown",
+                        "color": "text"
+                      }
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Battery temperature"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "celsius"
+              },
+              {
+                "id": "decimals",
+                "value": 1
+              },
+              {
+                "id": "custom.cellOptions",
+                "value": {
+                  "type": "color-text"
+                }
+              },
+              {
+                "id": "thresholds",
+                "value": {
+                  "mode": "absolute",
+                  "steps": [
+                    {
+                      "color": "text",
+                      "value": null
+                    },
+                    {
+                      "color": "red",
+                      "value": 45
+                    }
+                  ]
+                }
+              }
+            ]
+          },
+          {
+            "matcher": {
+              "id": "byName",
+              "options": "Last data"
+            },
+            "properties": [
+              {
+                "id": "unit",
+                "value": "dateTimeFromNow"
+              }
+            ]
+          }
+        ]
+      },
+      "options": {
+        "showHeader": true,
+        "cellHeight": "sm",
+        "sortBy": [
+          {
+            "displayName": "Device",
+            "desc": false
+          }
+        ]
+      },
+      "transformations": [
+        {
+          "id": "joinByField",
+          "options": {
+            "byField": "device",
+            "mode": "outer"
+          }
+        },
+        {
+          "id": "filterFieldsByName",
+          "options": {
+            "include": {
+              "names": [
+                "device",
+                "Value #B",
+                "Value #C",
+                "Value #D",
+                "Value #A",
+                "service.version",
+                "os.version"
+              ]
+            }
+          }
+        },
+        {
+          "id": "organize",
+          "options": {
+            "indexByName": {
+              "device": 0,
+              "Value #B": 1,
+              "Value #C": 2,
+              "Value #D": 3,
+              "Value #A": 4,
+              "service.version": 5,
+              "os.version": 6
+            },
+            "renameByName": {
+              "device": "Device",
+              "Value #B": "Battery",
+              "Value #C": "Charging",
+              "Value #D": "Battery temperature",
+              "Value #A": "Last data",
+              "service.version": "App version",
+              "os.version": "Android"
+            }
+          }
+        }
+      ],
+      "gridPos": {
+        "x": 0,
+        "y": 0,
+        "w": 24,
+        "h": 9
+      }
+    },
+    {
+      "id": 17,
+      "type": "row",
+      "title": "Battery",
+      "collapsed": false,
+      "panels": [],
+      "gridPos": {
+        "x": 0,
+        "y": 9,
+        "w": 24,
+        "h": 1
+      }
+    },
+    {
+      "id": 3,
+      "type": "timeseries",
+      "title": "Battery level",
+      "description": "",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "victoriametrics"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "victoriametrics"
+          },
+          "refId": "A",
+          "expr": "last_over_time((max by (device) ({__name__=~\"(phone|car)\\\\.hw\\\\.battery\\\\.charge\", device=~\"$device\", service.name!=\"fleet-otel-selftest\"}))[20m:1m])",
+          "legendFormat": "{{device}}",
+          "range": true
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 0,
+            "showPoints": "never",
+            "spanNulls": 3600000
+          },
+          "min": 0,
+          "max": 1
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "interval": "1m",
+      "gridPos": {
+        "x": 0,
+        "y": 10,
+        "w": 8,
+        "h": 8
+      }
+    },
+    {
+      "id": 4,
+      "type": "timeseries",
+      "title": "Battery temperature",
+      "description": "",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "victoriametrics"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "victoriametrics"
+          },
+          "refId": "A",
+          "expr": "last_over_time((max by (device) ({__name__=~\"(phone|car)\\\\.device\\\\.battery\\\\.temperature\", device=~\"$device\", service.name!=\"fleet-otel-selftest\"}))[20m:1m])",
+          "legendFormat": "{{device}}",
+          "range": true
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "celsius",
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 0,
+            "showPoints": "never",
+            "spanNulls": 3600000
+          },
+          "decimals": 1
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "interval": "1m",
+      "gridPos": {
+        "x": 8,
+        "y": 10,
+        "w": 8,
+        "h": 8
+      }
+    },
+    {
+      "id": 5,
+      "type": "timeseries",
+      "title": "Battery current",
+      "description": "Most phones: above 0 charges the battery. Some (for example OnePlus) use the opposite sign.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "victoriametrics"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "victoriametrics"
+          },
+          "refId": "A",
+          "expr": "1000 * last_over_time((max by (device) ({__name__=~\"(phone|car)\\\\.device\\\\.battery\\\\.current\", device=~\"$device\", service.name!=\"fleet-otel-selftest\"}))[20m:1m])",
+          "legendFormat": "{{device}}",
+          "range": true
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "suffix: mA",
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 0,
+            "showPoints": "never",
+            "spanNulls": 3600000
+          },
+          "decimals": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "interval": "1m",
+      "gridPos": {
+        "x": 16,
+        "y": 10,
+        "w": 8,
+        "h": 8
+      }
+    },
+    {
+      "id": 18,
+      "type": "row",
+      "title": "Network",
+      "collapsed": false,
+      "panels": [],
+      "gridPos": {
+        "x": 0,
+        "y": 18,
+        "w": 24,
+        "h": 1
+      }
+    },
+    {
+      "id": 6,
+      "type": "timeseries",
+      "title": "Wi-Fi signal",
+      "description": "Above -67 dBm is good, below -80 dBm is weak. No line without Wi-Fi.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "victoriametrics"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "victoriametrics"
+          },
+          "refId": "A",
+          "expr": "last_over_time((max by (device) ({__name__=~\"(phone|car)\\\\.device\\\\.wifi\\\\.rssi\", device=~\"$device\", service.name!=\"fleet-otel-selftest\"}))[20m:1m]) and (last_over_time((max by (device) ({__name__=~\"(phone|car)\\\\.device\\\\.wifi\\\\.connected\", device=~\"$device\", service.name!=\"fleet-otel-selftest\"}))[20m:1m]) == 1)",
+          "legendFormat": "{{device}}",
+          "range": true
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "suffix: dBm",
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 0,
+            "showPoints": "never",
+            "spanNulls": false
+          },
+          "decimals": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "interval": "1m",
+      "gridPos": {
+        "x": 0,
+        "y": 19,
+        "w": 8,
+        "h": 8
+      }
+    },
+    {
+      "id": 7,
+      "type": "timeseries",
+      "title": "Mobile signal",
+      "description": "Android 10 and newer. A line for each radio type.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "victoriametrics"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "victoriametrics"
+          },
+          "refId": "A",
+          "expr": "last_over_time((max by (device, network.connection.subtype) ({__name__=~\"(phone|car)\\\\.device\\\\.mobile\\\\.signal_strength\", device=~\"$device\", service.name!=\"fleet-otel-selftest\"}))[20m:1m])",
+          "legendFormat": "{{device}} {{network.connection.subtype}}",
+          "range": true
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "suffix: dBm",
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 0,
+            "showPoints": "never",
+            "spanNulls": 3600000
+          },
+          "decimals": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "interval": "1m",
+      "gridPos": {
+        "x": 8,
+        "y": 19,
+        "w": 8,
+        "h": 8
+      }
+    },
+    {
+      "id": 8,
+      "type": "state-timeline",
+      "title": "Network type",
+      "description": "The transport of the active network. A VPN is not shown on its own.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "victoriametrics"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "victoriametrics"
+          },
+          "refId": "A",
+          "expr": "3 * (last_over_time((max by (device) ({__name__=~\"(phone|car)\\\\.device\\\\.network\\\\.type\", device=~\"$device\", service.name!=\"fleet-otel-selftest\", network.connection.type=\"wired\"}))[20m:1m]) == 1) or (last_over_time((max by (device) ({__name__=~\"(phone|car)\\\\.device\\\\.network\\\\.type\", device=~\"$device\", service.name!=\"fleet-otel-selftest\", network.connection.type=\"wifi\"}))[20m:1m]) == 1) or 2 * (last_over_time((max by (device) ({__name__=~\"(phone|car)\\\\.device\\\\.network\\\\.type\", device=~\"$device\", service.name!=\"fleet-otel-selftest\", network.connection.type=\"cell\"}))[20m:1m]) == 1) or 4 * (last_over_time((max by (device) ({__name__=~\"(phone|car)\\\\.device\\\\.network\\\\.type\", device=~\"$device\", service.name!=\"fleet-otel-selftest\", network.connection.type=\"bluetooth\"}))[20m:1m]) == 1) or 0 * last_over_time((max by (device) ({__name__=~\"(phone|car)\\\\.device\\\\.network\\\\.connected\", device=~\"$device\", service.name!=\"fleet-otel-selftest\"}))[20m:1m])",
+          "legendFormat": "{{device}}",
+          "range": true
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "text"
+          },
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "0": {
+                  "index": 0,
+                  "text": "None",
+                  "color": "#8e8e8e"
+                },
+                "1": {
+                  "index": 1,
+                  "text": "Wi-Fi",
+                  "color": "blue"
+                },
+                "2": {
+                  "index": 2,
+                  "text": "Mobile",
+                  "color": "orange"
+                },
+                "3": {
+                  "index": 3,
+                  "text": "Wired",
+                  "color": "green"
+                },
+                "4": {
+                  "index": 4,
+                  "text": "Bluetooth",
+                  "color": "purple"
+                }
+              }
+            }
+          ],
+          "custom": {
+            "fillOpacity": 80,
+            "lineWidth": 0,
+            "spanNulls": 3600000
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "mergeValues": true,
+        "showValue": "auto",
+        "rowHeight": 0.8,
+        "alignValue": "left",
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "single"
+        }
+      },
+      "interval": "1m",
+      "gridPos": {
+        "x": 16,
+        "y": 19,
+        "w": 8,
+        "h": 8
+      }
+    },
+    {
+      "id": 19,
+      "type": "row",
+      "title": "Memory, storage, restarts and heat",
+      "collapsed": false,
+      "panels": [],
+      "gridPos": {
+        "x": 0,
+        "y": 27,
+        "w": 24,
+        "h": 1
+      }
+    },
+    {
+      "id": 9,
+      "type": "timeseries",
+      "title": "Memory used",
+      "description": "RAM that is not free for apps. A high value is normal on Android.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "victoriametrics"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "victoriametrics"
+          },
+          "refId": "A",
+          "expr": "last_over_time((max by (device) ({__name__=~\"(phone|car)\\\\.system\\\\.memory\\\\.usage\", device=~\"$device\", service.name!=\"fleet-otel-selftest\", system.memory.state=\"used\"}))[20m:1m]) / last_over_time((max by (device) ({__name__=~\"(phone|car)\\\\.system\\\\.memory\\\\.limit\", device=~\"$device\", service.name!=\"fleet-otel-selftest\"}))[20m:1m])",
+          "legendFormat": "{{device}}",
+          "range": true
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 0,
+            "showPoints": "never",
+            "spanNulls": 3600000
+          },
+          "min": 0,
+          "max": 1
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "interval": "1m",
+      "gridPos": {
+        "x": 0,
+        "y": 28,
+        "w": 12,
+        "h": 8
+      }
+    },
+    {
+      "id": 10,
+      "type": "timeseries",
+      "title": "Storage used",
+      "description": "Used part of the data storage.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "victoriametrics"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "victoriametrics"
+          },
+          "refId": "A",
+          "expr": "last_over_time((max by (device) ({__name__=~\"(phone|car)\\\\.system\\\\.filesystem\\\\.usage\", device=~\"$device\", service.name!=\"fleet-otel-selftest\", system.filesystem.state=\"used\"}))[20m:1m]) / last_over_time((max by (device) ({__name__=~\"(phone|car)\\\\.system\\\\.filesystem\\\\.limit\", device=~\"$device\", service.name!=\"fleet-otel-selftest\"}))[20m:1m])",
+          "legendFormat": "{{device}}",
+          "range": true
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 0,
+            "showPoints": "never",
+            "spanNulls": 3600000
+          },
+          "min": 0,
+          "max": 1
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "interval": "1m",
+      "gridPos": {
+        "x": 12,
+        "y": 28,
+        "w": 12,
+        "h": 8
+      }
+    },
+    {
+      "id": 11,
+      "type": "timeseries",
+      "title": "Uptime",
+      "description": "Days since the last restart. A drop to 0 is a restart.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "victoriametrics"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "victoriametrics"
+          },
+          "refId": "A",
+          "expr": "last_over_time((max by (device) ({__name__=~\"(phone|car)\\\\.system\\\\.uptime\", device=~\"$device\", service.name!=\"fleet-otel-selftest\"}))[20m:1m]) / 86400",
+          "legendFormat": "{{device}}",
+          "range": true
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "suffix: d",
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 0,
+            "showPoints": "never",
+            "spanNulls": 3600000
+          },
+          "decimals": 1,
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "interval": "1m",
+      "gridPos": {
+        "x": 0,
+        "y": 36,
+        "w": 10,
+        "h": 8
+      }
+    },
+    {
+      "id": 1,
+      "type": "stat",
+      "title": "Restarts",
+      "description": "How much the boot count of each device grew in the chosen time range.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "victoriametrics"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "victoriametrics"
+          },
+          "refId": "A",
+          "expr": "max by (device) (max_over_time({__name__=~\"(phone|car)\\\\.device\\\\.boot\\\\.count\", device=~\"$device\", service.name!=\"fleet-otel-selftest\"}[$__range])) - min by (device) (min_over_time({__name__=~\"(phone|car)\\\\.device\\\\.boot\\\\.count\", device=~\"$device\", service.name!=\"fleet-otel-selftest\"}[$__range]))",
+          "legendFormat": "{{device}}",
+          "instant": true,
+          "range": false
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "decimals": 0,
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "text",
+                "value": null
+              },
+              {
+                "color": "orange",
+                "value": 1
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "colorMode": "value",
+        "graphMode": "none",
+        "justifyMode": "center",
+        "textMode": "value_and_name",
+        "orientation": "auto"
+      },
+      "gridPos": {
+        "x": 10,
+        "y": 36,
+        "w": 4,
+        "h": 8
+      }
+    },
+    {
+      "id": 12,
+      "type": "state-timeline",
+      "title": "Thermal status",
+      "description": "How much Android slows the device down because of heat. Android 10 and newer.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "victoriametrics"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "victoriametrics"
+          },
+          "refId": "A",
+          "expr": "last_over_time((max by (device) ({__name__=~\"(phone|car)\\\\.device\\\\.thermal\\\\.status\", device=~\"$device\", service.name!=\"fleet-otel-selftest\"}))[20m:1m])",
+          "legendFormat": "{{device}}",
+          "range": true
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "text"
+          },
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "0": {
+                  "index": 0,
+                  "text": "None",
+                  "color": "#8e8e8e"
+                },
+                "1": {
+                  "index": 1,
+                  "text": "Light",
+                  "color": "light-yellow"
+                },
+                "2": {
+                  "index": 2,
+                  "text": "Moderate",
+                  "color": "yellow"
+                },
+                "3": {
+                  "index": 3,
+                  "text": "Severe",
+                  "color": "orange"
+                },
+                "4": {
+                  "index": 4,
+                  "text": "Critical",
+                  "color": "red"
+                },
+                "5": {
+                  "index": 5,
+                  "text": "Emergency",
+                  "color": "dark-red"
+                },
+                "6": {
+                  "index": 6,
+                  "text": "Shutdown",
+                  "color": "dark-purple"
+                }
+              }
+            }
+          ],
+          "custom": {
+            "fillOpacity": 80,
+            "lineWidth": 0,
+            "spanNulls": 3600000
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "mergeValues": true,
+        "showValue": "auto",
+        "rowHeight": 0.8,
+        "alignValue": "left",
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "single"
+        }
+      },
+      "interval": "1m",
+      "gridPos": {
+        "x": 14,
+        "y": 36,
+        "w": 10,
+        "h": 8
+      }
+    },
+    {
+      "id": 20,
+      "type": "row",
+      "title": "Logger app",
+      "collapsed": false,
+      "panels": [],
+      "gridPos": {
+        "x": 0,
+        "y": 44,
+        "w": 24,
+        "h": 1
+      }
+    },
+    {
+      "id": 13,
+      "type": "timeseries",
+      "title": "Queue size",
+      "description": "Readings that wait on the device. It grows while the receiver cannot be reached.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "victoriametrics"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "victoriametrics"
+          },
+          "refId": "A",
+          "expr": "last_over_time((max by (device) ({__name__=~\"(phone|car)\\\\.device\\\\.agent\\\\.queue\\\\.size\", device=~\"$device\", service.name!=\"fleet-otel-selftest\"}))[20m:1m])",
+          "legendFormat": "{{device}}",
+          "range": true
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "bytes",
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 0,
+            "showPoints": "never",
+            "spanNulls": 3600000
+          },
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "interval": "1m",
+      "gridPos": {
+        "x": 0,
+        "y": 45,
+        "w": 6,
+        "h": 8
+      }
+    },
+    {
+      "id": 14,
+      "type": "timeseries",
+      "title": "Dropped queue files",
+      "description": "Files the app threw away since its service started.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "victoriametrics"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "victoriametrics"
+          },
+          "refId": "A",
+          "expr": "last_over_time((max by (device) ({__name__=~\"(phone|car)\\\\.device\\\\.agent\\\\.queue\\\\.dropped\", device=~\"$device\", service.name!=\"fleet-otel-selftest\"}))[20m:1m])",
+          "legendFormat": "{{device}}",
+          "range": true
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 0,
+            "showPoints": "never",
+            "spanNulls": 3600000
+          },
+          "decimals": 0,
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "interval": "1m",
+      "gridPos": {
+        "x": 6,
+        "y": 45,
+        "w": 6,
+        "h": 8
+      }
+    },
+    {
+      "id": 15,
+      "type": "timeseries",
+      "title": "Send failures in the last hour",
+      "description": "Each failed try counts, for the hour before each point. The first failure of a new kind can be missed.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "victoriametrics"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "victoriametrics"
+          },
+          "refId": "A",
+          "expr": "sum by (device) (increase_prometheus({__name__=~\"(phone|car)\\\\.device\\\\.agent\\\\.send\\\\.failures\", device=~\"$device\", service.name!=\"fleet-otel-selftest\"}[1h]))",
+          "legendFormat": "{{device}}",
+          "range": true
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "lineWidth": 2,
+            "fillOpacity": 0,
+            "showPoints": "never",
+            "spanNulls": 3600000
+          },
+          "decimals": 0,
+          "min": 0
+        },
+        "overrides": []
+      },
+      "options": {
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "multi",
+          "sort": "none"
+        }
+      },
+      "interval": "1m",
+      "gridPos": {
+        "x": 12,
+        "y": 45,
+        "w": 6,
+        "h": 8
+      }
+    },
+    {
+      "id": 16,
+      "type": "state-timeline",
+      "title": "Battery save mode of the app",
+      "description": "When on, the readings come less often.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "victoriametrics"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "victoriametrics"
+          },
+          "refId": "A",
+          "expr": "last_over_time((max by (device) ({__name__=~\"(phone|car)\\\\.device\\\\.agent\\\\.battery_save\", device=~\"$device\", service.name!=\"fleet-otel-selftest\"}))[20m:1m])",
+          "legendFormat": "{{device}}",
+          "range": true
+        }
+      ],
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "fixed",
+            "fixedColor": "text"
+          },
+          "mappings": [
+            {
+              "type": "value",
+              "options": {
+                "0": {
+                  "index": 0,
+                  "text": "Off",
+                  "color": "#8e8e8e"
+                },
+                "1": {
+                  "index": 1,
+                  "text": "On",
+                  "color": "orange"
+                }
+              }
+            }
+          ],
+          "custom": {
+            "fillOpacity": 80,
+            "lineWidth": 0,
+            "spanNulls": 3600000
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "mergeValues": true,
+        "showValue": "auto",
+        "rowHeight": 0.8,
+        "alignValue": "left",
+        "legend": {
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "mode": "single"
+        }
+      },
+      "interval": "1m",
+      "gridPos": {
+        "x": 18,
+        "y": 45,
+        "w": 6,
+        "h": 8
+      }
+    }
+  ]
+}

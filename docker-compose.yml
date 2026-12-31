@@ -721,6 +721,7 @@ services:
       - INFLUXDB_DATABASE=${INFLUXDB_DATABASE}
       - INFLUXDB_USER_FILE=/run/secrets/influxdb_read_user
       - INFLUXDB_USER_PASSWORD_FILE=/run/secrets/influxdb_read_user_password
+      - VICTORIAMETRICS_URL=${VICTORIAMETRICS_URL:-}
       - TELEGRAM_BOT_TOKEN_FILE=/run/secrets/telegram_bot_token
       - TELEGRAM_CHAT_ID_FILE=/run/secrets/telegram_chat_id
       - TZ=${TZ}
