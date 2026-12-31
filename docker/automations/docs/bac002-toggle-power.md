@@ -23,7 +23,7 @@ After the room reported `on`, a manual "off" is left alone. A manual "off" in th
 
 `bac002-restore-state` reads the same thermostat and writes its wanted settings back after a restart. It must not take the "off" of this bot for a wish. So after this bot wrote "off", or after a start of the service, it stores "off" as the wanted power only:
 
-- after a reading said `on`,
+- after a reading said `on` (one from the first 30 s after the start, before the contacts report, does not count),
 - after an "off" from Home Assistant (a write that no bot sent), or
 - after 8 min of readings with closed contacts (`offSettleMs`) and 2 min without an "on" write (`onQuietMs`). Late readings make the tries of this bot take longer than 8 min, so the restore bot also waits for the writes to end. A stop in the readings or in their arrival starts the 8 min again.
 
@@ -31,7 +31,7 @@ The stored power has its own age. An "off" that is not stored does not keep an o
 
 A window or door that is open for less than 30 s brings no "off" of this bot, so a manual "off" right after it is stored as usual.
 
-Readings can stop for a short time while this bot tries to switch the room on. The restore bot then waits 30 s before it writes anything back. When the room reports `on` after an "on" write in that wait, later changes of the power with closed contacts are a person's: the restore bot keeps the last one. It does not do this when the clock of the unit is wrong, because then the unit did restart.
+Readings can stop for a short time while this bot tries to switch the room on. The restore bot then waits 30 s before it writes anything back. When the room reports `on` after an "on" write in that wait, later changes of the power with closed contacts are a person's: the restore bot keeps the last one. It does not do this when the clock of the unit was wrong, also if it is set right again during the wait, because then the unit did restart. An "on" or "off" from Home Assistant in the wait, with all contacts closed, is always kept.
 
 A room that a person switched off before the window was open stays "off": that was already stored. A manual "off" at the panel while a window or door is open, or after the close but before the room reported `on`, is stored only after the 8 min. When the unit restarts in that time, the room is switched on again.
 

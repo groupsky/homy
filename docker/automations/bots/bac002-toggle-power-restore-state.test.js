@@ -326,6 +326,67 @@ describe('bac002-toggle-power with bac002-restore-state on one thermostat', () =
       expect(unit.power).toBe('on')
     })
 
+    it('does not take an earlier "on" command again after a manual "off" replaced it', () => {
+      mqtt.publish(WRITE, { power: 'on' })
+      run(2 * SECOND)
+      unit.power = 'off'
+      run(2 * SECOND)
+      openWindow()
+
+      // The unit restarts and loads "on" from its panel
+      run(23 * SECOND, { silent: true })
+      unit.power = 'on'
+      run(2 * MINUTE)
+
+      expect(restoreCache.wanted.power).toBe('off')
+      expect(unit.power).toBe('off')
+    })
+
+    it('remembers a reset clock for the whole write-back, also after the clock is set right', () => {
+      openWindow()
+      takesWrite = () => false
+      run(5 * SECOND)
+      takesWrite = () => true
+      // The first reading after the restart shows the reset clock
+      jest.setSystemTime(clock)
+      mqtt.publish(CONTACT, { open: false, _tz: clock })
+      mqtt.publish(READING, { ...unit, power: 'on', weekDay: 'mon', hours: 0, minutes: 0, _tz: clock })
+      clock += SECOND
+      mqtt.publish(WRITE, { power: 'on', _bot: { name: 'toggle' } })
+      run(2 * SECOND)
+      // The unit loads its panel values
+      unit.power = 'off'
+      run(2 * MINUTE)
+
+      expect(restoreCache.wanted.power).toBe('on')
+      expect(unit.power).toBe('on')
+    })
+
+    it('does not take an "on" reading from before the contacts report after a new start', () => {
+      openWindow()
+      takesWrite = ({ power }) => power !== 'on'
+      run(MINUTE)
+
+      startBots(order)
+      // A late "on" reading arrives before any contact data
+      mqtt.publish(READING, { ...unit, power: 'on', _tz: clock - SECOND })
+      run(MINUTE)
+
+      expect(restoreCache.wanted.power).toBe('on')
+    })
+
+    it.each(['off', 'on'])('keeps "%s" sent by Home Assistant while the write-back waits', (power) => {
+      unit.power = power === 'off' ? 'on' : 'off'
+      run(MINUTE)
+      run(23 * SECOND, { silent: true })
+      run(5 * SECOND)
+      mqtt.publish(WRITE, { power })
+      run(2 * MINUTE)
+
+      expect(unit.power).toBe(power)
+      expect(restoreCache.wanted.power).toBe(power)
+    })
+
     it('takes the first "on" reading after a door closed, so a manual "off" after it is stored', () => {
       windowOpen = true
       run(16 * SECOND)

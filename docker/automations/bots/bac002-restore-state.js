@@ -57,7 +57,8 @@ const timeOfDayWrong = ({ hours, minutes, _tz }) => {
  *   of this bot (a write without `_bot` is a person's, and counts at once):
  *   the contact bot's "on" can be lost, and it then sends it again for some
  *   minutes (#2121). A contact that was open too short for the contact bot to
- *   write does not count. So "off" counts only after a reading said "on", or
+ *   write does not count. So "off" counts only after a reading said "on" (not
+ *   one from before the contacts report, just after the start), or
  *   after `offSettleMs` of readings with closed contacts and `onQuietMs`
  *   without an "on" write: late readings make the contact bot's
  *   tries take longer, so only the end of its writes shows that it has given up.
@@ -82,6 +83,10 @@ const timeOfDayWrong = ({ hours, minutes, _tz }) => {
  *   differs after the last write is logged and not written again; later readings are stored as usual.
  * - Known limit: a value the unit itself changes between rounds looks like a
  *   person's change, so it is kept.
+ *   A power that a person sends from Home Assistant while the write-back
+ *   waits, with every contact closed, replaces the stored one. After the clock
+ *   showed a restart, readings do not change the stored power until the rounds
+ *   end. A manual "off" also cancels the effect of an earlier "on" command.
  * - No write without stored state, or when it was last seen more than
  *   `maxStateAgeMs` before the restart. No power write unless every contact is
  *   fresh and closed, and the power was stored within
@@ -131,6 +136,7 @@ module.exports = (name, {
     const contacts = watchInputAge({ inputs: switches.map((_, index) => index), maxAgeMs: maxInputAgeMs })
     const contactsClosed = () => contacts.isFresh() && contactOpen.every((open) => open === false)
 
+    const startedAt = Date.now()
     let lastReadingAt = null
     let clockWasWrong = false
     let closedBefore = false
@@ -148,6 +154,10 @@ module.exports = (name, {
     let restoreAfter = null
     // While a write-back waits: the unit showed "on" after an "on" write
     let onTaken = false
+    // The clock proved that the unit restarted. Kept for the whole write-back,
+    // because bac002-sync-clock sets the clock right before the unit has loaded
+    // its settings.
+    let clockReset = false
     // The value the unit showed for each field at the latest write, and the
     // number of writes for this restart
     let written = null
@@ -167,6 +177,13 @@ module.exports = (name, {
     // A state stored without a power time is as old as the whole state
     if (persistedCache.powerSeenAt == null) persistedCache.powerSeenAt = persistedCache.seenAt
 
+    const setPower = (power, at) => {
+      // A later "off" replaces an earlier "on" command
+      if (power === 'off' && persistedCache.wanted.power === 'on') onWriteAt = -Infinity
+      persistedCache.wanted.power = power
+      persistedCache.powerSeenAt = at
+    }
+
     // Anyone can write here, so the payload may be anything
     mqtt.subscribe(writeTopic, (payload) => {
       const power = payload?.power
@@ -182,11 +199,18 @@ module.exports = (name, {
         offWriteAt = null
         onWriteAt = Date.now()
       }
+      // While a write-back waits, readings are not stored, and the write-back
+      // must not undo what a person sends from Home Assistant
+      if (restoreAfter != null && !payload?._bot && valid('power', power) && contactsClosed()) {
+        setPower(power, Date.now())
+      }
     })
 
     const updateOffCounts = ({ power, _tz }, closed) => {
-      // An "on" from just after an "off" write may be older than its effect
-      const onIsCurrent = offWriteAt == null || _tz - offWriteAt >= confirmMs
+      // An "on" from just after an "off" write may be older than its effect. So
+      // may one from just after the start, while the contacts have not reported.
+      const onIsCurrent = (offWriteAt == null || _tz - offWriteAt >= confirmMs) &&
+        (contacts.isFresh() || _tz - startedAt >= confirmMs)
       const contactBotDone = closed && Date.now() - closedSince >= offSettleMs && Date.now() - onWriteAt >= onQuietMs
       if ((power === 'on' && onIsCurrent) || contactBotDone) offCounts = true
     }
@@ -195,6 +219,7 @@ module.exports = (name, {
       for (const field of FIELDS) {
         if (!valid(field, payload[field])) continue
         if (field === 'power' && !(powerIsWanted && (payload.power === 'on' || offCounts))) continue
+        if (field === 'power' && payload.power === 'off' && persistedCache.wanted.power === 'on') onWriteAt = -Infinity
         persistedCache.wanted[field] = payload[field]
         // The stored power has its own age: an "off" that is not stored does
         // not keep an old "on" young. Not in the cache's default: a new default
@@ -216,9 +241,7 @@ module.exports = (name, {
       if (!trusted) {
         onTaken = false
       } else if (onTaken) {
-        if (!valid('power', power)) return
-        persistedCache.wanted.power = power
-        persistedCache.powerSeenAt = _tz
+        if (valid('power', power)) setPower(power, _tz)
       } else if (power === 'on' && offWriteAt == null && Date.now() - onWriteAt < onQuietMs) {
         onTaken = true
       }
@@ -312,13 +335,17 @@ module.exports = (name, {
         console.log(`[${name}] restart seen (${signal}), writing back the wanted state in ${reloadMs / 1000} s`)
         // A restart while a write-back waits starts it over; the age check
         // stays with the first one.
-        if (restoreAfter == null) restartAt = at
+        if (restoreAfter == null) {
+          restartAt = at
+          clockReset = false
+        }
         endRounds()
         restoreAfter = at + reloadMs
         onTaken = false
       }
       if (restoreAfter != null) {
-        followPerson(payload, closed && !wrong)
+        if (wrong) clockReset = true
+        followPerson(payload, closed && !wrong && !clockReset)
         if (at >= restoreAfter) restore(payload)
         return
       }
