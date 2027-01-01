@@ -264,15 +264,14 @@ For services with Docker HEALTHCHECK in Dockerfile, validate the container healt
 
 ### Version Consistency Checks
 
-**For services with package.json:**
+**For services with an `.nvmrc`** (Stage 4A, in short):
 ```yaml
-- name: Check version consistency
+- name: Check .nvmrc and Dockerfile versions match
   working-directory: docker/service-name
   run: |
-    DOCKER_VERSION=$(grep 'LABEL version=' Dockerfile | cut -d'"' -f2)
-    PACKAGE_VERSION=$(node -p "require('./package.json').version")
-    if [ "$DOCKER_VERSION" != "$PACKAGE_VERSION" ]; then
-      echo "Version mismatch: Dockerfile=$DOCKER_VERSION, package.json=$PACKAGE_VERSION"
+    # DOCKERFILE_VERSION: the Node.js version of the last FROM line
+    if [ "$NVMRC_VERSION" != "$DOCKERFILE_VERSION" ]; then
+      echo "::error::Version mismatch detected!"
       exit 1
     fi
 ```
@@ -680,7 +679,7 @@ To ensure tests pass before merge, add these required status checks:
    - `Test Telegram Bridge / test`
 
 **Performance Benefits:**
-- 50-60% faster than dockerized unit tests in ci-unified.yml
+- 50-60% faster than the former dockerized unit tests
 - Eliminates Docker image load overhead
 - Direct npm execution with proper caching
 
@@ -724,19 +723,10 @@ The pipeline consists of 7 sequential stages with parallel execution within stag
                  │
                  v
 ┌─────────────────────────────────────────────────────────────────┐
-│ Stage 3.5: Pull Images for Testing (Parallel, max 10)           │
-│ - Pull existing images from GHCR for test-only changes          │
-│ - Retag from base SHA to current SHA                            │
-│ - Save as artifacts (same format as Stage 3)                    │
-│ - Enables testing without unnecessary rebuilds                  │
-└────────────────┬────────────────────────────────────────────────┘
-                 │
-                 v
-┌─────────────────────────────────────────────────────────────────┐
-│ Stage 4: Tests (4 parallel jobs)                                │
-│ 4A: Version Check  4B: Unit Tests  4C: Health Checks  4D: MQTT  │
-│ - Dockerfile vs    - npm test      - Container      - Lights    │
-│   package.json                        health          integration│
+│ Stage 4: Tests (3 parallel jobs)                                │
+│ 4A: Version Check      4C: Health Checks     4D: MQTT           │
+│ - Dockerfile vs        - Container health    - Lights           │
+│   .nvmrc                                       integration      │
 │ - All jobs must pass for promotion to succeed                   │
 └────────────────┬────────────────────────────────────────────────┘
                  │
@@ -875,16 +865,18 @@ DELIMITER="EOF_$(openssl rand -hex 8)"
 - Summary **always generated** with clear explanation
 - Better user experience and CI visibility
 
-### Stage 3.5: Pull Images for Testing
+### Test-only changes
 
-**Purpose**: Optimize CI performance for test-only changes by pulling existing images instead of rebuilding.
+**Purpose**: Optimize CI performance for test-only changes by keeping the existing image instead of rebuilding it.
 
-**When Stage 3.5 Runs:**
+There is no stage or job of its own for this.
 
-Stage 3.5 activates when the change detection logic identifies services with **test-only changes**:
+**When it applies:**
+
+The change detection logic identifies services with **test-only changes**:
 - Only test files modified (`*.test.js`, `*.spec.ts`, `__tests__/*`)
 - Only test configuration changed (`jest.config.js`, `jest.setup.js`)
-- Only `devDependencies` changed in `package.json`
+- Meant to count too, but does not work today: only `devDependencies` changed in `package.json` (see Special Handling)
 - **AND** the service image exists at the base SHA in GHCR
 
 **How It Works:**
@@ -902,24 +894,11 @@ Stage 3.5 activates when the change detection logic identifies services with **t
    }
    ```
 
-2. **Pull Phase** (Stage 3.5):
-   ```yaml
-   # Pull existing image from base SHA
-   docker pull ghcr.io/groupsky/homy/automations:abc123 # base SHA
+2. **No build** (Stage 3): the service is not in the build matrix, so it gets no new image and no health check.
+   Its unit tests run in its standalone workflow.
 
-   # Retag to current SHA for artifact compatibility
-   docker tag ghcr.io/groupsky/homy/automations:abc123 \
-              ghcr.io/groupsky/homy/automations:def456 # current SHA
-
-   # Save as artifact (identical format to Stage 3)
-   docker save ghcr.io/groupsky/homy/automations:def456 -o automations.tar
-   sha256sum automations.tar > automations.tar.sha256
-   ```
-
-3. **Test Phase** (Stage 4):
-   - Tests download artifacts from **either** Stage 3 or Stage 3.5
-   - Artifact format is identical, so tests work transparently
-   - No changes needed to test jobs
+3. **Tag** (Stage 5B): on master, the image of the base commit gets the tags of the new commit, as for every service
+   that was not built.
 
 **Test Pattern Detection:**
 
@@ -939,7 +918,7 @@ const TEST_FILE_PATTERNS = [
 ```
 
 **Special Handling:**
-- **package.json changes**: Only test-only if ONLY `devDependencies` changed
+- **package.json changes**: Always a rebuild today. The script is meant to accept a change of ONLY `devDependencies`, but it looks for the file in its own directory, does not find it, and treats the change as production code
   - Changes to `dependencies`, `scripts`, `version`, `main`, etc. trigger rebuild
   - Script parses JSON to compare base vs. current versions
 - **Mixed changes**: Any production file change forces full rebuild
@@ -947,7 +926,7 @@ const TEST_FILE_PATTERNS = [
 
 **Performance Benefits:**
 
-| Scenario | Without Stage 3.5 | With Stage 3.5 | Time Saved |
+| Scenario | With a rebuild | Without a rebuild | Time Saved |
 |----------|-------------------|----------------|------------|
 | Test-only change (1 service) | ~7 min | ~3 min | 57% |
 | Test-only change (3 services) | ~12 min | ~5 min | 58% |
@@ -968,9 +947,9 @@ git push
 # CI Behavior:
 # ✅ Stage 1: Detects test-only change → adds to toPullForTesting
 # ⏩ Stage 3: Skipped (no rebuild needed)
-# ✅ Stage 3.5: Pulls existing image, saves as artifact
-# ✅ Stage 4: Runs new tests against pulled image
-# ✅ Stage 5: Retagging (no new image to push)
+# ✅ Stage 4: Version check, and the lights test with the :latest images (no health check)
+# ✅ test-automations.yml: Runs the new tests
+# ✅ Stage 5B: On master, tags the existing image (no new image to push)
 ```
 
 **Scenario 2: Update Jest configuration**
@@ -980,9 +959,8 @@ vim docker/telegram-bridge/jest.config.js
 
 # CI Behavior:
 # ✅ Test-only change detected
-# ✅ Pulls existing telegram-bridge image
-# ✅ Runs tests with new configuration
-# ✅ Promotes if tests pass
+# ✅ Keeps the existing telegram-bridge image
+# ✅ test-telegram-bridge.yml: Runs tests with new configuration
 ```
 
 **Scenario 3: Update devDependencies only**
@@ -992,11 +970,12 @@ vim docker/mqtt-influx/package.json
 # Only changed: "jest": "^29.0.0" → "jest": "^29.7.0" in devDependencies
 
 # CI Behavior:
-# ✅ Detects package.json change
-# ✅ Parses JSON to verify only devDependencies changed
-# ✅ Classified as test-only change
-# ✅ Pulls existing image and runs tests
+# ❌ NOT test-only today (see Special Handling)
+# ✅ Stage 3: Full rebuild
+# ✅ test-mqtt-influx.yml: Runs the tests
 ```
+
+A changed `package-lock.json` causes a rebuild too: it is not on the list of test files.
 
 **Scenario 4: Mixed changes (NOT test-only)**
 ```bash
@@ -1006,52 +985,12 @@ vim docker/automations/bots/irrigation.test.js  # Test
 
 # CI Behavior:
 # ❌ NOT test-only (production code changed)
-# ✅ Stage 3: Full rebuild
-# ✅ Stage 4: Run tests
-# ✅ Stage 5: Push new image
+# ✅ Stage 3: Full rebuild, pushes the :sha image
+# ✅ Stage 4: Version check and lights test (automations has no HEALTHCHECK); test-automations.yml runs the unit tests
+# ✅ Stage 5A: On master, tags the new image as :latest
 ```
 
-**Artifact Compatibility:**
-
-Stage 3.5 produces **identical artifact format** to Stage 3:
-- **Artifact name**: `service-<service-name>`
-- **Contents**:
-  - `<service-name>.tar` - Docker image tarball
-  - `<service-name>.tar.sha256` - SHA-256 checksum
-- **Image tag**: Current SHA (not base SHA)
-- **Retention**: 2 days
-
-This ensures Stage 4 test jobs can consume artifacts from either source without modification.
-
-**Error Handling:**
-
-1. **Base image not found in GHCR**:
-   ```
-   Error: ghcr.io/groupsky/homy/automations:abc123 not found
-   ```
-   - **Cause**: Base SHA image doesn't exist (possibly deleted or never built)
-   - **Solution**: Fallback to rebuild (already handled by detection logic)
-
-2. **Image pull failed (transient)**:
-   ```
-   Error: manifest unknown
-   ```
-   - **Retry logic**: 3 attempts with exponential backoff (2s, 4s delays)
-   - **Fallback**: Job fails, but build-app-images will rebuild service
-
-3. **Artifact too large**:
-   ```
-   Error: Image size exceeds 500MB limit
-   ```
-   - **Validation**: Size check before artifact upload
-   - **Solution**: Image optimization or increase limit
-
-**Monitoring:**
-
-Check Stage 3.5 effectiveness in workflow summary:
-- **Services to Pull for Testing**: Shows count of test-only services
-- **Stage 3.5 Status**: ✅ (success), ⏩ (skipped), or ❌ (failed)
-- **Duration**: Typical pull time ~30s per service
+When the image of the base commit is not in GHCR, the service is built after all.
 
 ### Security Model: Least Token Rights
 
@@ -1074,19 +1013,19 @@ The `:latest` tag promotion is **test-gated**, meaning it only occurs after ALL 
 ```yaml
 # Stage 5A: Push Built Images
 push-built-images:
-  needs: [detect-changes, build-app-images, version-consistency-check, unit-tests, healthcheck-tests, lights-integration-test]
+  needs: [detect-changes, build-app-images, version-consistency-check, healthcheck-tests, lights-integration-test]
   # ↑ Depends on ALL test jobs
 
 # Stage 5B: Retag Unchanged Images
 retag-unchanged-images:
-  needs: [detect-changes, version-consistency-check, unit-tests, healthcheck-tests, lights-integration-test]
+  needs: [detect-changes, build-app-images, version-consistency-check, healthcheck-tests, lights-integration-test, wait-for-base-run]
   # ↑ Also depends on ALL test jobs
 ```
 
 **Stage 4 Test Jobs:**
 
-1. **Stage 4A: Version Consistency Check** - Validates that `package.json` and Dockerfile `LABEL version` match for services with package.json
-2. **Stage 4B: Unit Tests** - Runs `npm test` for services with test suites (automations, modbus-serial, telegram-bridge, automation-events-processor, sunseeker-monitoring)
+1. **Stage 4A: Version Consistency Check** - Validates that `.nvmrc` and the Node.js version of the last `FROM` in the Dockerfile match, for services that have both
+2. **No Stage 4B** - Unit tests run in the standalone `test-*.yml` workflows. They do not hold back the `:latest` tag
 3. **Stage 4C: Healthcheck Tests** - Validates Docker HEALTHCHECK functionality by starting containers and verifying healthy status
 4. **Stage 4D: Lights Integration Test** - MQTT integration testing between automations, features, and broker services using docker/test suite
 
@@ -1095,12 +1034,12 @@ retag-unchanged-images:
 - ❌ Broken builds being tagged as `:latest`
 - ❌ Version inconsistencies in production
 - ❌ Failed health checks reaching deployment
-- ❌ Untested code being promoted
+- ❌ Images that fail the lights test being promoted
 
 **What This Allows:**
 
 - ✅ `:sha` tags pushed immediately (for debugging)
-- ✅ Test failures block promotion but preserve artifacts
+- ✅ Test failures block promotion but the `:sha` images stay in GHCR
 - ✅ Retag operations respect test results
 - ✅ Rollback to last known-good `:latest`
 
@@ -1121,7 +1060,7 @@ retag-unchanged-images:
 
 **When Stage 4D Runs**:
 - Triggered when changes detected in `automations`, `broker`, or `features` services
-- Runs in parallel with other Stage 4 tests (4A, 4B, 4C)
+- Runs in parallel with other Stage 4 tests (4A, 4C)
 - Uses Node.js version from `docker/test/.nvmrc` with npm cache enabled
 - Test dependencies installed from `docker/test/package-lock.json`
 
@@ -1240,7 +1179,7 @@ Stage 1 uses TypeScript-based detection (`.github/scripts/detect-changes/`) with
 ```typescript
 // Simplified logic flow
 if (serviceDockerfileChanged || serviceCodeChanged) {
-  if (!imageExistsInGHCR(sha)) {
+  if (!isTestOnlyChange(service) || !imageExistsInGHCR(baseSha)) {
     to_build.push(service);
   }
 
@@ -1309,12 +1248,13 @@ ERROR: pull access denied for xyz
 **Problem: "Version consistency check failed"**
 
 ```
-Version mismatch: Dockerfile=1.2.3, package.json=1.2.4
+  .nvmrc:     18.20.8
+  Dockerfile: 22.1.0
 ```
 
 **Solution:**
-1. Update Dockerfile LABEL version to match package.json
-2. Or update package.json to match Dockerfile
+1. Update the `FROM` line in the Dockerfile to match `.nvmrc`
+2. Or update `.nvmrc` to match the Dockerfile
 3. Versions must be identical
 
 **Problem: "Healthcheck timeout"**
@@ -1335,7 +1275,7 @@ Container still in 'starting' state after 35s
 
 **Checklist:**
 1. Is this a master branch push? (PRs don't get :latest)
-2. Did ALL test jobs pass? (Check Stage 4A, 4B, 4C)
+2. Did ALL test jobs pass? (Check Stage 4A, 4C, 4D)
 3. Check Stage 5 logs for push errors
 4. Verify `packages:write` permission granted
 
