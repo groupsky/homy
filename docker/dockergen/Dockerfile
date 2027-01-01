@@ -1,1 +1,1 @@
-FROM ghcr.io/groupsky/homy/dockergen:0.17.2
+FROM ghcr.io/groupsky/homy/dockergen:0.18.0
