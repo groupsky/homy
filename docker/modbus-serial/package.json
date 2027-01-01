@@ -23,7 +23,7 @@
   },
   "devDependencies": {
     "jest": "^30.5.2",
-    "js-yaml": "^5.5.0",
+    "js-yaml": "^5.5.1",
     "msw": "^3.0.8",
     "nunjucks": "^3.2.4"
   }
