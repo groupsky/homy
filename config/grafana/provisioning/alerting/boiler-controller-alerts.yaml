@@ -118,7 +118,9 @@ groups:
       #   * The 20 min lookback is tied to the controller's 15 min heartbeat.
       #     boiler-controller.js publishes automation_status only when the decision
       #     or reason CHANGES, plus a heartbeat every 15 min that repeats
-      #     lastDecisionReason. A window shorter than 15 min usually cannot bridge
+      #     lastDecisionReason. Since #2109 it also publishes when the bath numbers
+      #     or the draw flag change, at most once a minute; that only adds points
+      #     between heartbeats in a draw. A window shorter than 15 min usually cannot bridge
       #     two consecutive heartbeats, so one real emergency episode is torn into
       #     fragments and the rule fires on sub-minute alignment luck rather than on
       #     duration. 20 min is the smallest window that exceeds the heartbeat. It

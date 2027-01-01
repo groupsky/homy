@@ -1,6 +1,7 @@
 const { watchInputAge, DEFAULT_MAX_INPUT_AGE_MS } = require('../lib/input-age')
 const telegramAlert = require('../lib/telegram-alert')
 const boilerTank = require('../lib/boiler-tank')
+const boilerDraw = require('../lib/boiler-draw')
 const boilerUsage = require('../lib/boiler-usage')
 const boilerPlan = require('../lib/boiler-plan')
 
@@ -111,6 +112,18 @@ module.exports = (name, {
   drawWindowMinutes = 10,
   // A draw that has not started the element within this time is dropped.
   drawLatchMinutes = 30,
+  // "Water is running now" (#2109), only published, never used to switch the
+  // element; see lib/boiler-draw.js. It starts on a fall of `drawDropK` within
+  // `drawWindowMinutes` of the top or the bottom, and ends when neither has a
+  // new lowest reading, or has fallen by another `drawFallK`, for
+  // `drawEndMinutes`.
+  drawFallK = 0.3,
+  drawEndMinutes = 3,
+  // The status also goes out when the usable litres differ this much from the
+  // last ones sent, or the draw flag changed, but not sooner than
+  // `statusMinIntervalMs` after the last status (#2109).
+  statusLitresStep = 10,
+  statusMinIntervalMs = 60 * 1000,
   // Load gate (#1987): the element does not start while phase A's recent mean
   // current plus the element's own current is at or over the phase limit.
   // The element is on phase A. The gate is off without the topic.
@@ -208,6 +221,7 @@ module.exports = (name, {
     this.onDisable = () => {
       temperatures.stop()
       for (const timer of timers) clearInterval(timer)
+      clearTimeout(statusCheckTimer)
       persistedCache.externalOnSince = null
       setPlanRun(null)
       if (contactorState || heaterOn()) {
@@ -495,6 +509,20 @@ module.exports = (name, {
         if (verbose) console.log(`[${name}] draw detected: bottom ${highest} -> ${temp}°C within ${drawWindowMinutes} min`)
       }
     }
+
+    // Is hot water running now (#2109)? For the status only.
+    const drawDetector = Number.isFinite(drawDropK)
+      ? boilerDraw.createDrawDetector({
+        sensors: ['top', 'bottom'],
+        startK: drawDropK,
+        startWindowMs: drawWindowMs,
+        fallK: drawFallK,
+        endMs: drawEndMinutes * 60 * 1000,
+        maxGapMs: maxInputAgeMs
+      })
+      : null
+    // null: old or missing readings, or no draw detection configured
+    const drawRunning = () => drawDetector && freshTemps() ? drawDetector.isRunning() : null
 
     // Use configured topics (with fallbacks for backward compatibility)
     const finalControlModeStatusTopic = controlModeStatusTopic || controlModeTopic.replace('/set', '/status')
@@ -1220,9 +1248,53 @@ module.exports = (name, {
       load: loadStatus(),
       loadWaitSince,
       ...bathStatus(),
+      drawRunning: drawRunning(),
       ...usageStatus(),
       ...(planOn && { plan: planStatus() })
     })
+
+    // Every status goes out here, so the last numbers sent are known.
+    let lastStatus = null // { at, usableLitres, drawRunning }
+    const sendStatus = (status) => {
+      const previous = lastStatus
+      const sent = { at: Date.now(), usableLitres: status.usableLitres, drawRunning: status.drawRunning }
+      lastStatus = sent
+      Promise.resolve(mqtt.publish(finalAutomationStatusTopic, status)).catch((err) => {
+        // It did not go out: the next check compares with the numbers that
+        // did, so it sends again (undefined, when none did: always a change)
+        sent.usableLitres = previous?.usableLitres
+        sent.drawRunning = previous?.drawRunning
+        if (verbose) console.error(`[${name}] status not sent:`, err)
+      })
+    }
+
+    // The status on change (#2109): a reading asks for a check, and the check
+    // sends the status when the numbers changed enough. It only publishes: it
+    // makes no decision and sends no relay command. The check waits for the
+    // other reading of the pair, and for the end of the minute after the last
+    // status, so a change in that minute is sent without a new reading.
+    const READING_PAIR_MS = 1000
+    let statusCheckTimer = null
+    const statusChanged = () => {
+      const { usableLitres } = bathStatus()
+      if (drawRunning() !== lastStatus.drawRunning) return true
+      if (usableLitres === null || lastStatus.usableLitres === null) return usableLitres !== lastStatus.usableLitres
+      return Math.abs(usableLitres - lastStatus.usableLitres) >= statusLitresStep
+    }
+    const scheduleStatusCheck = () => {
+      // Before the first status there is nothing to compare; it comes soon
+      if (statusCheckTimer !== null || lastStatus === null) return
+      const wait = Math.min(lastStatus.at + statusMinIntervalMs - Date.now(), statusMinIntervalMs)
+      statusCheckTimer = setTimeout(() => {
+        statusCheckTimer = null
+        // Another status may have gone out while this check waited
+        const age = Date.now() - lastStatus.at
+        // A negative age: the clock was set back, so the minute is not known
+        if (age >= 0 && age < statusMinIntervalMs) scheduleStatusCheck()
+        else if (statusChanged()) sendStatus(automationStatus())
+      }, Math.max(wait, READING_PAIR_MS))
+      statusCheckTimer.unref?.()
+    }
 
     const updateHeaterState = () => {
       if (waitingForContactor()) return
@@ -1269,7 +1341,7 @@ module.exports = (name, {
         })
 
         // Publish status for monitoring
-        mqtt.publish(finalAutomationStatusTopic, automationStatus())
+        sendStatus(automationStatus())
 
         // Publish control mode status
         publishControlModeStatus()
@@ -1283,6 +1355,7 @@ module.exports = (name, {
       maxAgeMs: maxInputAgeMs,
       onChange: (stale) => {
         updateHeaterState()
+        scheduleStatusCheck()
         alert(name, stale
           ? `⚠️ ${name}: no boiler temperature for ${minutes} min. In automatic mode the element is off until it returns.`
           : `✅ ${name}: boiler temperature is back. Normal control again.`)
@@ -1299,9 +1372,12 @@ module.exports = (name, {
         const temp = typeof payload === 'object' ? payload.state : payload
         if (typeof temp === 'number' && !isNaN(temp)) {
           currentState.temperatureTop = temp
+          // Before temperatures.seen: that can send a status at once
+          drawDetector?.seen('top', temp, readingTime(payload), Date.now())
           temperatures.seen('top', readingTime(payload))
           readAt.top = readingTime(payload)
           updateHeaterState()
+          scheduleStatusCheck()
         }
       } catch (err) {
         if (verbose) {
@@ -1315,10 +1391,12 @@ module.exports = (name, {
         const temp = typeof payload === 'object' ? payload.state : payload
         if (typeof temp === 'number' && !isNaN(temp)) {
           currentState.temperatureBottom = temp
+          drawDetector?.seen('bottom', temp, readingTime(payload), Date.now())
           temperatures.seen('bottom', readingTime(payload))
           readAt.bottom = readingTime(payload)
           bottomSeen(temp, readingTime(payload))
           updateHeaterState()
+          scheduleStatusCheck()
         }
       } catch (err) {
         if (verbose) {
@@ -1475,7 +1553,7 @@ module.exports = (name, {
         if (verbose) console.log(`[${name}] evening baths override: ${JSON.stringify(persistedCache.eveningOverride)}`)
         publishOverride()
         updateHeaterState()
-        mqtt.publish(finalAutomationStatusTopic, automationStatus())
+        sendStatus(automationStatus())
       })
     }
 
@@ -1606,7 +1684,7 @@ module.exports = (name, {
     // Periodic heartbeat to ensure service health monitoring
     // A full status even when nothing changed. Monitoring needs a point now
     // and then, and the events processor drops a status without a reason.
-    const publishStatus = (fallbackReason, extra) => mqtt.publish(finalAutomationStatusTopic, {
+    const publishStatus = (fallbackReason, extra) => sendStatus({
       ...automationStatus(),
       reason: currentState.lastDecisionReason || fallbackReason,
       lastDecision: currentState.lastDecision,
@@ -1654,6 +1732,10 @@ module.exports = (name, {
         drawDropK,
         drawWindowMinutes,
         drawLatchMinutes,
+        drawFallK,
+        drawEndMinutes,
+        statusLitresStep,
+        statusMinIntervalMs: statusMinIntervalMs / 1000 + ' seconds',
         mainMeterTopic,
         phaseLimitA,
         elementCurrentA,
