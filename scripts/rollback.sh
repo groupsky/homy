@@ -111,6 +111,16 @@ mkdir -p "$PROJECT_DIR/logs"
 # Setup emergency restart trap
 setup_emergency_restart
 
+# Send the last notice of the run. EMERGENCY_NOTICE (what the trap would send) is
+# dropped first, so there is only one. The callers exit after it, so a signal is
+# ignored from here on: it must not cut the notice off.
+# Usage: final_notice "message"
+final_notice() {
+    trap '' INT TERM HUP
+    EMERGENCY_NOTICE=""
+    notify "$1"
+}
+
 # Load secrets for notifications (optional)
 load_notification_secrets
 
@@ -184,15 +194,21 @@ fi
 
 # Stop current services
 log "Stopping services..."
-dc_run stop
+# Before the stop: one that fails or is interrupted has stopped a part of them.
+# dc_timeout runs it in its own process group, so Ctrl-C does not cut it off:
+# docker would go on stopping a slow container (influxdb) in the background, and
+# the start after it would skip that one as still running.
 mark_services_stopped
+EMERGENCY_NOTICE="CRITICAL: Rollback to $BACKUP_NAME stopped while stopping the services. Nothing was restored."
+dc_timeout stop
 
 # Restore database backup using restore.sh (services already stopped, don't start after)
 log "Restoring databases from backup: $BACKUP_NAME"
+EMERGENCY_NOTICE="CRITICAL: Rollback to $BACKUP_NAME stopped during the restore. The databases may be only partly restored."
 if ! "$SCRIPT_DIR/restore.sh" --yes --quiet --no-lock "$BACKUP_NAME"; then
     error "Backup restoration failed"
     log "Attempting to start services without database restoration..."
-    notify "CRITICAL: Rollback backup restoration failed. Attempting service recovery..."
+    final_notice "CRITICAL: Rollback backup restoration failed. Attempting service recovery..."
     # Start the existing containers again - better than leaving the system down.
     # `start`, not `up`: up would recreate them from the current compose files
     dc_timeout start || true
@@ -201,13 +217,14 @@ if ! "$SCRIPT_DIR/restore.sh" --yes --quiet --no-lock "$BACKUP_NAME"; then
     exit 1
 fi
 log "Database restoration complete"
+EMERGENCY_NOTICE="CRITICAL: Rollback to $BACKUP_NAME stopped after the restore: the databases are restored, but the previous version was not started."
 
 # Reset code to previous commit if we know the version
 if [ "$PREV_VERSION" != "latest" ]; then
     log "Resetting code to previous version..."
     if ! checkout_git_version "$PREV_VERSION" "$ROLLBACK_LOG"; then
         error "Could not check out $PREV_VERSION; the databases are already restored"
-        notify "CRITICAL: Rollback to $BACKUP_NAME FAILED - databases restored, but the code checkout failed. Starting the existing containers again."
+        final_notice "CRITICAL: Rollback to $BACKUP_NAME FAILED - databases restored, but the code checkout failed. Starting the existing containers again."
         # The EXIT trap starts the existing containers
         exit 1
     fi
@@ -230,6 +247,7 @@ fi
 
 # Start services
 log "Starting services with previous version..."
+EMERGENCY_NOTICE="CRITICAL: Rollback to $BACKUP_NAME stopped while starting the previous version: the databases are restored, and the previous version may be partly or fully started. Check the services and $(basename "$VERSION_FILE")."
 if ! COMPOSE_FILE="$(compose_base_files)" dc_timeout up -d --no-build --pull never 2>&1 | tee_log "$ROLLBACK_LOG"; then
     error "Starting the previous version failed; starting the containers that exist"
     # The containers up did not reach are still stopped. `start` runs them on
@@ -244,13 +262,16 @@ if ! COMPOSE_FILE="$(compose_base_files)" dc_timeout up -d --no-build --pull nev
     fi
     # Tried already: keep the EXIT trap from starting them a second time
     mark_services_running
+    # Held for the trap until it is sent: a signal may come during the ps
+    EMERGENCY_NOTICE="CRITICAL: Rollback to $BACKUP_NAME FAILED - the databases are restored, but the previous version did not start. $START_NOTE"
     log "Services status:"
     dc_run ps -a 2>&1 | tee_log "$ROLLBACK_LOG" || true
-    notify "CRITICAL: Rollback to $BACKUP_NAME FAILED - the databases are restored, but the previous version did not start. $START_NOTE"
+    final_notice "$EMERGENCY_NOTICE"
     log "Manual intervention required. Check the services, then docs/DEPLOYMENT.md (rollback.sh)."
     exit 1
 fi
 mark_services_running
+EMERGENCY_NOTICE="CRITICAL: Rollback to $BACKUP_NAME stopped before its health check was done: the databases are restored and the previous version was started. Check the services and $(basename "$VERSION_FILE")."
 
 # Health gate over the whole stack (it was all restarted)
 log "Verifying rollback health..."
@@ -259,7 +280,7 @@ if wait_for_health; then
     if ! save_deployed_version "$PREV_VERSION"; then
         # The next deploy would compare against the wrong version
         error "The rollback is done and healthy, but write the version by hand: echo $PREV_VERSION > $VERSION_FILE"
-        notify "Rollback to $BACKUP_NAME is done and healthy, but the version could not be recorded. Write $PREV_VERSION to $(basename "$VERSION_FILE") by hand before the next deploy."
+        final_notice "Rollback to $BACKUP_NAME is done and healthy, but the version could not be recorded. Write $PREV_VERSION to $(basename "$VERSION_FILE") by hand before the next deploy."
         exit 1
     fi
 
@@ -267,13 +288,13 @@ if wait_for_health; then
     log ""
     log "Services are healthy."
 
-    notify "Rollback completed successfully to $BACKUP_NAME (version: $(format_version_short "$PREV_VERSION"))"
+    final_notice "Rollback completed successfully to $BACKUP_NAME (version: $(format_version_short "$PREV_VERSION"))"
 else
     error "Rollback health check failed"
     log "Services status:"
     dc_run ps 2>&1 | tee_log "$ROLLBACK_LOG" || true
 
-    notify "CRITICAL: Rollback to $BACKUP_NAME FAILED - services unhealthy"
+    final_notice "CRITICAL: Rollback to $BACKUP_NAME FAILED - services unhealthy"
 
     log ""
     log "IMPORTANT: System may be in inconsistent state."

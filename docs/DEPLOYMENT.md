@@ -134,6 +134,8 @@ The backup name is **required**. `.pre-upgrade-backup` can be weeks older than t
 
 The target version must be `latest` or a commit that exists in the local repository; otherwise it stops with an error before it stops any service. If the restore or the code checkout fails, it `start`s the existing (stopped) containers again rather than recreating them (after a failed checkout the databases are already the restored ones); the previous version is started with `up -d --no-build --pull never`, and the deploy override (whose pins point at the version being rolled back from) is deleted. After the checkout, the submodules are updated as `deploy.sh` does it; a failed submodule update is a warning.
 
+**When `rollback.sh` is interrupted** (Ctrl-C, TERM, a lost ssh connection) or `stop` fails, it starts the existing containers again with `docker compose start` (not when the previous version is up already and only its health check is left) and sends one CRITICAL message (#2143). The message says how far the rollback came, for example "Nothing was restored" or "The databases may be only partly restored", and whether the start worked. A signal takes effect when the running `docker compose` command ends. `docker compose ps` has a limit of 60 s (`STATUS_TIMEOUT`), so a hanging docker does not hold the message back.
+
 **When `up` of the previous version fails** (for example, one of its images is not on the host), `rollback.sh` runs `docker compose start` once, so the existing containers of the target version's services run again, and exits with an error. A service that only the newer version has is not in the checked-out compose file: its container stays stopped (`docker compose ps -a` lists it). A service whose image is missing has no container, so it is down too, and so can be a service that waits for it to be healthy; compose then reports the start as failed. The state is then mixed: the restored volumes hold the data of the backup (MongoDB is not one of them, see below), the code and config are those of the target version (unless that is `latest`, which changes no code), and a container that `up` did not replace still runs the newer image. `.deployed-version` is not changed. A CRITICAL message says whether the start worked; if it did not, services may be down.
 
 Read the log for the reason `up` failed and fix it (often: pull the missing image). Then run `rollback.sh` again with the **same backup**. Do not just run `up` with the old images: the newer images may already have migrated the restored data, and the old ones may not be able to read it. The second rollback restores the backup again, so what was written in between is lost.
@@ -800,7 +802,8 @@ Deploy tuning (environment of `deploy.sh`):
 | `HEALTH_STABLE_SECONDS` | 30 | A service without a healthcheck passes after running this long without a restart |
 | `HEALTH_POLL_INTERVAL` | 5 | Seconds between health checks |
 | `HEALTH_GATE_MARGIN` | 60 | Seconds added to the gate's time limit |
-| `COMPOSE_TIMEOUT` | 600 | Seconds a `docker compose up` or `start` may take ; a timeout counts as a failure |
+| `COMPOSE_TIMEOUT` | 600 | Seconds a `docker compose up` or `start`, or the `stop` of `rollback.sh`, may take ; a timeout counts as a failure |
+| `STATUS_TIMEOUT` | 60 | Seconds a `docker compose ps` may take |
 
 ### Docker Compose Dual-Mode
 

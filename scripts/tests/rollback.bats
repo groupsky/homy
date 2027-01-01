@@ -208,3 +208,140 @@ compose up"
     assert_output --partial "could not be recorded"
     assert_output --partial "$saved"
 }
+
+# --- no silent end (#2143) -----------------------------------------------------
+
+# Runs rollback.sh; $MOCK_DIR/*.sh can signal it as $ROLLBACK_PID
+rollback() {
+    run bash -c 'export ROLLBACK_PID=$$; exec scripts/rollback.sh -y 2024_01_27_120000'
+}
+
+# One notice, CRITICAL, with this text
+assert_one_critical() {
+    run cat "$MOCK_DIR/notify.log"
+    assert_equal "${#lines[@]}" 1
+    assert_output --partial "CRITICAL: Rollback to 2024_01_27_120000"
+    assert_output --partial "$1"
+}
+
+container_status() {
+    jq -r '.[0].State.Status' "$MOCK_DIR/containers.json"
+}
+
+@test "rollback.sh: a failed stop starts the containers again and is reported (#2143)" {
+    record_notices
+    # a part of the stack is stopped, then the stop fails
+    cat > "$MOCK_DIR/stop.sh" <<'EOF'
+jq 'map(.State.Status = "exited" | .State.Running = false)' "$MOCK_DIR/containers.json" > "$MOCK_DIR/c.tmp"
+mv "$MOCK_DIR/c.tmp" "$MOCK_DIR/containers.json"
+kill -KILL $PPID
+EOF
+    rollback
+    assert_failure
+    assert_equal "$(container_status)" running
+    run grep -cE "compose (run|up)" "$MOCK_DIR/calls.log"
+    assert_output 0
+    assert_one_critical "Nothing was restored. The existing containers were started again"
+}
+
+@test "rollback.sh: a signal during the stop starts the containers again and is reported (#2143)" {
+    for signal in INT TERM HUP; do
+        rm -rf "$MOCK_DIR/notify.log"
+        record_notices
+        echo "kill -$signal \$ROLLBACK_PID" > "$MOCK_DIR/stop.sh"
+        rollback
+        assert_failure
+        assert_equal "$(container_status)" running
+        assert_one_critical "stopped while stopping the services"
+    done
+}
+
+@test "rollback.sh: Ctrl-C does not cut off the stop, so the start after it reaches every container (#2143)" {
+    record_notices
+    # Ctrl-C reaches the whole process group of the terminal
+    echo 'kill -INT -- "-$ROLLBACK_PID"; sleep 1' > "$MOCK_DIR/stop.sh"
+    echo 'cp "$MOCK_DIR/containers.json" "$MOCK_DIR/before-start.json"' > "$MOCK_DIR/start.sh"
+    run setsid --wait bash -c 'export ROLLBACK_PID=$$; exec scripts/rollback.sh -y 2024_01_27_120000'
+    assert_failure
+    assert_equal "$(jq -r '.[0].State.Status' "$MOCK_DIR/before-start.json")" exited
+    assert_equal "$(container_status)" running
+    assert_one_critical "stopped while stopping the services"
+}
+
+@test "rollback.sh: a start that fails after an interrupted stop is reported (#2143)" {
+    record_notices
+    echo 'kill -TERM $ROLLBACK_PID' > "$MOCK_DIR/stop.sh"
+    touch "$MOCK_DIR/fail-start"
+    rollback
+    assert_failure
+    assert_one_critical "services may be DOWN"
+}
+
+@test "rollback.sh: a signal during up sends one CRITICAL notice (#2143)" {
+    for signal in INT TERM HUP; do
+        rm -rf "$MOCK_DIR/notify.log" "$MOCK_DIR/up-count"
+        record_notices
+        echo "kill -$signal \$ROLLBACK_PID" > "$MOCK_DIR/up.1.sh"
+        rollback
+        assert_failure
+        assert_equal "$(container_status)" running
+        assert_one_critical "the previous version may be partly or fully started"
+    done
+}
+
+@test "rollback.sh: a signal during the start after a failed up sends one CRITICAL notice (#2143)" {
+    record_notices
+    touch "$MOCK_DIR/up.1.fail"
+    echo 'kill -TERM $ROLLBACK_PID' > "$MOCK_DIR/start.sh"
+    rollback
+    assert_failure
+    assert_equal "$(container_status)" running
+    assert_one_critical "the databases are restored"
+}
+
+@test "rollback.sh: a signal after a failed up and a failed start still says that services may be down (#2143)" {
+    record_notices
+    touch "$MOCK_DIR/up.1.fail" "$MOCK_DIR/fail-start"
+    echo 'echo "kill -TERM \$ROLLBACK_PID" > "$MOCK_DIR/ps.sh"' > "$MOCK_DIR/up.1.sh"
+    rollback
+    assert_failure
+    assert_one_critical "services may be DOWN"
+}
+
+@test "rollback.sh: a signal while the last notice is sent does not cut it off or send another (#2143)" {
+    record_notices
+    sed -i '1a kill -TERM $ROLLBACK_PID; kill -INT $ROLLBACK_PID' "$MOCK_BIN/curl"
+    touch "$MOCK_DIR/up.1.fail"
+    rollback
+    assert_failure
+    assert_one_critical "the previous version did not start"
+}
+
+@test "rollback.sh: a ps that hangs does not hold back the CRITICAL notice (#2143)" {
+    record_notices
+    touch "$MOCK_DIR/up.1.fail"
+    echo 'echo "exec sleep 60" > "$MOCK_DIR/ps.sh"' > "$MOCK_DIR/start.sh"
+    export STATUS_TIMEOUT=1
+    SECONDS=0
+    rollback
+    assert_failure
+    [ "$SECONDS" -lt 30 ]
+    assert_one_critical "the previous version did not start"
+}
+
+@test "rollback.sh: a ps that hangs in the health check or before the restore is reported (#2143)" {
+    export STATUS_TIMEOUT=1
+    record_notices
+    echo 'echo "exec sleep 60" > "$MOCK_DIR/ps.sh"' > "$MOCK_DIR/up.1.sh"
+    rollback
+    assert_failure
+    assert_one_critical "services unhealthy"
+
+    rm "$MOCK_DIR/notify.log"
+    echo "exec sleep 60" > "$MOCK_DIR/ps.sh"
+    rollback
+    assert_failure
+    run cat "$MOCK_DIR/notify.log"
+    assert_output --partial "CRITICAL: Rollback backup restoration failed"
+    assert_equal "$(container_status)" running
+}
