@@ -97,6 +97,9 @@ Two optional hooks for the control topic `homy/automation/{name}/control` (the "
 
 `boiler-controller` uses both.
 
+A bot whose saved on/off file is broken starts switched off. One Telegram message names these bots; how to enable
+them again is in `docs/broken-control-file.md` (`lib/broken-control-alert.js`, #2142).
+
 ### Architecture Integration
 
 The core automation logic is built around:

@@ -12,6 +12,7 @@ module.exports = {
   bots: {
     brokenState: counter('brokenState'),
     brokenControl: counter('brokenControl'),
+    otherBrokenControl: counter('otherBrokenControl'),
     healthy: counter('healthy')
   },
   gates: {
