@@ -202,6 +202,7 @@ The CI/CD pipeline uses a hybrid approach combining the unified pipeline with st
   - **Branch protection recommended**: Configure required status checks to enforce test passage before merge
 
 - **Workflow Validation**: `test-workflows.yml` runs `actionlint` on changes in `.github/workflows/`
+  - `workflow-lint.yml` runs `zizmor` (security of the workflows, fails on High) on every pull request
 
 - **Infrastructure Validation**: `infrastructure.yml` runs on path-filtered changes + weekly schedule
   - Validates nginx config generation, proxy routing, ingress configuration
