@@ -5,7 +5,7 @@ describe('telegramAlert', () => {
   it('posts the source and message to telegram-bridge', async () => {
     const httpPost = jest.fn().mockResolvedValue({ok: true})
 
-    await telegramAlert({httpPost})('boilerController', 'hello')
+    await expect(telegramAlert({httpPost})('boilerController', 'hello')).resolves.toBe(true)
 
     expect(httpPost).toHaveBeenCalledWith('http://telegram-bridge:3000/webhook', {source: 'boilerController', message: 'hello'})
   })
@@ -22,7 +22,7 @@ describe('telegramAlert', () => {
     const errors = jest.spyOn(console, 'error').mockImplementation(() => {})
     const httpPost = jest.fn().mockRejectedValue(new Error('getaddrinfo EAI_AGAIN'))
 
-    await expect(telegramAlert({httpPost})('boilerController', 'hello')).resolves.toBeUndefined()
+    await expect(telegramAlert({httpPost})('boilerController', 'hello')).resolves.toBe(false)
 
     expect(errors.mock.calls[0].join(' ')).toContain('EAI_AGAIN')
   })
@@ -31,7 +31,7 @@ describe('telegramAlert', () => {
     const errors = jest.spyOn(console, 'error').mockImplementation(() => {})
     const httpPost = jest.fn().mockResolvedValue({ok: false, status: 502})
 
-    await telegramAlert({httpPost})('boilerController', 'hello')
+    await expect(telegramAlert({httpPost})('boilerController', 'hello')).resolves.toBe(false)
 
     expect(errors.mock.calls[0].join(' ')).toContain('502')
   })
