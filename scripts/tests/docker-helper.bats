@@ -255,6 +255,18 @@ teardown() {
     assert_equal "$result" "unknown"
 }
 
+@test "save_deployed_version: replaces a file it may not write without a question on a terminal (#2126)" {
+    [ "$(id -u)" -ne 0 ] || skip "root may write every file"
+    export HELPER="${BATS_TEST_DIRNAME}/../docker-helper.sh"
+    echo old > "$VERSION_FILE"
+    chmod 444 "$VERSION_FILE"
+
+    # script runs it on a terminal, where nobody answers
+    run timeout 10 script -qec "bash -c 'source \"\$HELPER\"; save_deployed_version new'" /dev/null < <(sleep 11)
+    assert_success
+    assert_equal "$(cat "$VERSION_FILE")" "new"
+}
+
 @test "save_previous_version and get_previous_version: roundtrip" {
     source_docker_helper "$PROJECT_DIR/docker-helper.sh"
 
