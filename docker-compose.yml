@@ -79,6 +79,8 @@ services:
       - PEERDNS=auto
       - INTERNAL_SUBNET=$VPN_SUBNET
       - ALLOWEDIPS=$INGRESS_SUBNET
+      # No QR codes in the log: they hold the keys of the clients
+      - LOG_CONFS=false
     volumes:
       - /etc/localtime:/etc/localtime:ro
       - /lib/modules:/lib/modules
