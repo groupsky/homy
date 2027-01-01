@@ -61,7 +61,7 @@ function panelThresholds (record: Record<string, unknown>): number[] {
  *   `{ id: "unit", value: "volt" }` - a per-series unit. Six dashboards here
  *   use these, and several set a unit found nowhere else in the file.
  * - `yaxes[].format` - where a legacy angular `graph` panel keeps its axis
- *   unit. `reminders.json` still has four of them. Read only inside a `yaxes`
+ *   unit. No dashboard here has one any more. Read only inside a `yaxes`
  *   array, because `format` elsewhere in a dashboard means something else
  *   entirely (an InfluxDB target's `"format": "time_series"`).
  *

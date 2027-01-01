@@ -895,7 +895,7 @@
       },
       "id": 13,
       "options": {
-        "alertInstanceLabelFilter": "",
+        "alertInstanceLabelFilter": "{grafana_folder=\"Ioniq EV\"}",
         "alertName": "",
         "dashboardAlerts": false,
         "folder": {

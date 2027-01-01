@@ -5,10 +5,10 @@ import { format, rendered } from './grafana-value-format.js';
 /**
  * The evidence for issue #1481, as a test rather than a screenshot.
  *
- * `rendered()` runs Grafana 9.5.21's own formatter, transcribed from the
+ * `rendered()` runs Grafana 13.4.0's own formatter, transcribed from the
  * deployed image's source maps - see `grafana-value-format.ts`.
  */
-describe('what Grafana 9.5.21 renders for a sub-1-bar tyre', () => {
+describe('what Grafana 13.4.0 renders for a sub-1-bar tyre', () => {
   it('renders 0.80 bar as "800.00 mbar" under pressurebar - the bug', () => {
     expect(rendered('pressurebar', 0.80, 2)).toBe('800.00 mbar');
   });
@@ -64,8 +64,8 @@ describe('SI_SCALING_UNITS', () => {
     expect(SI_SCALING_UNITS.has('suffix: km')).toBe(false);
   });
 
-  it('holds every SIPrefix unit in Grafana 9.5.21', () => {
-    expect(SI_SCALING_UNITS.size).toBe(103);
+  it('holds every SIPrefix unit in Grafana 13.4.0', () => {
+    expect(SI_SCALING_UNITS.size).toBe(110);
   });
 });
 

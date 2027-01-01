@@ -22,7 +22,8 @@ from the day it was written).
 
 ## Supported evaluator types
 
-Derived from Grafana 9.5.21 source, and deliberately **not** one flat list:
+Derived from Grafana 9.5.21 source, and deliberately **not** one flat list. All
+rules of this repository also evaluate in 13.4.0:
 
 | expression | source | accepts |
 |---|---|---|
@@ -74,7 +75,7 @@ text and the three healthy tiles beside it (issue #1481).
 
 `SI_SCALING_UNITS` in `src/lib/units.ts` is every `SIPrefix(...)` unit in
 `packages/grafana-data/src/valueFormats/categories.ts` as shipped in
-`ghcr.io/groupsky/homy/grafana:9.5.21`, read out of the source maps in that
+`ghcr.io/groupsky/homy/grafana:13.4.0`, read out of the source maps in that
 image's own `public/build`.
 
 That list is data about one image, so the pin is checked rather than merely
@@ -119,11 +120,12 @@ it never really looked at:
 | legacy axis | `yaxes[].format: "watt"` on an angular `graph` panel |
 
 Six of the twelve dashboards here use overrides, several setting a unit that
-appears nowhere else in the file; `reminders.json` still has four legacy axis
-formats. `format` is read only inside a `yaxes` array — elsewhere in a dashboard
-it means something else entirely (`"format": "time_series"` on an InfluxDB
-target). Nested row panels are walked, and dashboards in subdirectories
-(`Ioniq EV/…`) are provisioned and therefore checked.
+appears nowhere else in the file. No dashboard here has a legacy axis format any
+more; Grafana 13 has no `graph` panel. `format` is read only inside a `yaxes`
+array — elsewhere in a dashboard it means something else entirely (`"format":
+"time_series"` on an InfluxDB target). Nested row panels are walked, and
+dashboards in subdirectories (`Ioniq EV/…`) are provisioned and therefore
+checked.
 
 Unit ids are matched by `isSelfRescaling()`, which also covers Grafana's dynamic
 `si: <unit>` spelling — `"unit": "si: bar"` builds the same `SIPrefix` formatter

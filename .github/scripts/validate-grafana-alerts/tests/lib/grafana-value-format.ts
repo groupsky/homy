@@ -1,12 +1,12 @@
 /**
- * Grafana 9.5.21's value formatter, transcribed.
+ * Grafana 13.4.0's value formatter, transcribed.
  *
  * Not a model of what Grafana might do - a transcription of what the deployed
  * image does. `scaledUnits`, `toFixed`, `toFixedUnit`, `SI_PREFIXES` and
  * `SIPrefix` below are copied from
- * `packages/grafana-data/src/valueFormats/{valueFormats,symbolFormatters}.ts`
+ * `packages/grafana-data/src/valueFormats/{baseFormatters,symbolFormatters}.ts`
  * as read out of the source maps shipped in
- * `ghcr.io/groupsky/homy/grafana:9.5.21`'s own `public/build`, and the
+ * `ghcr.io/groupsky/homy/grafana:13.4.0`'s own `public/build`, and the
  * per-unit formatter table is copied from `categories.ts` in the same place.
  *
  * Grafana's `size === null | undefined -> { text: '' }` guards are the only
@@ -67,6 +67,8 @@ function getDecimalsForValue (value: number): number {
 function toFixed (value: number, decimals?: number): string {
   if (decimals === undefined) {
     decimals = getDecimalsForValue(value);
+  } else {
+    decimals = clamp(decimals, 0, 100);
   }
 
   if (value === Number.NEGATIVE_INFINITY || value === Number.POSITIVE_INFINITY) {
@@ -86,7 +88,7 @@ function toFixed (value: number, decimals?: number): string {
   const decimalPos = formatted.indexOf('.');
   const precision = decimalPos === -1 ? 0 : formatted.length - decimalPos - 1;
   if (precision < decimals) {
-    return (precision ? formatted : formatted + '.') + String(factor).slice(1, decimals - precision + 1);
+    return (precision ? formatted : formatted + '.') + '0'.repeat(decimals - precision);
   }
 
   return formatted;
