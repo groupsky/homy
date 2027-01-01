@@ -53,15 +53,17 @@ jobs:
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@0c366fd6a839edf440554fa01a7085ccba70ac98 # v6.0.1
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           fetch-depth: 0
 
       - name: Check for relevant path changes
         id: check
+        env:
+          FORCE_REBUILD: ${{ github.event.inputs.force_rebuild }}
         run: |
           # Always run on workflow_dispatch or force_rebuild
-          if [[ "${{ github.event_name }}" == "workflow_dispatch" ]] || [[ "${{ github.event.inputs.force_rebuild }}" == "true" ]]; then
+          if [[ "${{ github.event_name }}" == "workflow_dispatch" ]] || [[ "$FORCE_REBUILD" == "true" ]]; then
             echo "should_run=true" >> $GITHUB_OUTPUT
             echo "✅ Running due to manual trigger"
             exit 0
@@ -137,7 +139,7 @@ jobs:
           # the base-image, build and test stages all still skip on their own
           # conditions. Only change detection and the manifest-only retag run,
           # and a retag downloads no layers.
-          if [[ "$CHANGED" != "true" && "${{ github.event_name }}" == "push" && "${{ github.ref }}" == "refs/heads/master" ]]; then
+          if [[ "$CHANGED" != "true" && "${{ github.event_name }}" == "push" && "$GITHUB_REF" == "refs/heads/master" ]]; then
             CHANGED=true
             echo "ℹ️  No relevant path changed, but this is a master push - running so every service is tagged at this SHA"
           fi
@@ -206,7 +208,7 @@ jobs:
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@0c366fd6a839edf440554fa01a7085ccba70ac98 # v6.0.1
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           # Need full history for git diff
           fetch-depth: 0
@@ -234,6 +236,8 @@ jobs:
 
       - name: Determine base ref for comparison
         id: base-ref
+        env:
+          BASE_BRANCH: ${{ github.event.pull_request.base.ref }}
         run: |
           # Determine the git reference to compare against
           # PR: use merge-base to handle rebases correctly
@@ -244,10 +248,10 @@ jobs:
           if [ "${{ github.event_name }}" == "pull_request" ]; then
             # Use merge-base for PRs to handle rebases correctly
             # This ensures we compare against the actual divergence point
-            git fetch origin ${{ github.event.pull_request.base.ref }}
-            BASE_REF=$(git merge-base HEAD origin/${{ github.event.pull_request.base.ref }})
+            git fetch origin "$BASE_BRANCH"
+            BASE_REF=$(git merge-base HEAD "origin/$BASE_BRANCH")
             echo "Using PR merge-base: $BASE_REF"
-          elif [ "${{ github.ref }}" == "refs/heads/master" ]; then
+          elif [ "$GITHUB_REF" == "refs/heads/master" ]; then
             # The master tip before this push. In a push of several commits
             # HEAD^1 is an intermediate commit that never had a run, so it hides
             # the earlier commits' changes and has no images (issue #1549).
@@ -272,6 +276,8 @@ jobs:
 
       - name: Determine fork status
         id: fork
+        env:
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
         run: |
           # Check if this is a fork PR
           # Fork PRs cannot push to GHCR, so they need different handling
@@ -279,9 +285,9 @@ jobs:
 
           if [ "${{ github.event_name }}" == "pull_request" ]; then
             # Check if PR is from a fork
-            if [ "${{ github.event.pull_request.head.repo.full_name }}" != "${{ github.repository }}" ]; then
+            if [ "$HEAD_REPO" != "$GITHUB_REPOSITORY" ]; then
               IS_FORK=true
-              echo "Fork PR detected from ${{ github.event.pull_request.head.repo.full_name }}"
+              echo "Fork PR detected from $HEAD_REPO"
             fi
           fi
 
@@ -341,7 +347,7 @@ jobs:
           echo ""
           echo "=== Build Context ==="
           echo "Event: ${{ github.event_name }}"
-          echo "Ref: ${{ github.ref }}"
+          echo "Ref: $GITHUB_REF"
           echo "Is fork: ${{ steps.fork.outputs.is_fork }}"
           echo "Force rebuild: ${{ inputs.force_rebuild }}"
           echo "Base ref: ${{ steps.base-ref.outputs.base_ref }}"
@@ -434,7 +440,7 @@ jobs:
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@0c366fd6a839edf440554fa01a7085ccba70ac98 # v6.0.1
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
@@ -590,7 +596,7 @@ jobs:
 
                     # Send Telegram notification if configured
                     if [ -n "$TELEGRAM_TOKEN" ] && [ -n "$TELEGRAM_CHAT_ID" ]; then
-                      MESSAGE="⚠️ GHCR 503 Error Detected\n\nWorkflow: ${{ github.workflow }}\nImage: $IMAGE\nFalling back to Docker Hub build"
+                      MESSAGE="⚠️ GHCR 503 Error Detected\n\nWorkflow: $GITHUB_WORKFLOW\nImage: $IMAGE\nFalling back to Docker Hub build"
                       curl -s -X POST "https://api.telegram.org/bot${TELEGRAM_TOKEN}/sendMessage" \
                         -d chat_id="$TELEGRAM_CHAT_ID" \
                         -d text="$MESSAGE" \
@@ -681,7 +687,7 @@ jobs:
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@0c366fd6a839edf440554fa01a7085ccba70ac98 # v6.0.1
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
@@ -792,7 +798,7 @@ jobs:
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@0c366fd6a839edf440554fa01a7085ccba70ac98 # v6.0.1
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
 
       - name: Check .nvmrc and Dockerfile versions match
         working-directory: docker/${{ matrix.service }}
@@ -873,7 +879,7 @@ jobs:
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@0c366fd6a839edf440554fa01a7085ccba70ac98 # v6.0.1
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
 
       - name: Login to GitHub Container Registry
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
@@ -1026,7 +1032,7 @@ jobs:
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@0c366fd6a839edf440554fa01a7085ccba70ac98 # v6.0.1
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
@@ -1209,6 +1215,7 @@ jobs:
           # Multiple services sharing an image name run this job redundantly with
           # identical tags; imagetools create is idempotent, so this is acceptable.
           IMAGE_NAME: ${{ fromJson(needs.detect-changes.outputs.service_image_names)[matrix.service] }}
+          PR_NUMBER: ${{ github.event.inputs.pr_number }}
         run: |
           echo "=== Determining tags for ${{ matrix.service }} (image: $IMAGE_NAME) ==="
 
@@ -1218,12 +1225,12 @@ jobs:
           TAGS="$TAGS ghcr.io/groupsky/homy/$IMAGE_NAME:${SHORT_SHA:0:12}"
 
           # Add branch or latest tag
-          if [ "${{ github.ref }}" == "refs/heads/master" ]; then
+          if [ "$GITHUB_REF" == "refs/heads/master" ]; then
             TAGS="$TAGS ghcr.io/groupsky/homy/$IMAGE_NAME:latest"
             echo "Adding :latest tag (master branch)"
           else
             # Sanitize branch name for tag
-            BRANCH=$(echo "${{ github.ref }}" | sed 's/refs\/heads\///' | sed 's/[^a-zA-Z0-9_.-]/-/g' | cut -c1-100)
+            BRANCH=$(echo "$GITHUB_REF" | sed 's/refs\/heads\///' | sed 's/[^a-zA-Z0-9_.-]/-/g' | cut -c1-100)
             TAGS="$TAGS ghcr.io/groupsky/homy/$IMAGE_NAME:$BRANCH"
             echo "Adding :$BRANCH tag"
           fi
@@ -1232,9 +1239,9 @@ jobs:
           if [ "${{ github.event_name }}" == "pull_request" ]; then
             TAGS="$TAGS ghcr.io/groupsky/homy/$IMAGE_NAME:pr-${{ github.event.pull_request.number }}"
             echo "Adding :pr-${{ github.event.pull_request.number }} tag"
-          elif [ "${{ github.event_name }}" == "workflow_dispatch" ] && [ -n "${{ github.event.inputs.pr_number }}" ]; then
-            TAGS="$TAGS ghcr.io/groupsky/homy/$IMAGE_NAME:pr-${{ github.event.inputs.pr_number }}"
-            echo "Adding :pr-${{ github.event.inputs.pr_number }} tag (manual trigger)"
+          elif [ "${{ github.event_name }}" == "workflow_dispatch" ] && [ -n "$PR_NUMBER" ]; then
+            TAGS="$TAGS ghcr.io/groupsky/homy/$IMAGE_NAME:pr-$PR_NUMBER"
+            echo "Adding :pr-$PR_NUMBER tag (manual trigger)"
           fi
 
           echo "tags=$TAGS" >> $GITHUB_OUTPUT
@@ -1245,6 +1252,8 @@ jobs:
           done
 
       - name: Create additional tags
+        env:
+          TAGS: ${{ steps.tags.outputs.tags }}
         run: |
           echo "=== Creating additional tags in GHCR ==="
 
@@ -1253,7 +1262,7 @@ jobs:
 
           # Create all tags at once using imagetools
           # This is more efficient than pulling/tagging/pushing
-          for TAG in ${{ steps.tags.outputs.tags }}; do
+          for TAG in $TAGS; do
             if [ "$TAG" != "$SOURCE" ]; then
               echo "Creating tag: $TAG"
               if ! docker buildx imagetools create --tag "$TAG" "$SOURCE"; then
@@ -1361,7 +1370,7 @@ jobs:
 
     steps:
       - name: Checkout the scripts
-        uses: actions/checkout@0c366fd6a839edf440554fa01a7085ccba70ac98 # v6.0.1
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           sparse-checkout: scripts/ci
           persist-credentials: false
@@ -1535,7 +1544,7 @@ jobs:
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@0c366fd6a839edf440554fa01a7085ccba70ac98 # v6.0.1
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
@@ -1677,7 +1686,7 @@ jobs:
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@0c366fd6a839edf440554fa01a7085ccba70ac98 # v6.0.1
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
