@@ -91,14 +91,19 @@ describe('close of the InfluxDB writer', () => {
     expect(bodies[2]).toContain('v=230')
   })
 
-  it('rejects when the client gives the points up', async () => {
+  it('goes on trying while InfluxDB is away, so the time limit of the caller ends the wait', async () => {
     const influx = create()
     answer = status(503)
     influx.write(READING)
 
-    await expect(influx.close()).rejects.toThrow('1 points were not written')
+    let closed = false
+    const closing = influx.close().then(() => { closed = true })
+    while (bodies.length < 7) await nextWrite()
+    expect(closed).toBe(false)
 
-    expect(bodies).toHaveLength(6)
+    answer = status(204)
+    await closing
+    expect(bodies.at(-1)).toContain('v=230')
   }, 20000)
 
   it('sends the other batches when InfluxDB refuses one', async () => {

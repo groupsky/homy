@@ -37,16 +37,27 @@ const mapObject = (prefix, entry, point, skip = []) => {
   }
 }
 
-const MAX_RETRIES = 5
+// How long the client keeps trying to write a point, and the lines that wait for
+// a retry, as in docker/mqtt-influx/tracked-write-api.js: InfluxDB needs about
+// 2 minutes to start, so this covers a restart and a longer outage. The time ends
+// the retries, not their number, so MAX_RETRIES is a number that is never reached.
+const MAX_RETRY_TIME_MS = 60 * 60 * 1000
+const MAX_RETRIES = 1e9
+// The memory limit: the client drops the oldest lines above it, down to 70 percent
+// of the limit. It holds one hour at 8 lines per second. Measured with a full buffer
+// in a 256 MB container (2026-12-26): the process takes about 90 MB with 240-byte
+// lines (a thermostat) and about 160 MB with 2300-byte lines (an SDM630, the longest
+// reading).
+const MAX_BUFFER_LINES = 32000
 
-// The pause between two tries while close() sends the waiting points. The tries
-// then last about as long as shutdown.js waits, so InfluxDB can come back.
+// The pause between two tries while close() sends the waiting points. It goes on
+// until shutdown.js ends the wait, so InfluxDB can come back.
 const CLOSE_RETRY_MS = 800
 
 // Whether the client gives up the lines of a failed write, instead of keeping
 // them for a retry. It repeats the client's own rule (WriteApiImpl.sendBatch):
-// no retry when the retries are used up (attempt counts from 1) or for an HTTP
-// error below 429. The client counts the InfluxDB 1.x answer "hinted handoff
+// no retry when the time or the retries are used up (attempt counts from 1) or for
+// an HTTP error below 429. The client counts the InfluxDB 1.x answer "hinted handoff
 // queue not empty" as a success, and then calls writeSuccess.
 const isLost = (error, attempt) => {
   if (error instanceof HttpError && typeof error.json?.error === 'string' &&
@@ -79,6 +90,8 @@ function createInfluxWriter({
     .getWriteApi(org, bucket, 'ms', {
       defaultTags: tags,
       maxRetries: MAX_RETRIES,
+      maxRetryTime: MAX_RETRY_TIME_MS,
+      maxBufferLines: MAX_BUFFER_LINES,
       writeSuccess: (lines) => {
         pending -= lines.length
         wake()
@@ -132,8 +145,8 @@ function createInfluxWriter({
       while (pending > 0) {
         await sendAll()
         // Left are writes that started earlier and are still on their way, and
-        // points of a failed write. The client gives a point up after
-        // MAX_RETRIES, so this ends when InfluxDB answers.
+        // points of a failed write. While InfluxDB is away this does not end:
+        // the caller's time limit does.
         if (pending > 0) {
           await new Promise((resolve) => {
             wake = resolve

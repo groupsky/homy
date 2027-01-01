@@ -373,6 +373,10 @@ docker exec -it modbus-serial-secondary node cli/test-connection.js
 - Use appropriate intervals for different data types
 - Implement backoff strategies for communication failures
 
+### InfluxDB Outage
+
+A failed write is tried again for up to one hour, and up to 32000 points wait in memory meanwhile, as in `docker/mqtt-influx/tracked-write-api.js`. A stop while InfluxDB is away loses them. See `integrations/influxdb.js`.
+
 ### InfluxDB Performance
 - Write data points efficiently
 - Use appropriate data types (float vs int)

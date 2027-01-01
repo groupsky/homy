@@ -187,12 +187,13 @@ describe('influxdb close after a write that is not retried', () => {
     await closesAtOnce(close)
   })
 
-  it('counts a write whose last retry failed as lost', async () => {
+  it('counts a write that failed 6 times as still waiting, because only the time ends the retries', async () => {
     const {publish, close} = create()
     publish(reading)
     options.writeFailed(httpError(503), ['line'], 6, Date.now() + 10000)
+    onFlush = async () => options.writeFailed(httpError(503), ['line'], 7, Date.now() + 10000)
 
-    await closesAtOnce(close)
+    await expect(close()).rejects.toThrow('1 points were not written')
   })
 
   it('counts a write that ran out of retry time as lost', async () => {

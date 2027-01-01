@@ -150,6 +150,8 @@ const percentMatch = logText.match(/percent=(\d+)/);
 }
 ```
 
+**InfluxDB outage:** a failed write is tried again for up to one hour, and up to 32000 lines wait in memory meanwhile (`INFLUX_WRITE` in `src/constants.js`, as in `docker/mqtt-influx/tracked-write-api.js`). Each failed first try is logged as "InfluxDB write failed"; the points are kept, except when InfluxDB refused them (an HTTP 4xx answer below 429, for example a field type conflict). A stop while InfluxDB is away loses them.
+
 ### Integration Testing with Testcontainers
 
 **IMPORTANT RULE**: All service integration tests MUST use Testcontainers for external dependencies (MQTT, InfluxDB, databases). This ensures tests run against real services while maintaining isolation and reproducibility.

@@ -44,6 +44,22 @@ export const MQTT = {
   CLIENT_ID_PREFIX: 'sunseeker-mqtt-influx-'
 };
 
+// How the InfluxDB client keeps points while InfluxDB is away, as in
+// docker/mqtt-influx/tracked-write-api.js
+export const INFLUX_WRITE = {
+  /** How long it tries to write a point again: InfluxDB needs about 2 minutes to start */
+  maxRetryTime: 60 * 60 * 1000, // 1 hour
+
+  /** Never reached: the time above ends the retries, not their number */
+  maxRetries: 1e9,
+
+  /**
+   * The memory limit: the client drops the oldest lines above it. Measured with a
+   * full buffer in a 256 MB container (2026-12-26): the process takes about 115 MB.
+   */
+  maxBufferLines: 32000
+};
+
 // Sunseeker device mode mappings
 export const SUNSEEKER_MODES = {
   0: 'standby',
