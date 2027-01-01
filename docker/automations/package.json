@@ -10,10 +10,10 @@
     "test": "jest"
   },
   "dependencies": {
-    "@vue/reactivity": "^3.5.45",
-    "cron-parser": "^5.10.6",
+    "@vue/reactivity": "^3.5.48",
+    "cron-parser": "^5.12.1",
     "fast-json-stable-stringify": "^2.1.0",
-    "mqtt": "^5.16.1",
+    "mqtt": "^5.18.1",
     "suncalc": "^2.1.4"
   },
   "devDependencies": {
