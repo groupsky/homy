@@ -12,12 +12,12 @@
   },
   "dependencies": {
     "@influxdata/influxdb-client": "^1.35.0",
-    "mqtt": "^5.16.1"
+    "mqtt": "^5.18.1"
   },
   "devDependencies": {
     "jest": "^30.5.2",
-    "mqtt-packet": "^9.0.2",
-    "msw": "^2.15.0"
+    "mqtt-packet": "^10.0.0",
+    "msw": "^3.0.13"
   },
   "jest": {
     "testEnvironment": "node",
