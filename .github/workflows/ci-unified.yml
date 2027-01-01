@@ -11,7 +11,7 @@ on:
         type: boolean
         default: false
       publish_pr_images:
-        description: 'Publish PR images to GHCR (fork PRs only)'
+        description: 'Push the images of this branch also with the tag pr-<pr_number>'
         type: boolean
         default: false
       pr_number:
@@ -203,6 +203,9 @@ jobs:
       # The commit this run compares against. Stage 5B reuses images from the
       # same commit, so detection and reuse never disagree (issue #1549).
       base_ref: ${{ steps.base-ref.outputs.base_ref }}
+      # 'true' for a pull request from a fork: its token cannot push to GHCR, so
+      # stage 3 hands the images to stage 4 as artifacts (issue #2130)
+      is_fork: ${{ steps.fork.outputs.is_fork }}
 
     steps:
       - name: Checkout code
@@ -656,6 +659,8 @@ jobs:
   # ============================================================================
   # Builds service images in parallel. Pulls the base images from GHCR and
   # pushes each built image to GHCR at the commit SHA, before any test runs.
+  # A pull request from a fork cannot push: it keeps the images that stage 4 tests
+  # as artifacts of the run instead.
   # Stage 5A adds the other tags (such as :latest) only after the tests pass.
   # ============================================================================
   build-app-images:
@@ -700,8 +705,15 @@ jobs:
           SERVICES: ${{ join(matrix.build.services, ' ') }}
           PRIMARY_SERVICE: ${{ matrix.build.primary_service }}
           SHA: ${{ github.sha }}
+          IS_FORK: ${{ needs.detect-changes.outputs.is_fork }}
         run: |
           SHORT_SHA=${SHA:0:12}
+
+          # A fork's token cannot push: the image stays on this runner
+          OUTPUT=--push
+          if [ "$IS_FORK" = "true" ]; then
+            OUTPUT=--load
+          fi
 
           echo "=== Building from: $BUILD_PATH ==="
           echo "Services: $SERVICES"
@@ -729,9 +741,14 @@ jobs:
             $TAGS \
             --cache-from type=gha,scope=$PRIMARY_SERVICE \
             --cache-to type=gha,mode=max,scope=$PRIMARY_SERVICE,ignore-error=true,ghtoken=${{ github.token }} \
-            --push \
+            "$OUTPUT" \
             --metadata-file "$RUNNER_TEMP/build-metadata.json" \
             "$BUILD_PATH"
+
+          if [ "$IS_FORK" = "true" ]; then
+            echo "✅ Build successful (fork: not pushed)"
+            exit 0
+          fi
 
           # The digest the registry gave back for this push, kept for stage 5D
           # (#2031): the signed list records what was built, not what the tag
@@ -750,7 +767,40 @@ jobs:
 
           echo "✅ Build and push successful for all services"
 
+      # The images stage 4 tests: the services with a HEALTHCHECK, and the ones
+      # of the lights test
+      - name: Save the image for the tests (fork)
+        id: save
+        if: needs.detect-changes.outputs.is_fork == 'true'
+        env:
+          SERVICES: ${{ join(matrix.build.services, ' ') }}
+          HEALTHCHECK_SERVICES: ${{ join(fromJson(needs.detect-changes.outputs.healthcheck_services), ' ') }}
+          IMAGE_NAME: ${{ matrix.build.image_name }}
+          SHA: ${{ github.sha }}
+        run: |
+          for SERVICE in $SERVICES; do
+            case " $HEALTHCHECK_SERVICES automations broker features " in
+              *" $SERVICE "*)
+                docker save --output "$RUNNER_TEMP/$IMAGE_NAME.tar" "ghcr.io/groupsky/homy/$IMAGE_NAME:$SHA"
+                echo "saved=true" >> "$GITHUB_OUTPUT"
+                exit 0
+                ;;
+            esac
+          done
+          echo "No test uses $IMAGE_NAME"
+
+      - name: Keep the image for the tests (fork)
+        if: steps.save.outputs.saved == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: built-image-${{ matrix.build.image_name }}
+          path: ${{ runner.temp }}/${{ matrix.build.image_name }}.tar
+          retention-days: 1
+          overwrite: true  # a re-run of the build replaces it
+          if-no-files-found: error
+
       - name: Keep the built digest for stage 5D
+        if: needs.detect-changes.outputs.is_fork != 'true'
         # an upload failure (or no digest file) must not make the run red;
         # stage 5D reports the missing digest without blocking
         continue-on-error: true
@@ -770,7 +820,8 @@ jobs:
   # A) Version Consistency Check - Validates .nvmrc matches Dockerfile node version
   # B) Unit Tests - Runs test suite and uploads coverage
   # C) Healthcheck Tests - Pulls images from GHCR and validates healthcheck passes
-  # Jobs that pull images from GHCR have packages: read.
+  # Jobs that pull images from GHCR have packages: read. For a pull request from
+  # a fork they load the images from the artifacts of stage 3 instead.
   # ============================================================================
 
   # Stage 4A: Version Consistency Check (Parallel Matrix)
@@ -882,7 +933,19 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      - name: Get the image of stage 3 (fork)
+        if: needs.detect-changes.outputs.is_fork == 'true'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: built-image-${{ fromJson(needs.detect-changes.outputs.service_image_names)[matrix.service] }}
+          path: ${{ runner.temp }}/built-image
+
+      - name: Load the image (fork)
+        if: needs.detect-changes.outputs.is_fork == 'true'
+        run: docker load --input "$RUNNER_TEMP"/built-image/*.tar
+
       - name: Pull image from GHCR
+        if: needs.detect-changes.outputs.is_fork != 'true'
         env:
           SERVICE: ${{ matrix.service }}
           IMAGE_NAME: ${{ fromJson(needs.detect-changes.outputs.service_image_names)[matrix.service] }}
@@ -1038,6 +1101,23 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      # None when stage 3 built none of the three
+      - name: Get the images of stage 3 (fork)
+        if: needs.detect-changes.outputs.is_fork == 'true'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: built-image-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/built-images
+
+      - name: Load the images (fork)
+        if: needs.detect-changes.outputs.is_fork == 'true'
+        run: |
+          shopt -s nullglob
+          for FILE in "$RUNNER_TEMP"/built-images/*.tar; do
+            docker load --input "$FILE"
+          done
+
       - name: Pull required images from GHCR
         env:
           SHA: ${{ github.sha }}
@@ -1065,7 +1145,9 @@ jobs:
             LATEST_IMAGE="ghcr.io/groupsky/homy/$IMAGE_NAME:latest"
 
             echo "Pulling $SERVICE ($IMAGE_NAME)..."
-            if docker pull "$SHA_IMAGE" 2>/dev/null; then
+            if docker image inspect "$SHA_IMAGE" > /dev/null 2>&1; then
+              echo "✅ $SERVICE ($IMAGE_NAME) built in this run"
+            elif docker pull "$SHA_IMAGE" 2>/dev/null; then
               echo "✅ $SERVICE ($IMAGE_NAME) at SHA"
             elif docker pull "$LATEST_IMAGE" 2>/dev/null; then
               docker tag "$LATEST_IMAGE" "$SHA_IMAGE"
