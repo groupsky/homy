@@ -1,0 +1,12 @@
+apiVersion: 1
+
+datasources:
+  # VictoriaMetrics speaks the Prometheus query API. The store is not part of
+  # this stack: its address comes from VICTORIAMETRICS_URL in .env.
+  - name: VictoriaMetrics
+    type: prometheus
+    uid: victoriametrics
+    version: 1
+    editable: false
+    access: proxy
+    url: $VICTORIAMETRICS_URL
