@@ -139,6 +139,15 @@ describe('index.js MQTT message handler', () => {
       expect(receive).not.toHaveBeenCalled()
     })
 
+    test('hands no retained message to a subscriber that ignores them', async () => {
+      const receive = jest.fn()
+      send(1)
+      await second.subscribe(INPUT_TOPIC, receive, { ignoreRetained: true })
+      send(2)
+      send(3, false)
+      expect(receive.mock.calls).toEqual([[3]])
+    })
+
     test('does not replay a command', async () => {
       send('start', false)
       const receive = jest.fn()

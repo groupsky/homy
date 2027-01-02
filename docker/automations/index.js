@@ -50,9 +50,9 @@ playground.gates.mqtt.setMaxListeners(1000)
 const mqttSubscriptions = {}
 const retainedState = new Map()
 
-function deliver(topic, subscription, payload) {
+function deliver(topic, subscription, payload, retained) {
   try {
-    subscription(payload)
+    subscription(payload, retained)
   } catch (err) {
     console.error('Error in subscription handler for topic', topic, err)
   }
@@ -106,7 +106,7 @@ playground.gates.mqtt.on('message', (msgTopic, payload, packet) => {
 
   // Copy the list: a bot that joins during this loop gets the replay, not both.
   for (const subscription of [...mqttSubscriptions[msgTopic]]) {
-    deliver(msgTopic, subscription, payloadJson)
+    deliver(msgTopic, subscription, payloadJson, Boolean(packet?.retain))
   }
 })
 
@@ -201,10 +201,13 @@ playground.bots.forEach(async bot => {
   const startParams = {
     isEnabled: () => bot.enabled,
     mqtt: {
-      // qos is set by the first bot that subscribes to the topic
-      subscribe: async (topic, cb, { qos = 0 } = {}) => new Promise((resolve, reject) => {
+      // qos is set by the first bot that subscribes to the topic.
+      // ignoreRetained: do not hand this subscriber a stored message, e.g. an
+      // old command that the broker sends again on a reconnect.
+      subscribe: async (topic, cb, { qos = 0, ignoreRetained = false } = {}) => new Promise((resolve, reject) => {
         console.log(`[${bot.config.type}] subscribing to ${topic}`)
-        const wrappedCb = (payload) => {
+        const wrappedCb = (payload, retained) => {
+          if (ignoreRetained && retained) return
           if (bot.enabled && !stopping) cb(payload)
         }
         if (bot.hooks.restartOnEnable) subscriptions.push([topic, wrappedCb])
@@ -214,7 +217,7 @@ playground.bots.forEach(async bot => {
           if (state) {
             queueMicrotask(() => {
               // A newer message already reached this subscriber through normal delivery.
-              if (retainedState.get(topic) === state) deliver(topic, wrappedCb, state.payload)
+              if (retainedState.get(topic) === state) deliver(topic, wrappedCb, state.payload, true)
             })
           }
           resolve()
