@@ -26,8 +26,14 @@ describe('bac002-toggle-power with bac002-restore-state on one thermostat', () =
 
   // A broker that hands every message to every subscriber, at once
   const mqtt = {
-    subscribe: (topic, callback) => { (subscribers[topic] ??= []).push(callback) },
-    publish: (topic, payload) => { for (const callback of subscribers[topic] ?? []) callback(payload) }
+    subscribe: (topic, callback, { ignoreRetained = false } = {}) => {
+      (subscribers[topic] ??= []).push((payload, retained) => {
+        if (!(ignoreRetained && retained)) callback(payload)
+      })
+    },
+    publish: (topic, payload, { retain = false } = {}) => {
+      for (const callback of subscribers[topic] ?? []) callback(payload, retain)
+    }
   }
 
   // `ms` with one message a second from the contacts, and one from the
@@ -546,6 +552,52 @@ describe('bac002-toggle-power with bac002-restore-state on one thermostat', () =
       run(2 * SECOND)
 
       expect(restoreCache.wanted.power).toBe('off')
+    })
+
+    it('keeps a manual "off" made while the service was down', () => {
+      restoreCache.seenAt = clock - 60 * MINUTE
+      restoreCache.powerSeenAt = restoreCache.seenAt
+      unit.power = 'off'
+      startBots(order)
+      run(MINUTE)
+      run(23 * SECOND, { silent: true })
+      run(2 * MINUTE)
+
+      expect(restoreCache.wanted.power).toBe('off')
+      expect(unit.power).toBe('off')
+      expect(powerWrites()).toEqual([])
+    })
+
+    it('does not store the "off" while the contact bot tries again after a start', () => {
+      openWindow()
+      takesWrite = ({ power }) => power !== 'on'
+      run(5 * SECOND)
+      startBots(order)
+      run(2 * MINUTE)
+
+      expect(restoreCache.wanted.power).toBe('on')
+    })
+
+    it('keeps a manual "off" seen by the first reading after a door closed', () => {
+      windowOpen = true
+      run(16 * SECOND)
+      windowOpen = false
+      unit.power = 'off'
+      run(SECOND)
+      run(23 * SECOND, { silent: true })
+      run(2 * MINUTE)
+
+      expect(unit.power).toBe('off')
+      expect(powerWrites()).toEqual([])
+    })
+
+    it('ignores a retained command that arrives while the write-back waits', () => {
+      run(23 * SECOND, { silent: true })
+      run(5 * SECOND)
+      mqtt.publish(WRITE, { power: 'off', targetTemp: 18 }, { retain: true })
+      run(2 * MINUTE)
+
+      expect(restoreCache.wanted).toMatchObject({ power: 'on', targetTemp: 21.5 })
     })
 
     it.each([null, 'off', {}, { power: 'bogus' }])('ignores the write payload %j', (payload) => {

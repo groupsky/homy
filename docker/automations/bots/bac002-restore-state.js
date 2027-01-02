@@ -51,8 +51,9 @@ const timeOfDayWrong = ({ hours, minutes, _tz }) => {
  * - Wanted state: power, mode, fan and set point from every normal reading, so
  *   both Home Assistant and panel changes count. Power is stored only while
  *   every contact is fresh and closed, because bac002-toggle-power switches the
- *   unit off while one is open, and the reading right after a contact closes
- *   may still show the contact bot's "off".
+ *   unit off while one is open. The reading right after a contact closes may
+ *   still show the contact bot's "off", so its "on" is not stored, and its
+ *   "off" only when "off" counts (next point).
  * - An "off" is not stored at once after a bot wrote "off", or after the start
  *   of this bot (a write without `_bot` is a person's, and counts at once):
  *   the contact bot's "on" can be lost, and it then sends it again for some
@@ -62,6 +63,10 @@ const timeOfDayWrong = ({ hours, minutes, _tz }) => {
  *   after `offSettleMs` of readings with closed contacts and `onQuietMs`
  *   without an "on" write: late readings make the contact bot's
  *   tries take longer, so only the end of its writes shows that it has given up.
+ *   After the start, the contact bot tries at once when it has an "on" to send.
+ *   So "off" also counts after `confirmMs` of readings with closed contacts
+ *   and no "on" or bot "off" write since the start.
+ * - A retained message on the write topic is an old command and is ignored.
  * - Restart: no reading for `silenceMs` up to `maxSilenceMs`, or the unit's
  *   clock goes wrong. A longer gap is the reader, the broker or this bot being
  *   down, when a person may have used the panel; a power loss that long resets
@@ -143,6 +148,8 @@ module.exports = (name, {
     // Whether an "off" reading is a wish and not a contact bot's "off" that is
     // still to be undone
     let offCounts = false
+    // A bot wrote a power since the start, so the contact bot may have tries left
+    let botMayRetry = false
     // Start of the readings with closed contacts without a gap. By the clock,
     // not by _tz, as the contact bot counts its tries.
     let closedSince = null
@@ -195,11 +202,15 @@ module.exports = (name, {
         // may have arrived first. A write without `_bot` is a person's, from
         // Home Assistant.
         offCounts = !payload._bot
-        if (payload._bot) onTaken = false
+        if (payload._bot) {
+          onTaken = false
+          botMayRetry = true
+        }
       }
       if (power === 'on') {
         offWriteAt = null
         onWriteAt = Date.now()
+        botMayRetry = true
       }
       if (payload?._bot) return
       // A person's "off" replaces an earlier "on" command
@@ -212,7 +223,7 @@ module.exports = (name, {
         if (field !== 'power') persistedCache.wanted[field] = payload[field]
         else if (contactsClosed()) setPower(power, Date.now())
       }
-    })
+    }, { ignoreRetained: true }) // an old command; the unit's reader ignores it too
 
     const updateOffCounts = ({ power, _tz }, closed) => {
       // An "on" from just after an "off" write may be older than its effect. So
@@ -220,7 +231,10 @@ module.exports = (name, {
       const onIsCurrent = (offWriteAt == null || _tz - offWriteAt >= confirmMs) &&
         (contacts.isFresh() || _tz - startedAt >= confirmMs)
       const contactBotDone = closed && Date.now() - closedSince >= offSettleMs && Date.now() - onWriteAt >= onQuietMs
-      if ((power === 'on' && onIsCurrent) || contactBotDone) offCounts = true
+      // After the start the contact bot tries at once when it has an "on" to
+      // send. Without a bot write in `confirmMs`, it has none.
+      const noTries = closed && !botMayRetry && Date.now() - closedSince >= confirmMs
+      if ((power === 'on' && onIsCurrent) || contactBotDone || noTries) offCounts = true
     }
 
     const store = (payload, powerIsWanted) => {
@@ -327,7 +341,10 @@ module.exports = (name, {
       lastArrivedAt = Date.now()
       if (wrong != null) clockWasWrong = wrong
       const closed = contactsClosed()
-      const powerIsWanted = closed && closedBefore
+      // The first reading after a close may still show the contact bot's "off".
+      // `offCounts` is false after that write, so such an "off" is not stored,
+      // and a person's "off" with no bot write before it counts at once.
+      const powerIsWanted = closed && (closedBefore || payload.power === 'off')
       closedBefore = closed
       if (!closed || gap > silenceMs || pause) closedSince = null
       if (closed) closedSince ??= Date.now()
